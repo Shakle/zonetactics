@@ -5,23 +5,30 @@ RU — Установка (офлайн, без перезаписи ванил�
 -------------------------------------------------------
 Предварительно скачайте:
 1. Чистый Global War 0.5.5 (с установленными патчами 0.5.5-patch1..5).
-2. Архив аддона (GW-AltAI-v1.0.0-win64.zip для Windows, GW-AltAI-v1.0.0-macos-arm64.zip для macOS,
-   либо GW-AltAI-v1.0.0-gamedata-only.zip).
+2. Архив аддона под вашу ОС:
+   - Windows: GW-AltAI-v1.0.0-win64.zip
+   - macOS:   GW-AltAI-v1.0.0-macos-arm64.zip
+   (либо GW-AltAI-v1.0.0-gamedata-only.zip)
 
-Способ 1 (рекомендуемый) — через наш кроссплатформенный лаунчер:
-1. Откройте лаунчер, выберите (или добавьте локально) папку Global War 0.5.5.
-2. В блоке «Альтернативная логика сталкеров» нажмите «Установить из .zip» и выберите скачанный архив.
+Windows (2 шага — без второго лаунчера):
+1. Распакуйте GW-AltAI-v1.0.0-win64.zip прямо в корень папки Global War 0.5.5
+   (рядом с fsgame.ltx). Ванильные bin\ и gamedata\ НЕ перезаписываются —
+   появятся папка addons\alt_ai\ и файл Start-AltAI.exe (плюс Start-AltAI.bat).
+2. Для игры с аддоном запускайте Start-AltAI.exe (без чёрного окна консоли;
+   резервный вариант — Start-AltAI.bat). В главном меню появится подпись
+   «| Alt-AI v1.0.0».
+   Для игры в чистый Global War и установки патчей запускайте обычный
+   официальный Global War Launcher как раньше.
+
+macOS (через GWD Launcher Mac.app):
+1. Откройте GWD Launcher Mac.app, выберите (или добавьте локально) папку Global War 0.5.5.
+2. В блоке «Альтернативная логика сталкеров» нажмите «Установить из .zip» и выберите
+   GW-AltAI-v1.0.0-macos-arm64.zip.
 3. Лаунчер проверит addon.json и SHA-256 и аккуратно распакует аддон в addons/alt_ai/,
    не трогая ванильные bin/ и gamedata/.
 4. Переключайте галочку «Вкл / Выкл» в любой момент перед запуском:
    - Выкл -> чистый Global War
    - Вкл  -> Global War + Alt-AI v1.0.0 (в главном меню будет подпись «| Alt-AI v1.0.0»)
-
-Способ 2 (вручную на Windows, без замены официального лаунчера):
-1. Распакуйте GW-AltAI-v1.0.0-win64.zip прямо в корень папки Global War 0.5.5.
-   Появятся папка addons\alt_ai\ и скрипт Start-AltAI.bat (ванильные файлы не перезаписываются).
-2. Для игры с аддоном запускайте Start-AltAI.bat.
-3. Для игры в чистый Global War запускайте обычный лаунчер как раньше.
 
 Примечание для macOS (Gatekeeper):
 Если macOS блокирует неподписанное приложение, выполните в Terminal:
@@ -42,9 +49,14 @@ Pre-download:
 1. Clean Global War 0.5.5 (with patches 0.5.5-patch1..5).
 2. The Alt-AI archive for your platform (win64, macos-arm64, or gamedata-only).
 
-Option 1 (Launcher): Select your GW 0.5.5 folder -> "Install from .zip" -> toggle On/Off anytime.
-Option 2 (Manual Windows): Extract into your GW 0.5.5 root -> run Start-AltAI.bat for Alt-AI,
-or the official launcher for vanilla Global War.
+Windows (2 steps — no second launcher needed):
+1. Extract GW-AltAI-v1.0.0-win64.zip into your Global War 0.5.5 root (next to fsgame.ltx).
+   Vanilla bin\ and gamedata\ are untouched; addons\alt_ai\ and Start-AltAI.exe are added.
+2. Run Start-AltAI.exe to play with Alt-AI (no console window; Start-AltAI.bat is kept as fallback).
+   Use the official Global War Launcher as usual for vanilla Global War and updates.
+
+macOS (via GWD Launcher Mac.app):
+Select your GW 0.5.5 folder -> "Install from .zip" -> toggle On/Off anytime before launch.
 
 Credits & License / Авторы и лицензия
 -------------------------------------

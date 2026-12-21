@@ -14,5 +14,6 @@ if not exist "addons\alt_ai\gamedata" (
     exit /b 1
 )
 
+set "PATH=%~dp0addons\alt_ai\bin;%~dp0bin;%PATH%"
 start "" "addons\alt_ai\bin\xrEngine.exe" -addon_gamedata addons\alt_ai\gamedata %*
 endlocal

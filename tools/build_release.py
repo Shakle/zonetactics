@@ -48,6 +48,7 @@ def pack_zip(
     include_macos_overlay: bool,
     macos_bin: Path | None,
     win_bin_dir: Path | None,
+    win_launcher_exe: Path | None = None,
 ) -> tuple[str, int]:
     entries: list[tuple[str, Path, int]] = []  # (arcname, disk_path, unix_mode)
     files_sha256: dict[str, str] = {}
@@ -80,6 +81,10 @@ def pack_zip(
     if win_bin_dir is not None:
         for p in sorted(win_bin_dir.rglob("*")):
             if p.is_file() and p.name != ".DS_Store":
+                if p.name.lower() == "start-altai.exe":
+                    if win_launcher_exe is None:
+                        win_launcher_exe = p
+                    continue
                 rel = "bin/" + p.relative_to(win_bin_dir).as_posix()
                 add_addon_file(rel, p)
 
@@ -102,6 +107,8 @@ def pack_zip(
     ]
     if platform_tag in ("windows-x64", "any"):
         root_files.append(("Start-AltAI.bat", REPO_ROOT / "templates/Start-AltAI.bat", 0o644))
+    if platform_tag == "windows-x64" and win_launcher_exe is not None:
+        root_files.append(("Start-AltAI.exe", win_launcher_exe, 0o755))
     if platform_tag in ("macos-arm64", "any"):
         root_files.append(("Start-AltAI-Mac.command", REPO_ROOT / "templates/Start-AltAI-Mac.command", 0o755))
 
@@ -132,6 +139,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build Global War Alt-AI release zips.")
     parser.add_argument("--macos-bin", type=Path, help="Path to compiled ARM64 xr_3da.")
     parser.add_argument("--win-bin-dir", type=Path, help="Directory with compiled Windows x64 engine exe/dlls.")
+    parser.add_argument("--win-launcher-exe", type=Path, help="Path to compiled Windows GUI stub Start-AltAI.exe.")
     parser.add_argument("--gamedata-only", action="store_true", help="Build cross-platform gamedata-only zip.")
     parser.add_argument("--skip-checks", action="store_true", help="Skip preflight audit/LuaJIT/unit tests.")
     args = parser.parse_args()
@@ -151,11 +159,22 @@ def main() -> int:
         built.append((name, digest, size))
         print(f"BUILT {name} ({size} bytes) sha256={digest}")
 
+    if args.win_launcher_exe and not args.win_launcher_exe.is_file():
+        raise FileNotFoundError(f"Windows launcher stub not found: {args.win_launcher_exe}")
+
     if args.win_bin_dir:
         if not args.win_bin_dir.is_dir():
             raise FileNotFoundError(f"Windows bin dir not found: {args.win_bin_dir}")
         name = f"GW-AltAI-v{version}-win64.zip"
-        digest, size = pack_zip(DIST_DIR / name, base_manifest, "windows-x64", False, None, args.win_bin_dir)
+        digest, size = pack_zip(
+            DIST_DIR / name,
+            base_manifest,
+            "windows-x64",
+            False,
+            None,
+            args.win_bin_dir,
+            args.win_launcher_exe,
+        )
         built.append((name, digest, size))
         print(f"BUILT {name} ({size} bytes) sha256={digest}")
 
