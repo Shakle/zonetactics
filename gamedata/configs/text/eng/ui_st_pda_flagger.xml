@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="windows-1251" ?>
+<string_table>
+    <string id="ui_st_flagger_select_squad">
+        <text>Select squad</text>
+    </string>
+    <string id="ui_st_flagger_select_smart">
+        <text>Select point</text>
+    </string>
+    <string id="ui_st_flagger_select_all_squads">
+        <text>Select all squads</text>
+    </string>
+    <string id="ui_st_flagger_select_all_smarts">
+        <text>Select all points</text>
+    </string>
+    <string id="ui_st_flagger_select_all_base">
+        <text>Select all bases</text>
+    </string>
+    <string id="ui_st_flagger_select_all_territory">
+        <text>Select all territories</text>
+    </string>
+    <string id="ui_st_flagger_select_all_resources">
+        <text>Select all resource points</text>
+    </string>
+    <string id="ui_st_flagger_select_all_lairs">
+        <text>Select all lairs</text>
+    </string>
+    <string id="ui_st_flagger_select_all_camps">
+        <text>Select all camps</text>
+    </string>
+    <string id="ui_st_flagger_select_all_key_points">
+        <text>Select all key points</text>
+    </string>
+    <string id="ui_st_flagger_add_to_select">
+        <text>Add to selection</text>
+    </string>
+    <string id="ui_st_flagger_unselect">
+        <text>Deselect</text>
+    </string>
+    <string id="ui_st_flagger_unselect_all">
+        <text>Deselect all</text>
+    </string>
+
+    <string id="ui_st_flagger_join_squads">
+        <text>Merge squads into one</text>
+    </string>
+
+    <string id="ui_st_flagger_attack">
+        <text>Attack</text>
+    </string>
+    <string id="ui_st_flagger_follow">
+        <text>Follow</text>
+    </string>
+    <string id="ui_st_flagger_attack_one">
+        <text>Attack (1 squad)</text>
+    </string>
+    <string id="ui_st_flagger_attack_last">
+        <text>Attack (last squad)</text>
+    </string>
+    <string id="ui_st_flagger_attack_one_smart">
+        <text>Attack from "%s" (1 squad of %s)</text>
+    </string>
+    <string id="ui_st_flagger_attack_all_smart">
+        <text>Attack from "%s" (all squads)</text>
+    </string>
+    <string id="ui_st_flagger_attack_last_smart">
+        <text>Attack from "%s" (last squad)</text>
+    </string>
+    <string id="ui_st_flagger_attack_all">
+        <text>Attack (all)</text>
+    </string>
+    <string id="ui_st_flagger_capture">
+        <text>Capture</text>
+    </string>
+    <string id="ui_st_flagger_capture_one">
+        <text>Capture (1 squad of %s)</text>
+    </string>
+    <string id="ui_st_flagger_capture_last">
+        <text>Capture (last squad)</text>
+    </string>
+    <string id="ui_st_flagger_capture_one_smart">
+        <text>Capture from "%s" (1 squad of %s)</text>
+    </string>
+    <string id="ui_st_flagger_capture_all_smart">
+        <text>Capture from "%s" (all squads)</text>
+    </string>
+    <string id="ui_st_flagger_capture_last_smart">
+        <text>Capture from "%s" (last squad)</text>
+    </string>
+    <string id="ui_st_flagger_capture_all">
+        <text>Capture (all)</text>
+    </string>
+    <string id="ui_st_flagger_defence">
+        <text>Send to defend</text>
+    </string>
+    <string id="ui_st_flagger_defence_one">
+        <text>Send to defend (1 squad)</text>
+    </string>
+    <string id="ui_st_flagger_defence_last">
+        <text>Send to defend (last squad)</text>
+    </string>
+    <string id="ui_st_flagger_defence_one_smart">
+        <text>Defend from "%s" (1 squad of %s)</text>
+    </string>
+    <string id="ui_st_flagger_defence_all_smart">
+        <text>Defend from "%s" (all squads)</text>
+    </string>
+    <string id="ui_st_flagger_defence_last_smart">
+        <text>Defend from "%s" (last squad)</text>
+    </string>
+    <string id="ui_st_flagger_defence_all">
+        <text>Send to defend (all)</text>
+    </string>
+
+    <string id="ui_st_flagger_selected">
+        <text>Selected object</text>
+    </string>
+
+    <string id="ui_st_flagger_set_target_attack">
+        <text>Attacking squad</text>
+    </string>
+    <string id="ui_st_flagger_set_target_defence">
+        <text>Defending squad</text>
+    </string>
+    <string id="ui_st_flagger_set_target_capture">
+        <text>Capture squad</text>
+    </string>
+
+    <string id="ui_st_flagger_priority_up">
+        <text>Increase priority (%s)</text>
+    </string>
+    <string id="ui_st_flagger_priority_down">
+        <text>Decrease priority (%s)</text>
+    </string>
+    <string id="ui_st_flagger_priority_reset">
+        <text>Reset target priority</text>
+    </string>
+    <string id="ui_st_flagger_priority_reset_all">
+        <text>Reset all priorities</text>
+    </string>
+
+    <string id="ui_st_debug_flagger_spawn_squad">
+        <text>Spawn</text>
+    </string>
+    <string id="ui_st_debug_flagger_remove_squad">
+        <text>Remove squad</text>
+    </string>
+    <string id="ui_st_debug_flagger_remove_squads">
+        <text>Remove all squads</text>
+    </string>
+    <string id="ui_st_debug_flagger_spawn_full"><text>Spawn to capacity</text></string>
+    <string id="ui_st_debug_flagger_capacity"><text>Fighters</text></string>
+    <string id="ui_st_debug_flagger_squads"><text>Squads</text></string>
+    <string id="ui_st_debug_flagger_combat"><text>Combat squads</text></string>
+    <string id="ui_st_debug_flagger_free"><text>Free</text></string>
+    <string id="ui_st_debug_flagger_service"><text>Service squads</text></string>
+    <string id="ui_st_debug_flagger_on_way"><text>on the way</text></string>
+    <string id="ui_st_debug_flagger_spawn_title"><text>Squad spawn</text></string>
+    <string id="ui_st_debug_flagger_spawn_result"><text>Squads created</text></string>
+    <string id="ui_st_debug_flagger_reason_ok"><text>Done</text></string>
+    <string id="ui_st_debug_flagger_reason_full"><text>No free slots</text></string>
+    <string id="ui_st_debug_flagger_reason_no_faction"><text>Player faction is unknown</text></string>
+    <string id="ui_st_debug_flagger_reason_no_board"><text>Point is unavailable in simulation</text></string>
+    <string id="ui_st_debug_flagger_reason_id_limit"><text>Not enough free object IDs</text></string>
+    <string id="ui_st_debug_flagger_reason_invalid_section"><text>No suitable regular squad</text></string>
+    <string id="ui_st_debug_flagger_reason_error"><text>Creation error; see log</text></string>
+    <string id="ui_st_debug_flagger_reason_refused"><text>Simulation refused creation</text></string>
+    <string id="ui_st_debug_flagger_reason_empty"><text>Created squad is empty</text></string>
+    <string id="ui_st_debug_flagger_restore"><text>Restore squads</text></string>
+    <string id="ui_st_debug_flagger_restore_result"><text>Squads restored</text></string>
+    <string id="ui_st_debug_flagger_restore_added"><text>Members added</text></string>
+</string_table>

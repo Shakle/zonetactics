@@ -1,0 +1,305 @@
+-- if return game_object then it ignores engine. If return nil, then engine tries to find item to kill
+-- called from engine!
+local bw_cache = {}
+local cost_cache = {}
+
+local function clear_bw_cache(npc)
+  if npc and type(npc.id) == "function" then
+    bw_cache[npc:id()] = nil
+  end
+end
+
+function on_game_start()
+  if type(RegisterScriptCallback) == "function" then
+    RegisterScriptCallback("npc_on_death_callback", clear_bw_cache)
+    RegisterScriptCallback("npc_on_net_destroy", clear_bw_cache)
+  end
+end
+
+local function weapon_cost(w)
+  if not (w and type(w.section) == "function") then
+    return 0
+  end
+  local sec = w:section()
+  if not sec or sec == "" then
+    return 0
+  end
+  local cached = cost_cache[sec]
+  if cached ~= nil then
+    return cached
+  end
+  local ini = type(system_ini) == "function" and system_ini() or nil
+  local c = ini and type(ini.r_float_ex) == "function" and (ini:r_float_ex(sec, "cost") or 0) or 0
+  cost_cache[sec] = c
+  return c
+end
+
+local function has_usable_ammo(w)
+  if not (w and type(IsWeapon) == "function" and IsWeapon(w)) then
+    return false
+  end
+  local has_mag_fn = type(w.get_ammo_in_magazine) == "function"
+  local has_tot_fn = type(w.get_ammo_total) == "function"
+  if not has_mag_fn and not has_tot_fn then
+    return true
+  end
+  if has_mag_fn and (w:get_ammo_in_magazine() or 0) > 0 then
+    return true
+  end
+  if has_tot_fn and (w:get_ammo_total() or 0) > 0 then
+    return true
+  end
+  return false
+end
+
+local function is_sidearm(w)
+  if not w then
+    return false
+  end
+  if gw_squad_tactics and type(gw_squad_tactics.weapon_kind) == "function" then
+    return gw_squad_tactics.weapon_kind(w) == "pistol"
+  end
+  local cid = clsid and type(w.clsid) == "function" and w:clsid() or nil
+  if cid ~= nil and (cid == clsid.wpn_pm or cid == clsid.wpn_pm_s or
+      cid == clsid.wpn_walther or cid == clsid.wpn_walther_s or
+      cid == clsid.wpn_usp45 or cid == clsid.wpn_usp45_s or
+      cid == clsid.wpn_hpsa or cid == clsid.wpn_hpsa_s) then
+    return true
+  end
+  if type(w.section) == "function" then
+    local sec = w:section() or ""
+    if sec:find("pistol", 1, true) or sec:find("wpn_pm", 1, true) or sec:find("wpn_fort", 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
+local function is_valid_owned_weapon(npc, id, w)
+  if not (w and type(IsWeapon) == "function" and IsWeapon(w)) then
+    return false
+  end
+  if type(w.parent) == "function" then
+    local p = w:parent()
+    if not (p and type(p.id) == "function" and p:id() == id) then
+      return false
+    end
+  end
+  if type(IsLauncher) == "function" and IsLauncher(w) then
+    return false
+  end
+  return has_usable_ammo(w)
+end
+
+local function find_loaded_primary(npc, id, cur_id, entry, tg, require_mag)
+  local function valid_primary(item)
+    if not is_valid_owned_weapon(npc, id, item) or is_sidearm(item) then
+      return false
+    end
+    if cur_id and type(item.id) == "function" and item:id() == cur_id then
+      return false
+    end
+    if require_mag and type(item.get_ammo_in_magazine) == "function" and (item:get_ammo_in_magazine() or 0) <= 0 then
+      return false
+    end
+    return true
+  end
+
+  local best, best_cost
+  if type(npc.item_in_slot) == "function" then
+    for _, slot in ipairs({3, 2}) do
+      local item = npc:item_in_slot(slot)
+      if valid_primary(item) then
+        local c = weapon_cost(item)
+        if not best or c > best_cost then
+          best, best_cost = item, c
+        end
+      end
+    end
+    if best then
+      return best
+    end
+  end
+
+  if tg >= (entry.inv_scan_at or 0) and type(npc.iterate_inventory) == "function" then
+    entry.inv_scan_at = tg + 3000
+    npc:iterate_inventory(function(_, item)
+      if valid_primary(item) then
+        local c = weapon_cost(item)
+        if not best or c > best_cost then
+          best, best_cost = item, c
+        end
+      end
+      return false
+    end, npc)
+    if best then
+      return best
+    end
+  end
+  return nil
+end
+
+local function find_combat_fallback(npc, id, cur_id, entry, tg, exclude_sniper)
+  local function valid_fallback(item)
+    if not is_valid_owned_weapon(npc, id, item) then
+      return false
+    end
+    if cur_id and type(item.id) == "function" and item:id() == cur_id then
+      return false
+    end
+    if exclude_sniper and gw_squad_tactics and type(gw_squad_tactics.is_sniper) == "function" and
+        gw_squad_tactics.is_sniper(item) then
+      return false
+    end
+    if type(item.get_ammo_in_magazine) == "function" and (item:get_ammo_in_magazine() or 0) <= 0 then
+      return false
+    end
+    return true
+  end
+
+  local best, best_non_sidearm, best_cost
+  local function consider(item)
+    if not valid_fallback(item) then
+      return
+    end
+    local non_sidearm = not is_sidearm(item)
+    local c = weapon_cost(item)
+    if not best or (non_sidearm and not best_non_sidearm) or
+        (non_sidearm == best_non_sidearm and c > best_cost) then
+      best, best_non_sidearm, best_cost = item, non_sidearm, c
+    end
+  end
+
+  if type(npc.item_in_slot) == "function" then
+    for _, slot in ipairs({3, 2}) do
+      consider(npc:item_in_slot(slot))
+    end
+    if best then
+      return best
+    end
+  end
+
+  if tg >= (entry.fb_scan_at or 0) and type(npc.iterate_inventory) == "function" then
+    entry.fb_scan_at = tg + 1500
+    npc:iterate_inventory(function(_, item)
+      consider(item)
+      return false
+    end, npc)
+    if best then
+      return best
+    end
+  end
+  return nil
+end
+
+function update_best_weapon(npc, cur_wpn)
+  if not npc or (type(npc.alive) == "function" and not npc:alive()) then
+    return nil
+  end
+  if axr_npc_vs_heli and type(axr_npc_vs_heli.is_under_npc_vs_heli) == "function" and
+      axr_npc_vs_heli.is_under_npc_vs_heli(npc) then
+    return nil
+  end
+
+  local id = type(npc.id) == "function" and npc:id() or nil
+  if not id then
+    return nil
+  end
+
+  if not is_valid_owned_weapon(npc, id, cur_wpn) then
+    bw_cache[id] = nil
+    return nil
+  end
+
+  local tg = type(time_global) == "function" and time_global() or 0
+  local entry = bw_cache[id]
+  if not entry then
+    entry = {}
+    bw_cache[id] = entry
+  end
+
+  local cur_id = type(cur_wpn.id) == "function" and cur_wpn:id() or nil
+  local active = type(npc.active_item) == "function" and npc:active_item() or nil
+  local active_id = active and type(active.id) == "function" and active:id() or nil
+  local aws = active and type(active.get_state) == "function" and active:get_state() or nil
+  local ws = type(cur_wpn.get_state) == "function" and cur_wpn:get_state() or 1
+  if ws == 14 or ws == 2 or ws == 3 or ws == 12 or ws == 13 or aws == 2 or aws == 3 then
+    return cur_wpn
+  end
+  if active and aws == 14 and ((cur_id and active_id and active_id ~= cur_id) or (not active_id and not rawequal(active, cur_wpn))) and
+      is_valid_owned_weapon(npc, id, active) then
+    return active
+  end
+
+  if entry.wpn_id ~= nil and cur_id ~= nil and entry.wpn_id ~= cur_id then
+    entry.wpn_id = cur_id
+    entry.lock_until = math.max(entry.lock_until or 0, tg + 6000)
+  end
+  local locked = entry.lock_until ~= nil and tg < entry.lock_until
+
+  local be = type(npc.best_enemy) == "function" and npc:best_enemy() or nil
+  local squad_combat = gw_squad_combat ~= nil and type(gw_squad_combat.combat_active) == "function" and
+    gw_squad_combat.combat_active(npc) or false
+  local in_combat = (be ~= nil) or squad_combat
+
+  if not in_combat then
+    if is_sidearm(cur_wpn) and not locked then
+      local prim = find_loaded_primary(npc, id, cur_id, entry, tg, false)
+      if prim then
+        entry.wpn_id = type(prim.id) == "function" and prim:id() or cur_id
+        entry.lock_until = tg + 10000
+        return prim
+      end
+    end
+    entry.wpn_id = cur_id
+    return cur_wpn
+  end
+
+  local dist_sqr = be and type(be.position) == "function" and type(npc.position) == "function" and
+    be:position():distance_to_sqr(npc:position()) or nil
+
+  if dist_sqr and type(IsMonster) == "function" and IsMonster(be) and dist_sqr < 256 and
+      gw_squad_tactics and type(gw_squad_tactics.is_sniper) == "function" and
+      gw_squad_tactics.is_sniper(cur_wpn) then
+    local alt = find_combat_fallback(npc, id, cur_id, entry, tg, true)
+    if alt then
+      entry.wpn_id = type(alt.id) == "function" and alt:id() or cur_id
+      entry.lock_until = tg + 8000
+      return alt
+    end
+    entry.wpn_id = cur_id
+    return cur_wpn
+  end
+
+  local mag = type(cur_wpn.get_ammo_in_magazine) == "function" and cur_wpn:get_ammo_in_magazine() or 1
+  if mag <= 0 then
+    if dist_sqr and dist_sqr <= 324 then
+      local close_monster = type(IsMonster) == "function" and IsMonster(be) and dist_sqr < 256
+      local alt = find_combat_fallback(npc, id, cur_id, entry, tg, close_monster)
+      if alt then
+        entry.wpn_id = type(alt.id) == "function" and alt:id() or cur_id
+        entry.lock_until = tg + 8000
+        return alt
+      end
+    end
+    entry.wpn_id = cur_id
+    return cur_wpn
+  end
+
+  if locked or (move and type(npc.movement_type) == "function" and npc:movement_type() ~= move.stand) then
+    entry.wpn_id = cur_id
+    return cur_wpn
+  end
+
+  if is_sidearm(cur_wpn) and (not dist_sqr or dist_sqr > 625) then
+    local prim = find_loaded_primary(npc, id, cur_id, entry, tg, true)
+    if prim then
+      entry.wpn_id = type(prim.id) == "function" and prim:id() or cur_id
+      entry.lock_until = tg + 8000
+      return prim
+    end
+  end
+
+  entry.wpn_id = cur_id
+  return cur_wpn
+end

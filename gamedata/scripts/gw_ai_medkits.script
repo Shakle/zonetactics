@@ -1,0 +1,221 @@
+-- Script-based NPC medkit guarantee.
+-- Runs after inventory unpacking without modifying vanilla or custom configs/misc/armament/*.ltx.
+local ENABLED = true
+local TARGET_MIN = 1
+local INITIAL_DELAY_MS = 1500
+local PACKED_RETRY_MS = 3000
+local BUSY_RETRY_MS = 5000
+local EXTRA_ID_HEADROOM = 4
+
+local MEDKIT_SECTIONS = {
+  medkit = true,
+  medkit_army = true,
+  medkit_scientic = true,
+  medkit_script = true,
+}
+
+local pending = {}
+local ignore_npc_names = {}
+local ignore_squad_names = {}
+
+local function load_settings()
+  ENABLED = true
+  TARGET_MIN = 1
+  if type(ini_file) ~= "function" then return end
+  local ini = ini_file("ai_tweaks\\gw_squad_combat.ltx")
+  if not ini or not ini:section_exist("settings") then return end
+
+  if ini:line_exist("settings", "ensure_npc_medkits") then
+    if type(ini.r_bool_ex) == "function" then
+      ENABLED = ini:r_bool_ex("settings", "ensure_npc_medkits", true)
+    else
+      ENABLED = ini:r_bool("settings", "ensure_npc_medkits")
+    end
+  end
+
+  if ini:line_exist("settings", "ensure_npc_medkits_min") then
+    local val
+    if type(ini.r_float_ex) == "function" then
+      val = ini:r_float_ex("settings", "ensure_npc_medkits_min", 1)
+    elseif type(ini.r_u32) == "function" then
+      val = ini:r_u32("settings", "ensure_npc_medkits_min")
+    end
+    val = tonumber(val) or 1
+    if val < 0 then val = 0 end
+    TARGET_MIN = math.floor(val)
+  end
+end
+
+local function load_ignore_list()
+  ignore_npc_names = {}
+  ignore_squad_names = {}
+  if type(ini_file) ~= "function" then return end
+  local ini = ini_file("misc\\armament\\ignore.ltx")
+  if not ini then return end
+
+  local function read_section(section_name, target)
+    if not ini:section_exist(section_name) then return end
+    local count = ini:line_count(section_name) or 0
+    for i = 0, count - 1 do
+      local _, id = ini:r_line(section_name, i, "", "")
+      if id and id ~= "" then
+        target[#target + 1] = id
+      end
+    end
+  end
+
+  read_section("ignore_npc_names", ignore_npc_names)
+  read_section("ignore_squad_names", ignore_squad_names)
+end
+
+local function matches_any(name, patterns)
+  if not name then return false end
+  for i = 1, #patterns do
+    if string.match(name, patterns[i]) then
+      return true
+    end
+  end
+  return false
+end
+
+local function is_eligible(npc)
+  if not npc or not npc:alive() then return false end
+  if type(IsStalker) == "function" and not IsStalker(npc) then return false end
+
+  local community = type(npc.character_community) == "function" and npc:character_community() or nil
+  if community == "trader" or community == "zombied" or community == "monster" then
+    return false
+  end
+
+  local npc_name = npc:name()
+  if matches_any(npc_name, ignore_npc_names) then
+    return false
+  end
+
+  if type(get_object_squad) == "function" then
+    local squad = get_object_squad(npc)
+    if type(IsSquad) == "function" and IsSquad(squad) and type(squad.name) == "function" then
+      if matches_any(squad:name(), ignore_squad_names) then
+        return false
+      end
+    end
+  end
+
+  return true
+end
+
+local function clear_ensured(id, name)
+  pending[id] = nil
+  if id and name and utils and type(utils.se_obj_save_var) == "function" then
+    utils.se_obj_save_var(id, name, "gw_medkit_ensured", nil)
+  end
+end
+
+local function npc_on_net_spawn(npc, se_obj)
+  if not ENABLED or TARGET_MIN <= 0 then return end
+  if not is_eligible(npc) then return end
+
+  local id = npc:id()
+  local name = npc:name()
+  if utils and type(utils.se_obj_load_var) == "function" and utils.se_obj_load_var(id, name, "gw_medkit_ensured") then
+    return
+  end
+
+  pending[id] = {
+    name = name,
+    at = (type(time_global) == "function" and time_global() or 0) + INITIAL_DELAY_MS,
+    attempts = 0,
+  }
+end
+
+local function npc_on_update(npc)
+  if not npc then return end
+  local id = npc:id()
+  local p = pending[id]
+  if not p then return end
+
+  if not ENABLED or TARGET_MIN <= 0 then
+    pending[id] = nil
+    return
+  end
+
+  local name = npc:name()
+  if p.name ~= name or not npc:alive() then
+    pending[id] = nil
+    return
+  end
+
+  local tg = type(time_global) == "function" and time_global() or 0
+  if tg < p.at then return end
+
+  local squad = type(get_object_squad) == "function" and get_object_squad(npc) or nil
+  if type(IsSquad) == "function" and IsSquad(squad) then
+    if squad.packed_inventory_state or (squad.packed_inventory_meta and #squad.packed_inventory_meta > 0) then
+      p.at = tg + PACKED_RETRY_MS
+      return
+    end
+  end
+
+  if (type(npc.best_enemy) == "function" and npc:best_enemy()) or (type(IsWounded) == "function" and IsWounded(npc)) then
+    p.at = tg + BUSY_RETRY_MS
+    return
+  end
+
+  local count = 0
+  if type(npc.iterate_inventory) == "function" then
+    npc:iterate_inventory(function(_, item)
+      if item and type(item.section) == "function" and MEDKIT_SECTIONS[item:section()] then
+        count = count + 1
+      end
+      return count >= TARGET_MIN
+    end, npc)
+  end
+
+  if count >= TARGET_MIN then
+    if utils and type(utils.se_obj_save_var) == "function" then
+      utils.se_obj_save_var(id, name, "gw_medkit_ensured", true)
+    end
+    pending[id] = nil
+    return
+  end
+
+  local missing = TARGET_MIN - count
+  if type(alife) == "function" then
+    local sim = alife()
+    if sim and type(sim.has_enough_ids) == "function" and not sim:has_enough_ids(missing + EXTRA_ID_HEADROOM) then
+      p.at = tg + BUSY_RETRY_MS
+      return
+    end
+  end
+
+  if utils and type(utils.spawn_item) == "function" then
+    for i = 1, missing do
+      utils.spawn_item("medkit", npc)
+    end
+  end
+
+  if utils and type(utils.se_obj_save_var) == "function" then
+    utils.se_obj_save_var(id, name, "gw_medkit_ensured", true)
+  end
+  pending[id] = nil
+end
+
+local function squad_on_npc_death(squad, se_npc)
+  if not se_npc then return end
+  clear_ensured(se_npc.id, se_npc:name())
+end
+
+local function npc_on_death_callback(npc)
+  if not npc then return end
+  clear_ensured(npc:id(), npc:name())
+end
+
+function on_game_start()
+  pending = {}
+  load_settings()
+  load_ignore_list()
+  RegisterScriptCallback("npc_on_net_spawn", npc_on_net_spawn)
+  RegisterScriptCallback("npc_on_update", npc_on_update)
+  RegisterScriptCallback("squad_on_npc_death", squad_on_npc_death)
+  RegisterScriptCallback("npc_on_death_callback", npc_on_death_callback)
+end

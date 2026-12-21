@@ -1,0 +1,75 @@
+-- Temporary, event-only diagnostics for player garrisons at lairs. No game state is changed.
+local tracked = {}
+
+local function relevant(smart, faction)
+  if not IsSmart(smart) then return false end
+  if smart:name() == "pre_lair1" then return true end
+  return faction == sim_brain.actor_faction and utils.get_smart_type_name(smart) == "lair"
+end
+
+local function emit(event, smart, squad, detail)
+  local faction = squad and squad:get_squad_community() or nil
+  if not relevant(smart, faction or (smart and smart.owning_faction)) then return end
+  printf("[lair_trace] event=%s smart=%s smart_id=%s owner=%s squad=%s faction=%s count=%s power=%s current=%s assigned=%s action=%s level_vertex=%s game_vertex=%s detail=%s",
+    tostring(event), tostring(smart:name()), tostring(smart.id), tostring(smart.owning_faction),
+    tostring(squad and squad.id), tostring(faction), tostring(squad and squad:npc_count()),
+    tostring(squad and sim_offline_control.ocs_power_table[squad.id]),
+    tostring(squad and squad.current_target_id), tostring(squad and squad.assigned_target_id),
+    tostring(squad and squad.current_action), tostring(squad and squad.m_level_vertex_id),
+    tostring(squad and squad.m_game_vertex_id), tostring(detail))
+end
+
+-- Logging failures must never affect simulation behavior.
+function event(event, smart, squad, detail)
+  pcall(emit, event, smart, squad, detail)
+end
+
+local function observe_impl(squad)
+  if not IsSquad(squad) then return end
+  local id = squad.id
+  local record = tracked[id]
+  local smart = squad.smart_id and alife_object(squad.smart_id)
+  if not record and not relevant(smart, squad:get_squad_community()) then return end
+  local name = squad:name()
+  if record and record.name ~= name then tracked[id] = nil; record = nil end
+  if not record then
+    if not relevant(smart, squad:get_squad_community()) then return end
+    record = {name = name, smart_id = smart.id}
+    tracked[id] = record
+  end
+  local origin = alife_object(record.smart_id)
+  local signature = table.concat({tostring(squad.smart_id), tostring(squad.current_target_id),
+    tostring(squad.assigned_target_id), tostring(squad.current_action), tostring(squad:npc_count())}, "/")
+  if signature ~= record.signature then
+    emit("state", origin, squad, "smart_id=" .. tostring(squad.smart_id))
+    record.signature = signature
+  end
+end
+function observe(squad) pcall(observe_impl, squad) end
+function removed(squad, reason)
+  pcall(function()
+    local record = tracked[squad.id]
+    local smart = record and alife_object(record.smart_id) or (squad.smart_id and alife_object(squad.smart_id))
+    emit("remove", smart, squad, reason)
+    tracked[squad.id] = nil
+  end)
+end
+
+function owner(smart, previous, next_owner, detail)
+  pcall(function()
+    if previous == next_owner or not IsSmart(smart) then return end
+    if smart:name() ~= "pre_lair1" and not ((previous == sim_brain.actor_faction or next_owner == sim_brain.actor_faction) and utils.get_smart_type_name(smart) == "lair") then return end
+    printf("[lair_trace] event=owner smart=%s smart_id=%s previous=%s next=%s defense_count=%s defense_power=%s detail=%s",
+      tostring(smart:name()), tostring(smart.id), tostring(previous), tostring(next_owner),
+      tostring(smart.defense_count), tostring(smart.defense_power), tostring(detail))
+  end)
+end
+
+function death(squad, npc, killer)
+  pcall(function()
+    if not IsSquad(squad) then return end
+    local record = tracked[squad.id]
+    local smart = record and alife_object(record.smart_id) or (squad.smart_id and alife_object(squad.smart_id))
+    emit("npc_death", smart, squad, "npc=" .. tostring(npc and npc.id) .. " killer=" .. tostring(killer and killer.id))
+  end)
+end

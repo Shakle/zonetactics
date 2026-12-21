@@ -1,0 +1,121 @@
+--' Animation state evaluator for state manager
+--' Is the NPC currently playing a specific animation state?
+-- TTL (frames): how long to wait before checking animstate.states
+class "eva_state_mgr_animstate"(property_evaluator)
+function eva_state_mgr_animstate:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function eva_state_mgr_animstate:evaluate()
+  local tg = time_global()
+  local ttl = self.st.__animstate_eval_ttl
+  if ttl and ttl.expire and tg < ttl.expire then
+    return ttl.result
+  end
+  local ttl_ms = 120
+  if get_console() then local v = get_console():get_integer("npc_perf_state_mgr_animstate_ttl_ms"); if v and v > 0 then ttl_ms = v end end
+  local result = state_lib.states[self.st.target_state].animstate == self.st.animstate.states.current_state
+  self.st.__animstate_eval_ttl = { result = result, expire = tg + ttl_ms }
+  return result
+end
+
+--' Evaluator: check if the animation should play now (no delay)
+class "eva_state_mgr_animstate_play_now"(property_evaluator)
+function eva_state_mgr_animstate_play_now:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function eva_state_mgr_animstate_play_now:evaluate()
+  return self.st.animstate.states.current_state ~= nil
+end
+
+--' Evaluator: check if NPC is in idle animation state (no active state)
+class "eva_state_mgr_animstate_idle_now"(property_evaluator)
+function eva_state_mgr_animstate_idle_now:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function eva_state_mgr_animstate_idle_now:evaluate()
+  return self.st.animstate.states.current_state == nil
+end
+
+--' Evaluator: check if animation state is locked (prevents state changes)
+class "eva_state_mgr_animstate_locked"(property_evaluator)
+function eva_state_mgr_animstate_locked:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function eva_state_mgr_animstate_locked:evaluate()
+  --	if self.st.fast_set == true then
+  --		return false
+  --	end
+
+  return self.st.animstate.states.anim_marker ~= nil and self.st.animstate.states.anim_marker ~= 3 -- MARKER_IDLE
+end
+
+--' Start a state manager animation state
+class "act_state_mgr_animstate_start"(action_base)
+function act_state_mgr_animstate_start:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function act_state_mgr_animstate_start:initialize()
+  action_base.initialize(self)
+
+  self.st.animstate:set_state(state_lib.states[self.st.target_state].animstate)
+  self.st.animstate:set_control()
+end
+function act_state_mgr_animstate_start:execute()
+  action_base.execute(self)
+  if self.st and self.st.animstate and self.st.animstate.states and
+      self.st.animstate.states.anim_marker ~= nil and
+      self.object and type(self.object.animation_count) == "function" and
+      self.object:animation_count() == 0 then
+    self.st.animstate:set_state(nil, true)
+    self.st.animstate.states.current_state = nil
+    self.st.animstate.states.target_state = nil
+    self.st.animstate.states.anim_marker = nil
+    local target_animstate = state_lib and state_lib.states and state_lib.states[self.st.target_state] and
+      state_lib.states[self.st.target_state].animstate or nil
+    if target_animstate ~= nil then
+      self.st.animstate:set_state(target_animstate)
+    end
+    if type(self.st.animstate.set_control) == "function" then
+      self.st.animstate:set_control()
+    end
+  end
+end
+function act_state_mgr_animstate_start:finalize()
+  action_base.finalize(self)
+end
+
+--' Stop a state manager animation state
+class "act_state_mgr_animstate_stop"(action_base)
+function act_state_mgr_animstate_stop:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function act_state_mgr_animstate_stop:initialize()
+  action_base.initialize(self)
+
+  self.st.animstate:set_state(nil, self.st.fast_set or state_lib.states[self.st.target_state].fast_set)
+  self.st.animstate:set_control()
+end
+function act_state_mgr_animstate_stop:execute()
+  action_base.execute(self)
+  if self.st and self.st.animstate and self.st.animstate.states and
+      self.st.animstate.states.anim_marker ~= nil and
+      self.object and type(self.object.animation_count) == "function" and
+      self.object:animation_count() == 0 then
+    self.st.animstate:set_state(nil, true)
+    self.st.animstate.states.current_state = nil
+    self.st.animstate.states.target_state = nil
+    self.st.animstate.states.anim_marker = nil
+    if type(self.st.animstate.set_control) == "function" then
+      self.st.animstate:set_control()
+    end
+  end
+end
+function act_state_mgr_animstate_stop:finalize()
+  action_base.finalize(self)
+end

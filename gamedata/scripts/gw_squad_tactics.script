@@ -1,0 +1,2237 @@
+-- Общие решения бойцов: подтверждённый огонь, давление, цели и рассредоточенные огневые рубежи.
+-- Данные о противнике берутся из памяти и наблюдений своих; скрытое здоровье и инвентарь не читаются.
+local C = {}
+local units, observed, enemy_squads = {}, {}, {}
+-- enemy id -> time_global последнего настоящего сведения о нём: кто-то его видел, он попал в кого-то или
+-- стрелял рядом. Оповещения (make_object_visible_somewhen) освежают память, но сведениями не считаются.
+local evidence = {}
+local visual_evidence = {}
+-- 2026-11-14: лежащие раненые враги, о которых знают свои: enemy id -> time_global, когда его видели лежащим или
+-- попали в него. Через полторы минуты раненый лечится и встаёт в тылу у наступающих (журнал 13 ноября: 4 врага
+-- пролежали по 92-96 с рядом с "взявшим" их отрядом и встали с полным здоровьем), поэтому его добивают: с места,
+-- кто его видит и не занят живым врагом (target), и подходом одного бойца, когда живых врагов не осталось
+-- (gw_squad_combat FIGHT.finish). finish_filter - чей это раненый (один отряд на раненого).
+local down = {}
+local finish_filter
+local ray
+local reserved = {}
+local reservation_cells = {}
+local body_cells = {}
+local body_positions = {}
+local indoor_cells, indoor_count = {}, 0
+local same_bldg_cells, same_bldg_count = {}, 0
+local indoor_up_vec, indoor_dir_vecs
+local indoor_dirs = {
+  {0, 1}, {0.70710678, 0.70710678}, {1, 0}, {0.70710678, -0.70710678},
+  {0, -1}, {-0.70710678, -0.70710678}, {-1, 0}, {-0.70710678, 0.70710678},
+}
+local body_index_at, body_index_until = 0, 0
+local next_cleanup = 0
+local max_radius_cache, profile_cache, full_auto_cache, fixed_scope_cache = {}, {}, {}, {}
+local pistol_classes, sniper_classes, shotgun_classes, rifle_classes, rpg_classes = {}, {}, {}, {}, {}
+
+-- Карты классов строятся один раз, без временных таблиц на каждом бойце и наблюдении.
+local function configure_classes()
+  local function fill(dst, names)
+    for _, name in ipairs(names) do
+      local id = clsid and clsid[name]
+      if id ~= nil then dst[id] = true end
+    end
+  end
+  pistol_classes, sniper_classes, shotgun_classes, rifle_classes, rpg_classes = {}, {}, {}, {}, {}
+  fill(pistol_classes, {"wpn_pm", "wpn_pm_s", "wpn_walther", "wpn_walther_s", "wpn_usp45", "wpn_usp45_s", "wpn_hpsa", "wpn_hpsa_s"})
+  fill(sniper_classes, {"wpn_svu", "wpn_svu_s", "wpn_svd", "wpn_svd_s", "wpn_vintorez", "wpn_vintorez_s"})
+  fill(shotgun_classes, {"wpn_bm16", "wpn_bm16_s", "wpn_shotgun", "wpn_shotgun_s", "wpn_auto_shotgun", "wpn_auto_shotgun_s"})
+  fill(rifle_classes, {"wpn_ak74", "wpn_ak74_s", "wpn_groza", "wpn_groza_s", "wpn_lr300", "wpn_lr300_s"})
+  fill(rpg_classes, {"wpn_rpg7", "wpn_rpg7_s"})
+end
+
+function configure(ini)
+  local function f(k, d) return ini:r_float_ex("settings", k) or d end
+  C.debug = ini:r_bool_ex("settings", "debug", false)
+  C.spacing = f("fire_position_spacing", 4)
+  C.spacing_cell = math.max(C.spacing, 1)
+  C.line_dist = f("fire_line_dist", 65)
+  C.sniper_range = f("sniper_fire_range", 90)
+  C.pistol_range = f("pistol_fire_range", 35)
+  C.shotgun_range = f("shotgun_fire_range", 40)
+  C.smg_range = f("smg_fire_range", 42)
+  C.deploy_step = f("fire_deploy_step", 10)
+  C.shot_ms = f("support_shot_ms", 1400)
+  C.target_ms = f("target_hold_ms", 3000)
+  C.assignment_ms = math.max(f("role_ttl_ms", 6000), C.target_ms)
+  C.pressure_ms = f("pressure_decay_ms", 2200)
+  C.pressure_threshold = f("pressure_threshold", 1.8)
+  C.pressure_hide = f("pressure_hide_ms", 1200)
+  C.pressure_cooldown = f("pressure_cooldown_ms", 5000)
+  C.opportunity_ms = f("opportunity_ms", 3500)
+  C.unknown_weight = f("unknown_enemy_weight", 0.55)
+  C.near_dist = f("near_threat_dist", 20)
+  C.shooter_ms = f("shooter_priority_ms", 6000)
+  C.own_visual_ms = f("own_sight_ms", 4000)
+  C.react_ms = f("shooter_react_ms", 800)
+  C.fired_at_ms = f("fired_at_ms", 8000)
+  C.aimed_dist = f("aimed_fire_dist", 80)
+  C.floor_near = f("floor_near_dist", 20)
+  C.floor_slack = f("floor_slack", 0.2)
+  C.skill_rank_min = f("skill_rank_min", 1000)
+  C.skill_rank_max = math.max(f("skill_rank_max", 12000), C.skill_rank_min + 1)
+  -- 2026-11-14: лежащего раненого врага добивают (см. target и gw_squad_combat FIGHT.finish)
+  C.finish = ini:r_bool_ex("settings", "finish_wounded", true)
+  C.finish_dist = f("finish_fire_dist", 30)
+  max_radius_cache, profile_cache, full_auto_cache, fixed_scope_cache = {}, {}, {}, {}
+  configure_classes()
+end
+
+function set_finish_filter(filter) finish_filter = filter end
+function note_down(id, tg) if C.finish and id and id ~= 0 then down[id] = tg end end
+function downed() return down end
+-- Боец сейчас добивает этого раненого по решению target(): оценщик схемы оставляет его в бою
+function finishing(id, enemy_id)
+  local u = units[id]
+  return u ~= nil and u.finish_id ~= nil and u.finish_id == enemy_id
+end
+
+function reset()
+  down = {}
+  max_radius_cache, profile_cache, full_auto_cache, fixed_scope_cache = {}, {}, {}, {}
+  units, observed, enemy_squads, reserved, evidence, visual_evidence = {}, {}, {}, {}, {}, {}
+  next_cleanup = 0
+  reservation_cells, body_cells, body_positions = {}, {}, {}
+  indoor_cells, indoor_count = {}, 0
+  same_bldg_cells, same_bldg_count = {}, 0
+  indoor_up_vec, indoor_dir_vecs = nil, nil
+  body_index_at, body_index_until = 0, 0
+end
+
+local function unit(id)
+  local u = units[id]
+  if not u then u = {}; units[id] = u; body_index_until = 0 end
+  return u
+end
+
+local function cell_at(cells, x, z, create)
+  local row = cells[x]
+  if not row and create then row = {}; cells[x] = row end
+  local cell = row and row[z]
+  if not cell and create then cell = {}; row[z] = cell end
+  return cell
+end
+
+local function remove_reservation(id)
+  local u = reserved[id]
+  if not u then return end
+  local row = reservation_cells[u.cell_x]
+  local cell = row and row[u.cell_z]
+  if cell then
+    cell[id] = nil
+    if next(cell) == nil then
+      row[u.cell_z] = nil
+      if next(row) == nil then reservation_cells[u.cell_x] = nil end
+    end
+  end
+  reserved[id] = nil
+end
+
+local function eye(p, h) return vector():set(p.x, p.y + h, p.z) end
+local function direction(a, b)
+  local d = vector():sub(b, a); d.y = 0
+  if d:magnitude() < 0.1 then return nil end
+  return d:normalize()
+end
+
+-- Видит ли глаз NPC (2026-11-07): произведение прозрачности поверхностей на линии (Feel::Vision) не ниже порога
+-- зрения 0,4 - сквозь сетку-рабицу и невидимые плоскости видно, сквозь куст нет. Старый движок - статический луч.
+local function clear(a, b)
+  local d = vector():sub(b, a)
+  local length = d:magnitude()
+  if length < 1 then return true end
+  if level.ray_vision_transparency then
+    return level.ray_vision_transparency(a, d:normalize(), length - 0.5) >= 0.4
+  end
+  ray = ray or ray_pick()
+  ray:set_position(a); ray:set_direction(d:normalize()); ray:set_range(length - 0.5)
+  ray:set_flags(rq_target.rqtStatic)
+  return not ray:query()
+end
+
+-- Держит ли пулю что-нибудь на линии (стена, рельеф, не куст и не сетка); старый движок - как прежде.
+local function stops(a, b)
+  if not level.ray_pick_cover then return true end
+  local d = vector():sub(b, a)
+  local length = d:magnitude()
+  if length < 1 then return false end
+  return level.ray_pick_cover(a, d:normalize(), length - 0.5) >= 0
+end
+
+-- Линия до врага: в корпус или в голову. Стрелок у окна прячет корпус за подоконником, а голову и оружие - нет.
+local function clear_to(from_eye, enemy_pos)
+  return clear(from_eye, eye(enemy_pos, 1.2)) or clear(from_eye, eye(enemy_pos, 1.55))
+end
+
+local function solid_hit(from, dir, range)
+  if level and level.ray_pick_cover then
+    local d = level.ray_pick_cover(from, dir, range)
+    return d and d >= 0 and d or nil
+  end
+  if type(ray_pick) == "function" and rq_target and rq_target.rqtStatic then
+    ray = ray or ray_pick()
+    ray:set_position(from); ray:set_direction(dir); ray:set_range(range); ray:set_flags(rq_target.rqtStatic)
+    return ray:query() and ray:get_distance() or nil
+  end
+  return nil
+end
+
+local function cell_key(pos)
+  local fx, fz, fy = math.floor(pos.x), math.floor(pos.z), math.floor(pos.y * 0.4)
+  if fx >= -524288 and fx < 524288 and fz >= -524288 and fz < 524288 and fy >= -4096 and fy < 4096 then
+    return (fx + 524288) + (fz + 524288) * 1048576 + (fy + 4096) * 1099511627776
+  end
+  return fx .. ":" .. fz .. ":" .. fy
+end
+
+-- Пространственная проверка укрытого/внутридомового положения:
+-- 1 = открытое небо, 2 = есть крыша/навес без стен, 3 = внутри здания (крыша + ограждающие стены >= 135 град).
+local function cell_state(pos)
+  if not pos or not (level and level.ray_pick_cover or (type(ray_pick) == "function" and rq_target)) then
+    return 1
+  end
+  local k = cell_key(pos)
+  local cached = indoor_cells[k]
+  if cached then return cached end
+  if indoor_count >= 49152 then
+    indoor_cells, indoor_count = {}, 0
+  end
+  if not indoor_dir_vecs then
+    indoor_up_vec = vector():set(0, 1, 0)
+    indoor_dir_vecs = {}
+    for i = 1, 8 do
+      local d = indoor_dirs[i]
+      indoor_dir_vecs[i] = vector():set(d[1], 0, d[2])
+    end
+  end
+  local up_origin = eye(pos, 1.55)
+  local up_d = solid_hit(up_origin, indoor_up_vec, 22.0)
+  if not (up_d and up_d >= 0.25 and up_d <= 22.0) then
+    indoor_cells[k] = 1
+    indoor_count = indoor_count + 1
+    return 1
+  end
+  if level and level.ray_pick_tree then
+    local td = level.ray_pick_tree(up_origin, indoor_up_vec, up_d + 0.15)
+    if td and td >= 0 and math.abs(td - up_d) <= 0.15 then
+      indoor_cells[k] = 1
+      indoor_count = indoor_count + 1
+      return 1
+    end
+  end
+  local sill = eye(pos, 0.65)
+  local hits = {}
+  for i = 1, 8 do
+    if solid_hit(sill, indoor_dir_vecs[i], 16.0) then
+      hits[#hits + 1] = i
+    end
+  end
+  local enclosed = false
+  if #hits >= 3 then
+    for i = 1, #hits - 1 do
+      for j = i + 1, #hits do
+        local diff = hits[j] - hits[i]
+        if diff > 4 then diff = 8 - diff end
+        if diff >= 3 then enclosed = true; break end
+      end
+      if enclosed then break end
+    end
+  end
+  local state = enclosed and 3 or 2
+  indoor_cells[k] = state
+  indoor_count = indoor_count + 1
+  return state
+end
+
+function roofed(pos)
+  return cell_state(pos) >= 2
+end
+
+function indoor(pos)
+  return cell_state(pos) == 3
+end
+
+function roof_top(pos)
+  if not pos or indoor(pos) then return false end
+  if not indoor_up_vec then indoor_up_vec = vector():set(0, 1, 0) end
+  local p = vector()
+  for _, drop in ipairs({2.8, 4.8}) do
+    p:set(pos.x, pos.y - drop, pos.z)
+    if indoor(p) then
+      local up_d = solid_hit(eye(p, 1.55), indoor_up_vec, drop + 0.5)
+      local ceil_y = up_d and (pos.y - drop + 1.55 + up_d) or nil
+      if ceil_y and pos.y - ceil_y >= -0.35 and pos.y - ceil_y <= 1.6 then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+function same_building(a, b)
+  if not (a and b) then return false end
+  local dx, dz, dy = b.x - a.x, b.z - a.z, math.abs(b.y - a.y)
+  local d2 = dx * dx + dz * dz
+  if d2 > 40 ^ 2 or dy > 18.0 then return false end
+  local ka = math.floor(a.x * 2) .. ":" .. math.floor(a.z * 2) .. ":" .. math.floor(a.y * 2)
+  local kb = math.floor(b.x * 2) .. ":" .. math.floor(b.z * 2) .. ":" .. math.floor(b.y * 2)
+  local pk = ka <= kb and (ka .. "|" .. kb) or (kb .. "|" .. ka)
+  local cached = same_bldg_cells[pk]
+  if cached ~= nil then return cached end
+  local function store_sb(res)
+    if same_bldg_count >= 4096 then same_bldg_cells, same_bldg_count = {}, 0 end
+    same_bldg_cells[pk] = res
+    same_bldg_count = same_bldg_count + 1
+    return res
+  end
+  local a_in, b_in = indoor(a), indoor(b)
+  local a_roof = not a_in and roof_top(a) or false
+  local b_roof = not b_in and roof_top(b) or false
+  if not ((a_in or a_roof) and (b_in or b_roof)) then return store_sb(false) end
+  local ya = a_roof and (a.y - 3.2) or a.y
+  local yb = b_roof and (b.y - 3.2) or b.y
+  local low_y, high_y = math.min(ya, yb), math.max(ya, yb)
+  local check_high = math.abs(high_y - low_y) > 1.5
+  local check_roof = a_roof or b_roof
+  local probe = vector()
+  local function check_pt(t)
+    local mx, mz = a.x + dx * t, a.z + dz * t
+    probe:set(mx, low_y, mz)
+    if roofed(probe) then return true end
+    if check_roof then
+      probe:set(mx, low_y - 1.6, mz)
+      if roofed(probe) then return true end
+    end
+    if check_high then
+      probe:set(mx, high_y, mz)
+      if roofed(probe) then return true end
+      if check_roof then
+        probe:set(mx, high_y - 1.6, mz)
+        if roofed(probe) then return true end
+      end
+    end
+    return false
+  end
+  if d2 > 9 ^ 2 and not check_pt(0.5) then return store_sb(false) end
+  if d2 > 16 ^ 2 and not (check_pt(0.25) and check_pt(0.75)) then return store_sb(false) end
+  if d2 > 28 ^ 2 and not (check_pt(0.125) and check_pt(0.375) and check_pt(0.625) and check_pt(0.875)) then return store_sb(false) end
+  local d = math.sqrt(d2)
+  if d >= 2.8 then
+    local steps = math.min(28, math.max(3, math.ceil(d / 1.4)))
+    local step_len = d / steps
+    local consec = 0
+    for i = 1, steps - 1 do
+      if check_pt(i / steps) then
+        consec = 0
+      else
+        consec = consec + 1
+        if consec >= 2 and consec * step_len >= 2.0 then
+          return store_sb(false)
+        end
+      end
+    end
+  end
+  return store_sb(true)
+end
+
+-- Память движка содержит не только людей/мутантов, но и предметы.
+-- Alive() допустим только у CEntity, поэтому тип проверяется первым.
+local function living(obj)
+  return obj and (IsStalker(obj) or IsMonster(obj) or obj:id() == 0) and obj:alive() or false
+end
+
+local function object(id)
+  if id == 0 then return db.actor end
+  local st = db.storage[id]
+  if st and st.object then return st.object end
+  if level and type(level.object_by_id) == "function" then return level.object_by_id(id) end
+  return nil
+end
+
+local function is_zombied_obj(e)
+  return e ~= nil and type(e.character_community) == "function" and e:character_community() == "zombied"
+end
+
+local function flat_unit(a, b)
+  if not (a and b) then return nil, nil end
+  local dx, dz = b.x - a.x, b.z - a.z
+  local len = math.sqrt(dx * dx + dz * dz)
+  if len < 0.5 then return nil, nil end
+  return dx / len, dz / len
+end
+
+local function weapon_state(w)
+  return w and type(w.get_state) == "function" and w:get_state() or nil
+end
+
+local function weapon_name(w)
+  return w and type(w.section) == "function" and w:section() or ""
+end
+
+local function weapon_is_full_auto(sec)
+  if not sec or sec == "" then return false end
+  local cached = full_auto_cache[sec]
+  if cached ~= nil then return cached end
+  local fa = false
+  if type(system_ini) == "function" then
+    local ini = system_ini()
+    if ini and (type(ini.section_exist) ~= "function" or ini:section_exist(sec)) then
+      local fm
+      if type(ini.r_string_ex) == "function" then
+        fm = ini:r_string_ex(sec, "fire_modes")
+      elseif type(ini.line_exist) == "function" and type(ini.r_string) == "function" and
+          ini:line_exist(sec, "fire_modes") then
+        fm = ini:r_string(sec, "fire_modes")
+      end
+      if fm ~= nil then
+        fa = ("," .. tostring(fm) .. ","):find("[%s,]%-1[%s,]") ~= nil
+      end
+    end
+  end
+  full_auto_cache[sec] = fa
+  return fa
+end
+
+local function weapon_profile(w)
+  if not w then return 1, 1, 35, "rifle" end
+  local sec = weapon_name(w)
+  if sec ~= "" then
+    local cached = profile_cache[sec]
+    if cached then return cached[1], cached[2], cached[3], cached[4] end
+  end
+  local function store(near, far, cut, kind)
+    if sec ~= "" then profile_cache[sec] = {near, far, cut, kind} end
+    return near, far, cut, kind
+  end
+  local id = type(w.clsid) == "function" and w:clsid()
+  local name = sec:lower()
+  if rpg_classes[id] or name:find("wpn_rpg7", 1, true) then
+    return store(0.7, 1.15, 35, "rpg")
+  end
+  if name ~= "" and (name:find("wpn_pk", 1, true) or name:find("wpn_rpk", 1, true) or name:find("m249", 1, true) or
+      name:find("m240", 1, true) or name:find("wpn_m60", 1, true) or name:find("wpn_rpd", 1, true) or
+      name:find("wpn_dp27", 1, true) or name:find("xm250", 1, true) or name:find("wpn_m134", 1, true)) then
+    return store(1.2, 1.2, 35, "lmg")
+  end
+  local full_auto = weapon_is_full_auto(sec)
+  if sniper_classes[id] then
+    if full_auto then return store(1, 1, 35, "rifle") end
+    return store(0.8, 1.15, 30, "sniper")
+  end
+  if sec ~= "" and type(system_ini) == "function" then
+    local ini = system_ini()
+    if ini and (type(ini.section_exist) ~= "function" or ini:section_exist(sec)) and
+        type(ini.r_string_ex) == "function" then
+      local kind_str = ini:r_string_ex(sec, "kind")
+      local wcls = ini:r_string_ex(sec, "weapon_class")
+      if kind_str == "w_sniper" or wcls == "sniper_rifle" then
+        if full_auto then return store(1, 1, 35, "rifle") end
+        return store(0.8, 1.15, 30, "sniper")
+      elseif kind_str == "w_shotgun" or wcls == "shotgun" then return store(1.05, 0.6, 35, "shotgun")
+      elseif kind_str == "w_smg" then return store(1.08, 0.72, 32, "smg")
+      elseif kind_str == "w_pistol" then return store(0.85, 0.6, 30, "pistol")
+      elseif kind_str == "w_explosive" and name:find("rpg", 1, true) then
+        return store(0.7, 1.15, 35, "rpg")
+      end
+    end
+  end
+  if name ~= "" and (name:find("wpn_svu", 1, true) or name:find("wpn_svd", 1, true) or
+      name:find("wpn_sv98", 1, true) or name:find("wpn_awm", 1, true) or
+      name:find("wpn_wa2000", 1, true) or name:find("wpn_vpo101", 1, true) or
+      name:find("wpn_mjolnir", 1, true) or name:find("wpn_k98", 1, true) or
+      name:find("wpn_kar98", 1, true) or name:find("wpn_karabiner98k", 1, true) or
+      name:find("wpn_sks", 1, true) or name:match("^wpn_m24$") ~= nil or name:match("^wpn_m24[^%d]") ~= nil or
+      name:find("wpn_vssk", 1, true) or name:find("wpn_dvl", 1, true) or
+      name:find("wpn_rem700", 1, true) or name:find("wpn_remington700", 1, true) or
+      name:find("wpn_l96", 1, true) or name:find("wpn_m98b", 1, true) or
+      name:find("wpn_ksvk", 1, true) or name:find("wpn_gauss", 1, true) or
+      name:find("wpn_svch", 1, true) or name:find("wpn_m110", 1, true)) then
+    if full_auto then return store(1, 1, 35, "rifle") end
+    return store(0.8, 1.15, 30, "sniper")
+  end
+  if name ~= "" and name:find("wpn_type63", 1, true) then
+    return store(1, 1, 35, "rifle")
+  end
+  if name ~= "" and (name:find("wpn_aa12", 1, true) or name:find("wpn_usas12", 1, true) or
+      name:find("wpn_vepr", 1, true) or name:find("wpn_vr80", 1, true) or
+      name:find("shotgun", 1, true) or name:find("wpn_toz", 1, true) or
+      name:find("wpn_bm16", 1, true) or name:find("wpn_saiga", 1, true) or
+      name:find("wpn_spas12", 1, true) or name:find("wpn_protecta", 1, true) or
+      name:find("wpn_mp133", 1, true) or name:find("wpn_mp153", 1, true) or
+      name:find("wpn_ks23", 1, true) or name:find("wpn_wincheaster", 1, true) or
+      name:find("wpn_win1873", 1, true) or name:find("wpn_gen12", 1, true) or
+      name:find("wpn_izh18", 1, true)) then
+    return store(1.05, 0.6, 35, "shotgun")
+  end
+  if shotgun_classes[id] then return store(1.05, 0.6, 35, "shotgun") end
+  if pistol_classes[id] then return store(0.85, 0.6, 30, "pistol") end
+  if name ~= "" and (name:find("wpn_mp5", 1, true) or name:find("wpn_mp9", 1, true) or name:find("wpn_bizon", 1, true) or
+      name:find("wpn_kiparis", 1, true) or name:find("wpn_vityaz", 1, true) or name:find("wpn_p90", 1, true) or
+      name:find("wpn_pp2000", 1, true) or name:find("wpn_ppsh", 1, true) or name:find("wpn_ump45", 1, true) or
+      name:find("wpn_vector", 1, true) or name:find("wpn_sr2", 1, true) or name:find("wpn_mac10", 1, true) or
+      name:find("wpn_vz61", 1, true) or name:find("wpn_agram", 1, true) or name:find("wpn_storm", 1, true)) then
+    return store(1.08, 0.72, 32, "smg")
+  end
+  -- Глобальный IsPistol ошибочно включает LR300. Здесь этот класс остаётся винтовкой.
+  if rifle_classes[id] then return store(1, 1, 35, "rifle") end
+  if name:find("pistol", 1, true) or name:find("wpn_pm", 1, true) or name:find("wpn_fort", 1, true) then
+    return store(0.85, 0.6, 30, "pistol")
+  end
+  if not full_auto and not id and w and type(IsSniper) == "function" and IsSniper(w) then
+    return store(0.8, 1.15, 30, "sniper")
+  end
+  return store(1, 1, 35, "rifle")
+end
+
+function weapon_kind(w)
+  local _, _, _, kind = weapon_profile(w)
+  return kind or "rifle"
+end
+
+function is_sniper(w)
+  if not w then return false end
+  return weapon_kind(w) == "sniper"
+end
+
+function has_scope(w)
+  if not w then return false end
+  if is_sniper(w) then return true end
+  if type(IsWeapon) ~= "function" or IsWeapon(w) then
+    if type(w.weapon_is_scope) == "function" and w:weapon_is_scope() then return true end
+    if type(w.weapon_scope_status) == "function" and w:weapon_scope_status() == 1 then return true end
+  end
+  local sec = weapon_name(w)
+  if sec ~= "" and (sec:find("_pso", 1, true) or sec:find("_acog", 1, true) or sec:find("_susat", 1, true) or
+      sec:find("_1p", 1, true) or sec:find("_pn23", 1, true) or sec:find("_kobra", 1, true) or
+      sec:find("_eotech", 1, true) or sec:find("_barska", 1, true) or sec:find("_c-more", 1, true) or
+      sec:find("_okp", 1, true) or sec:find("_rakurs", 1, true) or sec:find("_specter", 1, true) or
+      sec:find("_marchf", 1, true) or sec:find("|", 1, true)) then
+    return true
+  end
+  if sec ~= "" and type(system_ini) == "function" then
+    local cached = fixed_scope_cache[sec]
+    if cached ~= nil then return cached end
+    local ini = system_ini()
+    local fs = false
+    if ini and (type(ini.section_exist) ~= "function" or ini:section_exist(sec)) then
+      local val
+      if type(ini.r_float_ex) == "function" then
+        val = ini:r_float_ex(sec, "scope_status")
+      elseif type(ini.line_exist) == "function" and type(ini.r_u32) == "function" and
+          ini:line_exist(sec, "scope_status") then
+        val = ini:r_u32(sec, "scope_status")
+      end
+      if tonumber(val) == 1 then fs = true end
+    end
+    fixed_scope_cache[sec] = fs
+    return fs
+  end
+  return false
+end
+
+local function weapon_max_radius(w)
+  if type(system_ini) ~= "function" then return nil end
+  local sec = weapon_name(w)
+  if not sec or sec == "" then return nil end
+  local cached = max_radius_cache[sec]
+  if cached ~= nil then return cached or nil end
+  local ini = system_ini()
+  local mr = false
+  if ini and type(ini.section_exist) == "function" and ini:section_exist(sec) and
+      type(ini.line_exist) == "function" and ini:line_exist(sec, "max_radius") then
+    local val = (type(ini.r_float_ex) == "function" and ini:r_float_ex(sec, "max_radius")) or
+      (type(ini.r_float) == "function" and ini:r_float(sec, "max_radius"))
+    val = tonumber(val)
+    if val and val > 0 then mr = val end
+  end
+  max_radius_cache[sec] = mr
+  return mr or nil
+end
+
+-- Единый рабочий рубеж для принятия решения о сближении и выбора позиции.
+function firing_range(w)
+  local _, _, _, kind = weapon_profile(w)
+  local base
+  if kind == "sniper" then base = C.sniper_range or 90
+  elseif kind == "pistol" then base = C.pistol_range or 35
+  elseif kind == "shotgun" then base = C.shotgun_range or 40
+  elseif kind == "smg" then base = C.smg_range or 42
+  elseif kind == "rpg" then base = C.line_dist or 65
+  else base = C.line_dist or 65 end
+  local mr = weapon_max_radius(w)
+  if mr and mr >= 15 and mr < base then
+    return math.max(15, mr - 2)
+  end
+  return base
+end
+
+function effective_range(npc, w, tg, hot)
+  local base = firing_range(w)
+  if not (npc and w) then return base end
+  tg = tg or time_global()
+  local id = npc:id()
+  local u = units[id]
+  local active_hot = hot == true or under_fire(id, tg) or
+    (u ~= nil and u.shooter_id ~= nil and tg - (u.shooter_at or 0) < C.shooter_ms and tg >= (u.shooter_react or 0))
+  if not active_hot then return base end
+  local wk = weapon_kind(w)
+  if wk == "rifle" or wk == "lmg" then return math.max(base, 85)
+  elseif wk == "smg" then return math.max(base, 52)
+  elseif wk == "sniper" then return math.max(base, 98) end
+  return base
+end
+
+-- Предельная дистанция прицельного огня с позиции (отдельно от рубежа сближения firing_range).
+function shoot_range(w)
+  local _, _, _, kind = weapon_profile(w)
+  local base
+  if kind == "sniper" then base = math.max(C.sniper_range or 90, 120)
+  elseif kind == "pistol" then base = C.pistol_range or 35
+  elseif kind == "shotgun" then base = C.shotgun_range or 40
+  elseif kind == "smg" then base = math.max(C.smg_range or 42, 55)
+  elseif kind == "rpg" then base = math.max(C.line_dist or 65, 110)
+  else base = math.max(C.line_dist or 65, 100) end
+  local mr = weapon_max_radius(w)
+  if mr and mr >= 15 and mr < base then
+    return math.max(15, mr - 2)
+  end
+  return base
+end
+
+local function weapon_weight(w, dist)
+  local near, far, cut = weapon_profile(w)
+  return dist > cut and far or near
+end
+
+-- Позиции мирных бойцов нужны для безопасного огня; магазин для них постоянно читать незачем.
+function track(npc, tg, fresh)
+  local u = unit(npc:id())
+  if fresh or tg >= (u.track_at or 0) then
+    u.track_at = tg + 100
+    u.pos = u.pos or vector()
+    u.pos:set(npc:position())
+    u.pos_at = tg
+    if u.index_pos and u.index_pos:distance_to_sqr(u.pos) > (0.5 + math.max(0, tg - body_index_at) * 0.008) ^ 2 then
+      body_index_until = 0
+    end
+  end
+  return u
+end
+
+-- Падение патронов в том же оружии подтверждает выстрел. Смена оружия и перезарядка сбрасывают отсчёт.
+function sample(npc, tg, immediate)
+  local u = track(npc, tg)
+  if not immediate and tg < (u.sample_at or 0) then return u end
+  u.sample_at = tg + 100
+  local w = npc:active_item()
+  if not (w and IsWeapon(w)) then
+    u.weapon, u.ammo, u.weapon_state, u.shot_at = nil, nil, nil, nil
+    return u
+  end
+  local key = type(w.id) == "function" and w:id() or w
+  local ammo = w:get_ammo_in_magazine()
+  local state = weapon_state(w)
+  if key == u.weapon and u.ammo and ammo < u.ammo and state ~= 14 then
+    u.round_at = tg -- факт расхода патронов, включая самостоятельный ближний бой движка
+    if u.intent and tg - (u.order_at or 0) < 500 then
+      u.shot_at = tg
+      u.shot_pos = vector():set(npc:position())
+      u.shot_target = u.order_pos and vector():set(u.order_pos) or nil
+    end
+  elseif key ~= u.weapon or (u.ammo and ammo > u.ammo) then
+    u.shot_at = nil
+  end
+  u.weapon, u.ammo, u.weapon_state = key, ammo, state
+  return u
+end
+
+function order(npc, target_pos, tg)
+  local previous = units[npc:id()]
+  local restart = not previous or not (previous.previous_intent and previous.frame_at == tg) or
+    tg - (previous.order_at or 0) >= 500
+  -- Sample before rebasing the intent. Reading the magazine directly here
+  -- could erase a real round when the normal 100 ms sampler was throttled.
+  local u = sample(npc, tg, restart)
+  if restart or (u.order_pos and u.order_pos:distance_to_sqr(target_pos) > 25 ^ 2) then u.shot_at = nil end
+  u.order_pos = u.order_pos or vector()
+  u.order_pos:set(target_pos)
+  u.intent, u.order_at = true, tg
+end
+
+function cease(id, tg)
+  local u = units[id]
+  if u then
+    u.previous_intent, u.frame_at = u.intent, tg or time_global()
+    if not u.intent then u.shot_at = nil end
+    u.intent = false
+  end
+end
+
+function release(id)
+  remove_reservation(id)
+  local u = units[id]
+  if u then u.intent, u.previous_intent, u.position, u.position_vid, u.shot_at = false, false, nil, nil, nil end
+end
+
+function pressure(id, tg)
+  local u = units[id]
+  if not (u and u.pressure) then return 0 end
+  return u.pressure * math.exp(-(tg - u.pressure_at) / C.pressure_ms)
+end
+
+function under_fire(id, tg)
+  return pressure(id, tg) >= C.pressure_threshold
+end
+
+local function add_pressure(npc, who, amount, tg)
+  local u = unit(npc:id())
+  local key = who:id()
+  u.pressure_sources = u.pressure_sources or {}
+  if tg < (u.pressure_sources[key] or 0) then return end
+  u.pressure_sources[key] = tg + 200
+  u.pressure = math.min(6, pressure(npc:id(), tg) + amount)
+  u.pressure_at = tg
+end
+
+local function clear_wounded(id)
+  down[id] = nil
+  local reports = observed[id]
+  if reports then
+    for _, o in pairs(reports) do
+      if o.wounded then o.wounded = false end
+    end
+  end
+end
+
+-- Lua-коллбек передаёт строковый тип звука, расстояние в квадрате и ID стрелка.
+-- Звук выстрела бывает и при заряжании дробовика: сам по себе он не подтверждает прикрытие.
+function on_hear(npc, who_id, kind, dist_sqr, power, pos)
+  if not (npc and npc:id() ~= 0 and IsStalker(npc) and npc:alive() and pos and
+      type(dist_sqr) == "number" and dist_sqr >= 0 and (kind == "WPN_shoot" or kind == "WPN_hit")) then return end
+  local st = who_id and db.storage[who_id]
+  local who = st and st.object or (who_id == 0 and db.actor)
+  if not (who and (IsStalker(who) or who:id() == 0) and who:alive() and who:id() ~= npc:id()) then return end
+  local tg = time_global()
+  local firing = units[who_id]
+  if firing and firing.intent then sample(who, tg) end
+  if npc:relation(who) < game_object.enemy then return end
+  -- The callback is already an audible event. A nearby hostile impact is danger even before HP is lost;
+  -- a remote fight aimed elsewhere remains irrelevant. Reload sounds cannot create a new gunfire alarm.
+  local w = kind == "WPN_shoot" and who:active_item()
+  local shot = w and IsWeapon(w) and dist_sqr < 150 ^ 2 and weapon_state(w) ~= 14
+  local assault_hear = kind == "WPN_hit" and gw_squad_combat ~= nil and (
+    (type(gw_squad_combat.player_order_active) == "function" and gw_squad_combat.player_order_active(npc)) or
+    (type(gw_squad_combat.assault_march_active) == "function" and gw_squad_combat.assault_march_active(npc)))
+  local impact = kind == "WPN_hit" and dist_sqr < (assault_hear and 225 or 64)
+  if not (shot or impact) then return end
+  evidence[who_id] = tg
+  clear_wounded(who_id)
+  local npos = shot and npc:position()
+  local toward = shot and direction(pos, npos)
+  local aim = shot and who:direction()
+  local aim_len = aim and math.sqrt(aim.x * aim.x + aim.z * aim.z) or 0
+  local cos_a = (toward and aim_len > 0.01) and ((toward.x * aim.x + toward.z * aim.z) / aim_len) or -1
+  local horiz_d2 = shot and ((npos.x - pos.x) ^ 2 + (npos.z - pos.z) ^ 2) or 0
+  local perp_sqr = horiz_d2 * math.max(0, 1 - cos_a * cos_a)
+  local aimed = cos_a > 0.75 and (perp_sqr <= 18 ^ 2 or horiz_d2 <= 30 ^ 2)
+  local direct_aim = cos_a > 0.85 and (perp_sqr <= 11 ^ 2 or horiz_d2 <= 25 ^ 2)
+  -- 2026-11-10: "стреляют по мне" - очередь в мою сторону только на рабочей дальности (aimed_fire_dist). Конус в 41
+  -- градус на 100-150 м накрывал всю базу: далёкая перестрелка одного поста делала стрелка личным врагом каждого
+  -- бойца в этом направлении, и десяток отрядов "воевал" вслепую в сотне метров от противника. Дальняя очередь в
+  -- нашу сторону остаётся тревогой с направлением (aimed), а пуля, которая легла рядом (impact), - обстрелом на
+  -- любой дальности. Стрелок, которого боец сам видит целящимся в его сторону, - тоже обстрел, как и раньше.
+  local sees_who = npc:alive() and (type(who.alive) ~= "function" or who:alive()) and npc:see(who)
+  local wall_blocked = nil
+  if sees_who then
+    wall_blocked = false
+  elseif impact or aimed or direct_aim then
+    wall_blocked = gw_squad_combat ~= nil and
+      type(gw_squad_combat.wall_blocks_threat) == "function" and
+      gw_squad_combat.wall_blocks_threat(npc, who, pos) == true
+  end
+  local direct = not wall_blocked and direct_aim and (dist_sqr < C.aimed_dist ^ 2 or sees_who)
+  local close_outdoor_impact = impact and not indoor(npc:position()) and
+    npc:position():distance_to_sqr(pos) < (assault_hear and 225 or 64)
+  if wall_blocked and not close_outdoor_impact then
+    return who, impact, false, false, true
+  elseif wall_blocked and close_outdoor_impact then
+    add_pressure(npc, who, 1.15, tg)
+    note_shooter(npc, who, tg)
+    return who, impact, false, false, true
+  elseif impact then
+    add_pressure(npc, who, 1.15, tg)
+  elseif shot and dist_sqr < 80 ^ 2 and sees_who and aimed then
+    add_pressure(npc, who, 0.4, tg)
+  end
+  if impact or (shot and direct) then note_shooter(npc, who, tg) end
+  -- An audible hostile shot gives a sound sector even when its aim is unknown.
+  -- Keep direct fire and pressure separate: sound alone does not reveal the shooter.
+  return who, impact, aimed, direct, wall_blocked
+end
+
+function on_hit(npc, who, tg)
+  if who and type(who.id) == "function" and (who:id() == 0 or IsStalker(who) or IsMonster(who)) and
+      npc:relation(who) >= game_object.enemy then
+    add_pressure(npc, who, 1.85, tg)
+    evidence[who:id()] = tg
+    clear_wounded(who:id())
+  end
+end
+
+function evidence_at(id)
+  return evidence[id] or 0
+end
+
+function visual_evidence_at(id)
+  return visual_evidence[id] or 0
+end
+
+-- Противник недавно стрелял именно по этому бойцу: попал, пуля легла рядом или очередь в его сторону.
+-- Такой противник остаётся врагом и вне района задачи отряда (gw_squad_combat.task_ignores).
+function fired_at(id, enemy_id, tg)
+  local u = units[id]
+  if not u then return false end
+  if u.shooter_id == enemy_id and tg - (u.shooter_at or 0) < C.fired_at_ms then return true end
+  if u.shooters and u.shooters[enemy_id] and tg - u.shooters[enemy_id] < C.fired_at_ms then return true end
+  local until_at = u.pressure_sources and u.pressure_sources[enemy_id]
+  return until_at ~= nil and tg - (until_at - 200) < C.fired_at_ms
+end
+
+function note_evidence(id, tg)
+  evidence[id] = math.max(evidence[id] or 0, tg)
+end
+
+-- Опыт по рангу: 0 - новичок, 1 - мастер. Опыт только прибавляет (быстрее ответ стрелку, шире выбор позиции),
+-- новички делают всё то же самое, только медленнее.
+function skill(npc)
+  local u = unit(npc:id())
+  if u.skill == nil then
+    local rank = type(npc.character_rank) == "function" and npc:character_rank() or nil
+    u.skill = type(rank) == "number" and
+      math.max(0, math.min(1, (rank - C.skill_rank_min) / (C.skill_rank_max - C.skill_rank_min))) or 0.5
+  end
+  return u.skill
+end
+
+-- Кто стреляет в бойца (или в товарища рядом): на несколько секунд он важнее сектора, который боец не видит
+-- или который дальше стрелка. Иначе боец смотрел вправо, пока его расстреливали слева.
+function note_shooter(npc, who, tg, buddy, confirmed_hit)
+  if not (who and IsStalker(who) and who:id() ~= npc:id()) then return end
+  local u = unit(npc:id())
+  u.shooters = u.shooters or {}
+  u.shooters[who:id()] = tg
+  -- A radio/nearby-friend alert cannot turn us away from the shooter who just attacked us personally.
+  if buddy and u.shooter_id and u.shooter_id ~= who:id() and u.direct_shooter_at and
+      tg - u.direct_shooter_at < C.shooter_ms then return end
+  local npos = type(npc.position) == "function" and npc:position() or nil
+  local wpos = type(who.position) == "function" and who:position() or nil
+  local who_d2 = (npos and wpos) and npos:distance_to_sqr(wpos) or nil
+  local who_is_zomb = is_zombied_obj(who)
+  local prev = (u.shooter_id and u.shooter_id ~= who:id() and tg - (u.shooter_at or 0) < C.shooter_ms) and
+    object(u.shooter_id) or nil
+  local prev_alive = living(prev) and not IsWounded(prev)
+  local prev_d2 = (prev_alive and npos and type(prev.position) == "function") and npos:distance_to_sqr(prev:position()) or nil
+  local override_far_hit = not buddy and not confirmed_hit and u.shooter_hit and prev_alive and
+    who_d2 ~= nil and prev_d2 ~= nil and
+    who_d2 <= (who_is_zomb and 18 ^ 2 or 12 ^ 2) and
+    math.abs(wpos.y - npos.y) <= 3.0 and
+    prev_d2 > 26 ^ 2 and prev_d2 > who_d2 * 4 and
+    not stops(eye(npos, 1.5), eye(wpos, 1.2))
+  if not confirmed_hit and not override_far_hit and u.shooter_hit and u.shooter_id and tg - (u.shooter_at or 0) < C.shooter_ms then
+    return
+  end
+  if not confirmed_hit and prev_alive and prev_d2 ~= nil and who_d2 ~= nil and
+      prev_d2 <= (is_zombied_obj(prev) and 20 ^ 2 or 16 ^ 2) and
+      who_d2 > math.max(26 ^ 2, prev_d2 * 2.25) then
+    return
+  end
+  if not buddy then u.direct_shooter_at = tg end
+  -- на нового стрелка опытный оборачивается почти сразу, новичок - не раньше чем через react_ms;
+  -- повторные попадания того же стрелка не откладывают ответ
+  if u.shooter_id ~= who:id() or tg - (u.shooter_at or 0) >= C.shooter_ms then
+    local close_shooter = who_d2 ~= nil and who_d2 <= (who_is_zomb and 18 ^ 2 or 12 ^ 2)
+    u.shooter_react = close_shooter and tg or (tg + C.react_ms * (1 - skill(npc)) + (buddy and 300 or 0))
+    u.shooter_hit = confirmed_hit == true
+  elseif confirmed_hit then
+    u.shooter_hit = true
+  end
+  u.shooter_id, u.shooter_at = who:id(), tg
+end
+
+-- Своё свежее зрение по цели (не товарища): только оно делает рубеж рабочим
+function own_sight(npc, enemy_id, tg)
+  local reports = observed[enemy_id]
+  local o = reports and reports[npc:id()]
+  return o ~= nil and o.visual_at ~= nil and tg - o.visual_at < C.own_visual_ms
+end
+
+function react(npc, tg)
+  local u = unit(npc:id())
+  if tg < (u.react_at or 0) or pressure(npc:id(), tg) < C.pressure_threshold then return nil end
+  u.react_at = tg + C.pressure_cooldown
+  return C.pressure_hide
+end
+
+-- Очистка нужна только раз в несколько секунд, перед новым решением отряда.
+function maintain(tg)
+  if tg < next_cleanup then return end
+  next_cleanup = tg + 5000
+  for id, reports in pairs(observed) do
+    for reporter, o in pairs(reports) do if tg - o.time > 60000 then reports[reporter] = nil end end
+    if next(reports) == nil then observed[id] = nil end
+  end
+  for id, histories in pairs(enemy_squads) do
+    for enemy, h in pairs(histories) do if tg - h.last > 60000 then histories[enemy] = nil end end
+    if next(histories) == nil then enemy_squads[id] = nil end
+  end
+  for id, u in pairs(units) do
+    if u.pressure_sources then
+      for source, until_time in pairs(u.pressure_sources) do
+        if until_time < tg then u.pressure_sources[source] = nil end
+      end
+    end
+    if u.shooters then
+      for source, shot_t in pairs(u.shooters) do
+        if tg - shot_t >= C.fired_at_ms then u.shooters[source] = nil end
+      end
+    end
+    if reserved[id] and tg - (u.position_at or 0) > 8000 then remove_reservation(id) end
+  end
+end
+
+-- Снимок живёт ровно одно решение. Он не передаёт сведения другим отрядам или будущим кадрам.
+function begin_decision(tg)
+  maintain(tg)
+  return {time = tg, reports = {}, groups = {}, positions = {}, vision = {}, ids = {}, visual_samples = {}}
+end
+
+local function object_id(obj, view)
+  if not view then return obj:id() end
+  local id = view.ids[obj]
+  if id == nil then id = obj:id(); view.ids[obj] = id end
+  return id
+end
+
+local function position(npc, view)
+  if not view then return npc:position() end
+  local id = object_id(npc, view)
+  local p = view.positions[id]
+  if not p then p = npc:position(); view.positions[id] = p end
+  return p
+end
+
+local function visible(npc, enemy, view)
+  if not (IsStalker(npc) and npc:alive() and living(enemy)) then return false end
+  if not view then return npc:see(enemy) end
+  local id, eid = object_id(npc, view), object_id(enemy, view)
+  local row = view.vision[id]
+  if not row then row = {}; view.vision[id] = row end
+  if row[eid] == nil then row[eid] = npc:see(enemy) end
+  return row[eid]
+end
+
+-- Наблюдения принадлежат наблюдателю; повторные запросы переиспользуются только внутри снимка.
+local function report(npc, id, tg, view)
+  if view and view.time ~= tg then view = nil end
+  local nid = object_id(npc, view)
+  local cached
+  if view then
+    cached = view.reports[nid]
+    if not cached then cached = {}; view.reports[nid] = cached end
+    if cached[id] ~= nil then return cached[id] or nil end
+  end
+  local reports = observed[id]
+  local best = reports and reports[nid]
+  local best_score = best and best.time + (tg - (best.visual_at or 0) < 5000 and 2000 or 0) or 0
+  if reports and not (best and best.visual_at == tg) then
+    local own_pos
+    for reporter_id, o in pairs(reports) do
+      local score = o.time + (tg - (o.visual_at or 0) < 5000 and 2000 or 0)
+      if reporter_id ~= nid and (not best or score > best_score) then
+        local st = db.storage[reporter_id]
+        local mate = st and st.object
+        if living(mate) and npc:relation(mate) == game_object.friend then
+          own_pos = own_pos or position(npc, view)
+          if position(mate, view):distance_to_sqr(own_pos) <= 120 ^ 2 then best, best_score = o, score end
+        end
+      end
+    end
+  end
+  if cached then cached[id] = best or false end
+  return best
+end
+
+local function group_report(fighters, id, tg, view)
+  local cached
+  if view and view.time == tg then
+    cached = view.groups[fighters]
+    if not cached then cached = {}; view.groups[fighters] = cached end
+    if cached[id] ~= nil then return cached[id] or nil end
+  end
+  local best
+  for i = 1, #fighters do
+    local o = report(fighters[i], id, tg, view)
+    if o and (not best or (o.visual_at or 0) > (best.visual_at or 0) or
+        ((o.visual_at or 0) == (best.visual_at or 0) and o.time > best.time)) then best = o end
+  end
+  if cached then cached[id] = best or false end
+  return best
+end
+
+function observe(npc, enemy, tg, view)
+  if view and view.time ~= tg then view = nil end
+  if not (enemy and IsStalker(enemy) and enemy:alive()) then return end
+  local id = enemy:id()
+  observed[id] = observed[id] or {}
+  local o = observed[id][npc:id()]
+  if visible(npc, enemy, view) then
+    o = o or {}; observed[id][npc:id()] = o
+    local snap = view and view.visual_samples[id]
+    if not snap then
+      snap = {pos = vector():set(position(enemy, view)),
+        health = math.max(0, math.min(enemy.health or 1, 1)),
+        pressure = pressure(id, tg), wounded = IsWounded(enemy)}
+      local w = enemy:active_item()
+      snap.weapon_near, snap.weapon_far, snap.weapon_cut = weapon_profile(w)
+      snap.state = weapon_state(w)
+      snap.ammo = w and IsWeapon(w) and w:get_ammo_in_magazine() or nil
+      if view then view.visual_samples[id] = snap end
+    end
+    o.pos, o.time, o.visual_at = snap.pos, tg, tg
+    if id ~= 0 then
+      evidence[id] = tg
+      visual_evidence[id] = tg
+    end
+    o.health, o.pressure, o.wounded = snap.health, snap.pressure, snap.wounded
+    o.weapon_near, o.weapon_far, o.weapon_cut = snap.weapon_near, snap.weapon_far, snap.weapon_cut
+    o.state, o.ammo = snap.state, snap.ammo
+  else
+    local at = npc:memory_time(enemy)
+    if at and at > 0 and tg - at < 30000 and (not o or at > o.time) then
+      o = o or {}; observed[id][npc:id()] = o
+      o.pos, o.time = vector():set(npc:memory_position(enemy)), at
+    end
+  end
+end
+
+function shooter(npc, tg)
+  local u = units[npc:id()]
+  if not (u and u.shooter_id and tg - (u.shooter_at or 0) < C.shooter_ms and tg >= (u.shooter_react or 0)) then
+    return nil
+  end
+  local obj = object(u.shooter_id)
+  -- Без своей памяти о стрелке и сведений своих некуда смотреть (memory_position дала бы начало координат).
+  -- Лежащий раненый стрелок - не повод бросать сектор.
+  if living(obj) and npc:relation(obj) >= game_object.enemy and not IsWounded(obj) and
+      (npc:memory_time(obj) > 0 or report(npc, obj:id(), tg)) then return obj end
+  return nil
+end
+
+-- Ближнюю опасность проверяем по всем известным целям, включая не назначенные стрелкам.
+function threat_positions(fighters, enemies, tg, view)
+  local result = {}
+  for id in pairs(enemies) do
+    local e = object(id)
+    local o = group_report(fighters, id, tg, view)
+    -- Ближняя угроза - по свежим сведениям: по месту, где враг был полминуты назад, бойца не отдают движку.
+    -- Лежащий раненый (по последнему виденному) не угроза.
+    if living(e) and o and tg - o.time < 8000 and not IsWounded(e) then
+      if o.wounded then o.wounded = false end
+      result[#result + 1] = o.pos
+    end
+  end
+  return result
+end
+
+function target_position(npc, enemy, tg, view, sees)
+  tg = tg or time_global()
+  if view and view.time ~= tg then view = nil end
+  if sees == nil then sees = visible(npc, enemy, view) end
+  if sees then return position(enemy, view) end
+  local o = report(npc, enemy:id(), tg, view)
+  if o then return o.pos end
+  -- памяти нет вовсе: memory_position вернула бы начало координат
+  if npc:memory_time(enemy) > 0 then return npc:memory_position(enemy) end
+  return nil
+end
+
+-- Routing may use a recent observation or memory, never the live coordinates
+-- of someone the fighter and his squad haven't seen.
+function known_position(npc, enemy, tg, view, max_age)
+  if visible(npc, enemy, view) then return position(enemy, view) end
+  local o = report(npc, enemy:id(), tg, view)
+  local at = npc:memory_time(enemy)
+  if o and tg - o.time < max_age and (not at or o.time >= at) then return o.pos end
+  if at and at > 0 and tg - at < max_age then return npc:memory_position(enemy) end
+end
+
+local function firing_lane(npc, from, pos, range, tg)
+  return pos and from:distance_to_sqr(pos) <= range ^ 2 and safe_lane(npc, pos, tg)
+end
+
+local function protected_captive(e)
+  local id = e and e:id()
+  if not id or id == 0 then return false end
+  if xrs_kill_wounded and xrs_kill_wounded.hostage_list and xrs_kill_wounded.hostage_list[id] then
+    return true
+  end
+  local st = db and db.storage and db.storage[id]
+  if st ~= nil and IsWounded(e) and
+      (st.victim_surrender == 0 or (st.pstor ~= nil and st.pstor.victim_surrender == true)) then
+    return true
+  end
+  return xrs_kill_wounded ~= nil and type(xrs_kill_wounded.has_active_executor) == "function" and
+    xrs_kill_wounded.has_active_executor(id)
+end
+
+function target(npc, r, allowed, max_range)
+  if not (IsStalker(npc) and npc:alive()) then return nil end
+  local obj = r and r.target_id and object(r.target_id)
+  if obj and (not living(obj) or npc:relation(obj) < game_object.enemy or (allowed and not allowed(npc, obj))) then obj = nil end
+  local best = npc:best_enemy()
+  if best and (not living(best) or npc:relation(best) < game_object.enemy or (allowed and not allowed(npc, best))) then best = nil end
+  local u, tg, from = unit(npc:id()), time_global(), npc:position()
+  local range = max_range or effective_range(npc, npc:active_item() or npc:best_weapon(), tg, false)
+  local range_sqr = range ^ 2
+  local from_in = indoor(from)
+  local from_indoor = from_in or roof_top(from)
+  local near_sqr = C.near_dist ^ 2
+  u.finish_id = nil
+  if tg >= (u.near_scan_at or 0) then
+    u.near_scan_at, u.near_enemy_id, u.down_id, u.rising_id = tg + 80, nil, nil, nil
+    u.vis_enemy_id, u.alt_vis_id = nil, nil
+    local nearest, down_nearest, rising_nearest = near_sqr, C.finish and C.finish_dist ^ 2 or 0, C.finish and C.finish_dist ^ 2 or 0
+    local best_vis_s, best_alt_s = nil, nil
+    local r_tid = r and r.target_id
+    for m in npc:memory_visible_objects() do
+      local e = m:object()
+      if living(e) and npc:relation(e) >= game_object.enemy and (not allowed or allowed(npc, e)) then
+        local epos = e:position()
+        local d = from:distance_to_sqr(epos)
+        if not IsWounded(e) then
+          if npc:see(e) then
+            if d < nearest then u.near_enemy_id, nearest = e:id(), d end
+            if d <= range_sqr then
+              local vs = (safe_lane(npc, epos, tg) and 1000 or 0) +
+                ((from_indoor and same_building(from, epos)) and 500 or 0) - math.sqrt(d)
+              if not best_vis_s or vs > best_vis_s then
+                u.vis_enemy_id, best_vis_s = e:id(), vs
+              end
+              if e:id() ~= r_tid and (not best_alt_s or vs > best_alt_s) then
+                u.alt_vis_id, best_alt_s = e:id(), vs
+              end
+            end
+          end
+        elseif e:id() ~= 0 and IsStalker(e) and npc:see(e) and not protected_captive(e) then
+          local is_ris = gw_zombied ~= nil and type(gw_zombied.is_rising) == "function" and gw_zombied.is_rising(e) == true
+          if d < down_nearest then
+            -- ближайший лежащий раненый на виду
+            down[e:id()] = tg
+            u.down_id, down_nearest = e:id(), d
+          end
+          if is_ris and d < rising_nearest then
+            down[e:id()] = tg
+            u.rising_id, rising_nearest = e:id(), d
+          end
+        end
+      end
+    end
+  end
+  local near = u.near_enemy_id and object(u.near_enemy_id)
+  -- Проверяем видимость и жизнь каждый вызов, а не используем устаревший результат сканирования.
+  -- Лежащий раненый не цель, пока есть другие: иначе схема отдавала бойца движку добивать его посреди боя
+  if obj and IsWounded(obj) then obj = nil end
+  if best and IsWounded(best) then best = nil end
+  local function valid_vis_alt(cand)
+    return cand and living(cand) and not IsWounded(cand) and npc:relation(cand) >= game_object.enemy and
+      (not allowed or allowed(npc, cand)) and npc:see(cand)
+  end
+  local function note_target(res)
+    if res and npc:see(res) then
+      u.focus_id, u.focus_seen_at = res:id(), tg
+    end
+    return res
+  end
+  if obj and npc:see(obj) then
+    u.focus_id, u.focus_seen_at = obj:id(), tg
+  end
+  local obj_pos = obj and known_position(npc, obj, tg, nil, 30000)
+  local obj_indoor = from_indoor and obj_pos ~= nil and same_building(from, obj_pos) or false
+  local near_indoor = from_indoor and living(near) and same_building(from, near:position()) or false
+  local near_d2 = near and from:distance_to_sqr(near:position()) or nil
+  local obj_d2 = obj_pos and from:distance_to_sqr(obj_pos) or nil
+  local near_cqb = near_d2 ~= nil and near_d2 <= 8 ^ 2
+  local near_closer = near ~= nil and (not obj_pos or (obj and near:id() == obj:id()) or (near_indoor and not obj_indoor) or
+    (not (obj and npc:see(obj)) and near_d2 < obj_d2) or
+    (near_cqb and obj_d2 ~= nil and near_d2 < obj_d2) or
+    (near_d2 and obj_d2 and (math.sqrt(near_d2) + 2.5) ^ 2 < obj_d2))
+  if living(near) and npc:relation(near) >= game_object.enemy and (not allowed or allowed(npc, near)) and not IsWounded(near) and
+      near_d2 < near_sqr and npc:see(near) and
+      (near_cqb or not (from_indoor and obj_indoor and obj and npc:see(obj) and not near_indoor)) and
+      near_closer then
+    return note_target(near)
+  end
+  -- Стрелок, только что попавший в бойца или товарища рядом, важнее сектора, который не виден или дальше него:
+  -- боец разворачивается к нему, а не продолжает целиться в окно на другой стороне
+  local hostile = shooter(npc, tg)
+  local focus = obj or best
+  if hostile and (not allowed or allowed(npc, hostile)) and (not focus or hostile:id() ~= focus:id()) then
+    local sees_focus = focus and npc:see(focus)
+    local seen_shooter = npc:see(hostile)
+    local shot_pos = known_position(npc, hostile, tg, nil, C.shooter_ms)
+    local focus_pos = focus and (focus == obj and obj_pos or known_position(npc, focus, tg, nil, 30000))
+    local focus_indoor = from_indoor and focus_pos ~= nil and same_building(from, focus_pos) or false
+    local shooter_indoor = from_indoor and shot_pos ~= nil and same_building(from, shot_pos) or false
+    local blocked_outside = from_in and not shooter_indoor and
+      ((not seen_shooter and (focus_indoor or not shot_pos or not clear_to(eye(from, 1.55), shot_pos))) or
+        (focus_indoor and sees_focus and not u.shooter_hit))
+    local shot_d2 = shot_pos and from:distance_to_sqr(shot_pos) or nil
+    local focus_d2 = focus_pos and from:distance_to_sqr(focus_pos) or (focus and from:distance_to_sqr(focus:position()) or nil)
+    local focus_is_zomb = is_zombied_obj(focus)
+    local focus_rep = focus and report(npc, focus:id(), tg) or nil
+    local focus_mem = (focus and type(npc.memory_time) == "function") and npc:memory_time(focus) or 0
+    local focus_at = math.max(focus_rep and focus_rep.time or 0, (focus_mem and focus_mem > 0) and focus_mem or 0)
+    local focus_fresh = focus ~= nil and (sees_focus or
+      (u.focus_id == focus:id() and u.focus_seen_at ~= nil and tg - u.focus_seen_at <= 2500) or
+      (focus_at > 0 and tg - focus_at <= 4000))
+    local close_focus_guard = focus_fresh and focus_d2 ~= nil and shot_d2 ~= nil and
+      math.abs((focus_pos or focus:position()).y - from.y) <= 3.0 and
+      focus_d2 <= (focus_is_zomb and 20 ^ 2 or 12 ^ 2) and
+      shot_d2 > math.max(focus_d2 + 16, (math.sqrt(focus_d2) + 5.0) ^ 2) and
+      (focus_is_zomb or not u.shooter_hit or shot_d2 > 26 ^ 2)
+    local hostile_is_zomb = is_zombied_obj(hostile)
+    local close_rear_hostile = shot_pos ~= nil and shot_d2 ~= nil and
+      math.abs(shot_pos.y - from.y) <= 3.0 and
+      shot_d2 <= (hostile_is_zomb and 20 ^ 2 or 14 ^ 2) and
+      (not focus_d2 or (math.sqrt(shot_d2) + 6.0) ^ 2 <= focus_d2) and
+      (not stops(eye(from, 1.5), eye(shot_pos, 1.2)) or (hostile_is_zomb and shot_d2 <= 6 ^ 2))
+    if not blocked_outside and not close_focus_guard and
+        (not sees_focus or (shot_pos and shot_d2 < from:distance_to_sqr(focus:position())) or
+          (from_indoor and shooter_indoor and not focus_indoor and not sees_focus)) then
+      local focus_ready = sees_focus and firing_lane(npc, from, focus:position(), range, tg)
+      -- A close flank that actually hit us (with an unobstructed line), a close rear shooter, or a closer live-visible shooter
+      -- preempts; mere sound alerts never pull a working rifle off a live-visible target.
+      if not focus_ready or
+          (seen_shooter and firing_lane(npc, from, hostile:position(), range, tg)) or
+          (u.shooter_hit and firing_lane(npc, from, shot_pos, range, tg) and clear_to(eye(from, 1.6), shot_pos)) or
+          close_rear_hostile then
+        return note_target(hostile)
+      end
+    end
+  end
+  -- 2026-11-14: живого врага боец сейчас не видит (или живых не осталось), а лежащий раненый на виду и в секторе
+  -- нет своих - добивает его со своего места. Раньше раненых не трогали до конца боя, и они вставали в тылу.
+  local vis_live = u.vis_enemy_id and object(u.vis_enemy_id)
+  local rising_f = u.rising_id and object(u.rising_id)
+  if rising_f and not (living(rising_f) and IsWounded(rising_f) and npc:relation(rising_f) >= game_object.enemy and
+      (not allowed or allowed(npc, rising_f)) and npc:see(rising_f) and
+      gw_zombied ~= nil and type(gw_zombied.is_rising) == "function" and gw_zombied.is_rising(rising_f) == true) then
+    rising_f = nil
+  end
+  local down_f = u.down_id and object(u.down_id)
+  local no_vis_live = not (focus and npc:see(focus)) and not (best and npc:see(best)) and not valid_vis_alt(vis_live)
+  local cand_list = (rising_f and down_f and rising_f:id() ~= down_f:id()) and {rising_f, down_f} or {rising_f or down_f}
+  for ci = 1, #cand_list do
+    local fallen = cand_list[ci]
+    if fallen and living(fallen) and IsWounded(fallen) and npc:relation(fallen) >= game_object.enemy and
+        (not allowed or allowed(npc, fallen)) and npc:see(fallen) then
+      local is_ris = (rising_f ~= nil and fallen:id() == rising_f:id()) or
+        (gw_zombied ~= nil and type(gw_zombied.is_rising) == "function" and gw_zombied.is_rising(fallen) == true)
+      local is_zomb_down = is_ris or (type(fallen.character_community) == "function" and fallen:character_community() == "zombied")
+      local rising_urgent = is_ris and not under_fire(npc:id(), tg) and
+        from:distance_to_sqr(fallen:position()) <= 13 ^ 2 and
+        not (focus and npc:see(focus) and from:distance_to_sqr(focus:position()) <= 26 ^ 2) and
+        not (best and npc:see(best) and from:distance_to_sqr(best:position()) <= 26 ^ 2) and
+        not (valid_vis_alt(vis_live) and from:distance_to_sqr(vis_live:position()) <= 26 ^ 2)
+      if (rising_urgent or no_vis_live) and safe_lane(npc, fallen:position(), tg, nil, nil, true) and
+          (is_zomb_down or from:distance_to_sqr(fallen:position()) > 20 ^ 2 or best ~= nil or obj ~= nil or
+           not (db and db.storage[npc:id()] and db.storage[npc:id()].kill_wounded ~= nil)) and
+          (not finish_filter or finish_filter(npc, fallen)) then
+        u.finish_id = fallen:id()
+        return fallen
+      end
+    end
+  end
+  if obj then
+    if from_indoor and not obj_indoor and not npc:see(obj) and best and best:id() ~= obj:id() and
+        same_building(from, best:position()) then return note_target(best) end
+    if best and best:id() ~= obj:id() and npc:see(best) and
+        from:distance_to_sqr(best:position()) < near_sqr and
+        (not obj_pos or (not (npc:see(obj) and (best:position():distance_to(from) + 2.5) >= from:distance_to(obj_pos)) and
+          from:distance_to_sqr(best:position()) < from:distance_to_sqr(obj_pos))) then
+      return note_target(best)
+    end
+    -- назначенного давно не видно (или свой загородил сектор), а другая живая цель в обзоре и сектор чист - стрелять в неё
+    local obj_sees = npc:see(obj)
+    local obj_lane = obj_sees and firing_lane(npc, from, obj:position(), range, tg)
+    local recent_focus = not obj_sees and u.focus_id == obj:id() and u.focus_seen_at ~= nil and (tg - u.focus_seen_at) <= 350
+    local obj_is_zomb = is_zombied_obj(obj)
+    local obj_rep = report(npc, obj:id(), tg)
+    local obj_mem = type(npc.memory_time) == "function" and npc:memory_time(obj) or 0
+    local obj_at = math.max(obj_rep and obj_rep.time or 0, (obj_mem and obj_mem > 0) and obj_mem or 0)
+    local obj_fresh_6s = obj_at > 0 and (tg - obj_at) <= 6000
+    local obj_same_fl = obj_pos ~= nil and math.abs(obj_pos.y - from.y) <= 3.0
+    local obj_close_urgent = not obj_sees and obj_fresh_6s and obj_same_fl and obj_d2 ~= nil and
+      obj_d2 <= (obj_is_zomb and 18 ^ 2 or 12 ^ 2) and
+      not (from_in and not obj_indoor) and
+      (not stops(eye(from, 1.5), eye(obj_pos, 1.2)) or (obj_is_zomb and obj_d2 <= 6 ^ 2))
+    local obj_zomb_flicker = not obj_sees and obj_is_zomb and obj_same_fl and obj_d2 ~= nil and
+      obj_d2 <= 22 ^ 2 and u.focus_id == obj:id() and u.focus_seen_at ~= nil and (tg - u.focus_seen_at) <= 1800
+    if not obj_lane and (obj_sees or not recent_focus) then
+      local best_alt, best_alt_s = nil, nil
+      for _, cand in ipairs({best, u.alt_vis_id and object(u.alt_vis_id) or nil, vis_live}) do
+        if valid_vis_alt(cand) and cand:id() ~= obj:id() then
+          local cpos = cand:position()
+          local cd2 = from:distance_to_sqr(cpos)
+          local same_b = from_indoor and same_building(from, cpos) or false
+          if not ((obj_close_urgent or obj_zomb_flicker) and obj_d2 ~= nil and cd2 > obj_d2 and
+              math.sqrt(cd2) > math.sqrt(obj_d2) + 3.0) and
+              firing_lane(npc, from, cpos, range, tg) and
+              not (from_in and obj_indoor and obj_sees and not same_b and cd2 >= near_sqr) then
+            local cs = (same_b and 500 or 0) - math.sqrt(cd2)
+            if not best_alt_s or cs > best_alt_s then
+              best_alt, best_alt_s = cand, cs
+            end
+          end
+        end
+      end
+      if best_alt then
+        return note_target(best_alt)
+      end
+    end
+    return note_target(obj)
+  end
+  if best then return note_target(best) end
+  if valid_vis_alt(vis_live) then return note_target(vis_live) end
+  -- остались только лежащие раненые: их добивает движок (оценщик схемы отпустит бойца)
+  local wounded = r and r.target_id and object(r.target_id)
+  if living(wounded) and npc:relation(wounded) >= game_object.enemy and not protected_captive(wounded) and
+      (not allowed or allowed(npc, wounded)) then return wounded end
+  local engine = npc:best_enemy()
+  if living(engine) and npc:relation(engine) >= game_object.enemy and not protected_captive(engine) and
+      (not allowed or allowed(npc, engine)) then return engine end
+  return nil
+end
+
+-- Свежий сэмпл уменьшения магазина, а не баллистическое подтверждение попадания.
+function recently_fired(npc, tg, window_ms)
+  local u = units[npc:id()]
+  return u and u.shot_at and tg - u.shot_at <= (window_ms or C.shot_ms) or false
+end
+
+-- Диагностика за интервал: мгновенный срез прикрытия не показывает участие всего отряда в перестрелке.
+function fired_since(npc, since)
+  local u = units[npc:id()]
+  return u and u.round_at and u.round_at >= since or false
+end
+
+-- Делим доступные цели без запрета общего огня: рабочую цель сохраняем, чтобы не сбивать наведение
+-- ради равномерной нагрузки. Ближняя угроза и безопасная видимая цель по-прежнему важнее сектора.
+local function classify_mixed_roles(fighters, candidates, tg, view)
+  local zomb_cands, has_human = {}, false
+  for j = 1, #candidates do
+    if is_zombied_obj(candidates[j]) then
+      zomb_cands[#zomb_cands + 1] = candidates[j]
+    else
+      has_human = true
+    end
+  end
+  if #zomb_cands == 0 or not has_human then return false, nil, nil end
+  local min_zd, near_zomb_cnt = {}, 0
+  local near_zomb_ids = {}
+  for i = 1, #fighters do
+    local f = fighters[i]
+    local fp = position(f, view)
+    local best_d
+    for j = 1, #zomb_cands do
+      local z = zomb_cands[j]
+      local o = group_report(fighters, z:id(), tg, view) or report(f, z:id(), tg, view)
+      if o and tg - o.time < 8000 then
+        local zp = target_position(f, z, tg, view, visible(f, z, view))
+        if zp and math.abs(zp.y - fp.y) <= 3.5 then
+          local d = fp:distance_to(zp)
+          if not best_d or d < best_d then best_d = d end
+          if d <= 30 and not near_zomb_ids[z:id()] then
+            near_zomb_ids[z:id()] = true
+            near_zomb_cnt = near_zomb_cnt + 1
+          end
+        end
+      end
+    end
+    min_zd[i] = best_d or math.huge
+  end
+  if #fighters >= 3 and near_zomb_cnt > 0 then
+    local order = {}
+    for i = 1, #fighters do order[i] = i end
+    table.sort(order, function(a, b)
+      local ua, ub = units[object_id(fighters[a], view)], units[object_id(fighters[b], view)]
+      local ea = min_zd[a] - ((ua and ua.front_zomb and tg < (ua.target_until or 0)) and 4 or 0)
+      local eb = min_zd[b] - ((ub and ub.front_zomb and tg < (ub.target_until or 0)) and 4 or 0)
+      if ea ~= eb then return ea < eb end
+      return object_id(fighters[a], view) < object_id(fighters[b], view)
+    end)
+    local zomb_quota = math.min(#fighters, math.max(2, math.min(#fighters - 1, near_zomb_cnt + 1)))
+    local screen_role = {}
+    for k = 1, #order do
+      local idx = order[k]
+      if k <= zomb_quota and min_zd[idx] <= 32 then
+        screen_role[idx] = "zomb"
+      elseif min_zd[idx] > 18 then
+        screen_role[idx] = "human"
+      end
+    end
+    return true, screen_role, min_zd
+  end
+  return true, nil, min_zd
+end
+
+function assign(fighters, enemies, tg, view, allowed, hot)
+  if view and view.time ~= tg then view = nil end
+  local candidates, result, loads, own_ids, own_positions = {}, {}, {}, {}, {}
+  for i = 1, #fighters do
+    local id = object_id(fighters[i], view)
+    own_ids[id] = true
+    unit(id) -- Все бойцы известны до первого построения индекса линий огня.
+    own_positions[i] = position(fighters[i], view)
+  end
+  for id, u in pairs(units) do
+    if not own_ids[id] and u.target_id and tg < (u.assignment_until or 0) then
+      local st = db.storage[id]; local mate = st and st.object
+      if living(mate) and fighters[1]:relation(mate) == game_object.friend then
+        local p = position(mate, view)
+        for i = 1, #own_positions do
+          if p:distance_to_sqr(own_positions[i]) < 80 ^ 2 then
+            loads[u.target_id] = (loads[u.target_id] or 0) + 1
+            break
+          end
+        end
+      end
+    end
+  end
+  for id in pairs(enemies) do
+    local e = object(id)
+    local o = group_report(fighters, id, tg, view)
+    if living(e) and o and tg - o.time < 30000 and not IsWounded(e) then
+      if o.wounded then o.wounded = false end
+      candidates[#candidates + 1] = e
+    end
+  end
+  table.sort(candidates, function(a, b) return a:id() < b:id() end)
+  table.sort(fighters, function(a, b) return a:id() < b:id() end)
+  local squad_seen = {}
+  for j = 1, #candidates do
+    local e = candidates[j]
+    local eid = e:id()
+    local seen_now = false
+    for k = 1, #fighters do
+      local f = fighters[k]
+      if f:relation(e) >= game_object.enemy and (not allowed or allowed(f, e)) and visible(f, e, view) then
+        seen_now = true
+        break
+      end
+    end
+    if not seen_now then
+      local o = group_report(fighters, eid, tg, view)
+      if o and o.visual_at and tg - o.visual_at <= 2500 then
+        seen_now = true
+      end
+    end
+    if seen_now then squad_seen[eid] = true end
+  end
+  local mixed_zomb_battle, screen_role = classify_mixed_roles(fighters, candidates, tg, view)
+  for i = 1, #fighters do
+    local npc, best, score = fighters[i], nil, nil
+    local hidden, hidden_score, visible_candidates = nil, nil, {}
+    local squad_vis_hidden, squad_vis_score = nil, nil
+    local npc_id = object_id(npc, view)
+    local u = unit(npc_id)
+    local from = position(npc, view)
+    local range = effective_range(npc, npc:active_item() or npc:best_weapon(), tg, hot == true)
+    local from_enclosed = indoor(from)
+    local npc_indoor = from_enclosed or roof_top(from)
+    local st_sc = npc_indoor and db and db.storage and db.storage[npc_id] and db.storage[npc_id].squad_combat or nil
+    local at_window = type(st_sc) == "table" and st_sc.kind == "window" and st_sc.at_cover == true
+    local has_indoor_enemy = false
+    if npc_indoor then
+      for j = 1, #candidates do
+        local e = candidates[j]
+        local o = npc:relation(e) >= game_object.enemy and (not allowed or allowed(npc, e)) and report(npc, e:id(), tg, view)
+        if o then
+          local epos = target_position(npc, e, tg, view, visible(npc, e, view))
+          if epos and same_building(from, epos) then has_indoor_enemy = true; break end
+        end
+      end
+    end
+    local cur_target_alive = false
+    if u.target_id then
+      for j = 1, #candidates do
+        local ce = candidates[j]
+        if ce:id() == u.target_id then
+          local co = report(npc, ce:id(), tg, view)
+          if co and tg - co.time < 5000 then
+            local cpos = target_position(npc, ce, tg, view, visible(npc, ce, view))
+            if cpos and from:distance_to_sqr(cpos) <= math.max(range + 12, 28) ^ 2 then
+              cur_target_alive = true
+            end
+          end
+          break
+        end
+      end
+    end
+    local hold_front = cur_target_alive and tg < (u.target_until or 0) and u.front_x ~= nil
+    for j = 1, #candidates do
+      local e = candidates[j]
+      local o = npc:relation(e) >= game_object.enemy and (not allowed or allowed(npc, e)) and report(npc, e:id(), tg, view)
+      if o then
+        local sees_now = visible(npc, e, view)
+        local pos = target_position(npc, e, tg, view, sees_now)
+        local dist = from:distance_to(pos)
+        local e_indoor = (npc_indoor and has_indoor_enemy) and same_building(from, pos) or false
+        -- Своё недавнее зрение (спрятался на секунду, враг пригнулся) держит цель в видимых: раньше в такой
+        -- момент бойца перебрасывали на скрытую старую цель, и он отворачивался от окна, откуда по нему стреляли.
+        local mine = u.target_id == e:id()
+        local sees = sees_now or (mine and not (from_enclosed and has_indoor_enemy and not e_indoor) and own_sight(npc, e:id(), tg))
+        if from_enclosed and has_indoor_enemy and not e_indoor and sees_now and not at_window and dist >= C.near_dist then
+          sees = false
+        end
+        -- Видимая цель с безопасным сектором всегда важнее памяти о скрытой.
+        -- Ближняя угроза остаётся приоритетной, но не сбивает всех на 1 цель при свободных видимых врагах.
+        local load = loads[e:id()] or 0
+        local ew = (type(e.active_item) == "function" and e:active_item()) or
+          (e:id() ~= 0 and type(e.best_weapon) == "function" and e:best_weapon())
+        local esec = ew and type(ew.section) == "function" and ew:section() or ""
+        local ekind = ew and weapon_kind(ew) or nil
+        local heavy_wpn = ekind == "sniper" or (type(esec) == "string" and (esec:find("pkm", 1, true) ~= nil or
+          esec:find("rpk", 1, true) ~= nil or esec:find("rpg", 1, true) ~= nil or
+          esec:find("rg6", 1, true) ~= nil or esec:find("gauss", 1, true) ~= nil))
+        local hitting_us = u.shooter_id == e:id() and tg - (u.shooter_at or 0) < C.shooter_ms and tg >= (u.shooter_react or 0)
+        local e_is_zomb = is_zombied_obj(e)
+        local same_fl = math.abs(pos.y - from.y) <= 3.0
+        local fresh_age = math.max(0, tg - o.time)
+        local hurt_enemy = type(e.health) == "number" and e.health < 0.65
+        local focus_worthy = dist <= 26 or hurt_enemy or hitting_us or heavy_wpn
+        local focus_cap = focus_worthy and 3 or 2
+        local overloaded = load >= focus_cap
+        local load_penalty = load * 3 + (overloaded and (load - focus_cap + 1) * 5 or 0)
+        local s = -dist * 0.03 - load_penalty -
+          math.max(0, dist - range) * 0.1
+        if e_indoor then
+          local dy = math.abs(pos.y - from.y)
+          local floor_bonus = dy <= 2.5 and 140 or math.max(0, 88 - dy * 4.5)
+          local stair_stick = (mine and not sees and tg < (u.target_until or 0) and dy > 2.2) and 65 or 0
+          s = s + 300 + floor_bonus + stair_stick
+        end
+        if sees_now and dist <= range then s = s + 2 end
+        if focus_worthy and load < 3 then s = s + 4 end
+        if load == 0 and sees_now and dist <= range then s = s + 6 end
+        if mine and (tg < (u.target_until or 0) or own_sight(npc, e:id(), tg)) then
+          s = s + 6 + (hold_front and (e_is_zomb and dist <= 26 and 18 or 14) or 0)
+        end
+        -- из скрытых - свежие сведения важнее старых
+        if not sees then s = s - fresh_age * 0.0004 end
+        -- кто стреляет в бойца, тот и цель, пока других видимых нет ближе
+        local hit_bonus = hitting_us and ((u.shooter_hit or dist <= 24) and (dist <= 16 and 28 or 20) or 7) or 0
+        s = s + hit_bonus
+        local cross_pen = 0
+        if hold_front and not mine and not (hitting_us and u.shooter_hit) then
+          local cx, cz = flat_unit(from, pos)
+          if cx and (cx * u.front_x + cz * u.front_z) < 0.25 then cross_pen = -24 end
+        end
+        local role_bonus = 0
+        if mixed_zomb_battle and screen_role then
+          if screen_role[i] == "zomb" and e_is_zomb and dist <= 32 and same_fl then
+            role_bonus = 18
+          elseif screen_role[i] == "human" and not e_is_zomb then
+            role_bonus = 18
+          end
+        end
+        s = s + cross_pen + role_bonus
+        local can_see_through = not sees and same_fl and
+          not (npc_indoor and has_indoor_enemy and not e_indoor) and
+          not (from_enclosed and not e_indoor) and
+          ((e_is_zomb and dist <= 18 and fresh_age < 8000) or (not e_is_zomb and dist <= 12 and fresh_age < 5000)) and
+          (hitting_us or not stops(eye(from, 1.5), eye(pos, 1.2)) or (e_is_zomb and dist <= 5.5))
+        if (sees and dist < C.near_dist and not (npc_indoor and has_indoor_enemy and not e_indoor)) or can_see_through then
+          local near_load_pen = (e_is_zomb and dist <= 16) and (load * 6) or (overloaded and (load * 80) or (load * 8))
+          if sees then
+            s = s + 1000 - dist * 10 - near_load_pen
+          else
+            s = s + 940 - dist * 10 - near_load_pen + (hitting_us and 100 or 0) + (dist <= 9 and 80 or 0)
+          end
+          if e_indoor then s = s + 600 end
+          if not score or s > score then best, score = e, s end
+        elseif sees then
+          local working = mine and sees_now and u.shot_at and tg - u.shot_at <= 2200 and
+            u.shot_target and u.shot_target:distance_to_sqr(pos) < 9
+          visible_candidates[#visible_candidates + 1] = {enemy = e, pos = pos, score = s, order = j,
+            indoor_vis = e_indoor and true or false,
+            overloaded = overloaded,
+            uncovered = (load == 0 and sees_now and dist <= range) and true or false,
+            held = mine and sees_now and dist <= range and tg < (u.target_until or 0),
+            working = working and dist <= range and true or false}
+        else
+          if squad_seen[e:id()] and dist <= math.max(range + 25, 85) and
+              not (npc_indoor and has_indoor_enemy and not e_indoor) then
+            local sv_s = -dist * 0.08 - math.max(0, dist - range) * 0.15 - load * 2.5 +
+              (focus_worthy and 4 or 0) + hit_bonus + cross_pen + role_bonus +
+              (mine and tg < (u.target_until or 0) and 4 or 0)
+            if e_indoor then
+              local dy = math.abs(pos.y - from.y)
+              local floor_bonus = dy <= 2.5 and 140 or math.max(0, 88 - dy * 4.5)
+              sv_s = sv_s + 300 + floor_bonus
+            end
+            if not squad_vis_score or sv_s > squad_vis_score then
+              squad_vis_hidden, squad_vis_score = e, sv_s
+            end
+          end
+          if not hidden_score or s > hidden_score then
+            hidden, hidden_score = e, s
+          end
+        end
+      end
+    end
+    if not best and #visible_candidates > 0 then
+      local has_uncovered_vis = false
+      for j = 1, #visible_candidates do
+        if visible_candidates[j].uncovered then has_uncovered_vis = true; break end
+      end
+      table.sort(visible_candidates, function(a, b)
+        -- Свою подтверждённую очередь и начатое наведение в рабочей дальности не срываем
+        -- ради меньшей нагрузки на соседнюю цель; при наличии свободных видимых целей
+        -- перегруженные held-цели распределяют излишек стрелков, сохраняя 2-3 ствола на приоритете.
+        if a.indoor_vis ~= b.indoor_vis then return a.indoor_vis end
+        if a.working ~= b.working then return a.working end
+        local a_keep = a.held and (not a.overloaded or not has_uncovered_vis)
+        local b_keep = b.held and (not b.overloaded or not has_uncovered_vis)
+        if a_keep ~= b_keep then return a_keep end
+        if a.score == b.score then return a.order < b.order end
+        return a.score > b.score
+      end)
+      -- Первый безопасный сектор имеет лучший счёт; при отсутствии такого берём первый заблокированный.
+      best = visible_candidates[1].enemy
+      for j = 1, #visible_candidates do
+        local candidate = visible_candidates[j]
+        if safe_lane(npc, candidate.pos, tg) then best = candidate.enemy; break end
+      end
+    end
+    best = best or squad_vis_hidden or hidden
+    if not best then
+      local enemy = npc:best_enemy()
+      if living(enemy) and enemies[enemy:id()] and npc:relation(enemy) >= game_object.enemy and not IsWounded(enemy) and
+          (not allowed or allowed(npc, enemy)) and target_position(npc, enemy, tg, view) then
+        best = enemy
+      end
+    end
+    result[i] = best
+    if best then
+      loads[best:id()] = (loads[best:id()] or 0) + 1
+      if u.target_id ~= best:id() or visible(npc, best, view) then
+        local bpos = target_position(npc, best, tg, view)
+        local b_is_zomb = is_zombied_obj(best)
+        local b_dist = bpos and from:distance_to(bpos) or math.huge
+        local hold_ms = (npc_indoor and bpos and math.abs(bpos.y - from.y) > 2.2 and
+          same_building(from, bpos)) and math.max(C.target_ms, 12000) or C.target_ms
+        if b_is_zomb and b_dist <= 26 then
+          hold_ms = math.max(hold_ms, 5500)
+        elseif mixed_zomb_battle then
+          hold_ms = math.max(hold_ms, 5000)
+        end
+        u.target_id, u.target_until = best:id(), tg + hold_ms
+        if bpos then u.front_x, u.front_z = flat_unit(from, bpos) end
+        u.front_zomb = b_is_zomb
+      end
+      u.assignment_until = tg + C.assignment_ms
+    end
+  end
+  return result
+end
+
+-- Рабочий рубеж важнее сближения; его дальность та же, что и при выборе позиции.
+function needs_advance(npc, enemy, enemy_pos, tg, view, max_range)
+  local w = npc:active_item() or npc:best_weapon()
+  if w and IsWeapon(w) and (w:get_ammo_in_magazine() <= 0 or weapon_state(w) == 14) then return false end
+  if not (living(enemy) and IsStalker(npc) and npc:alive()) then return false end
+  local range = max_range or effective_range(npc, w, tg, false)
+  local d = npc:position():distance_to(enemy_pos)
+  -- Прикрывающий за окном на секунду теряет видимость, когда приседает.
+  -- Недавно виденный сектор остаётся рабочим, чтобы перебежка не срывала огонь. Но только свой: товарищ,
+  -- мельком увидевший врага, не делает рубежом место, откуда боец сам его не видит (раньше отряд часами
+  -- "держал рубеж" вслепую под огнём из окна)
+  if d <= range and (npc:see(enemy) or own_sight(npc, enemy:id(), tg)) and
+      safe_lane(npc, enemy_pos, tg) then return false end
+  return true
+end
+
+function commit(roles, fighters, targets)
+  for i = 1, #fighters do
+    local r, e = roles[fighters[i]:id()], targets[i]
+    if r and e then
+      if C.debug and r.target_id ~= e:id() then
+        printf("[gw_squad_combat] %s: assigned sector target %s", fighters[i]:name(), e:name())
+      end
+      r.target_id = e:id()
+    end
+  end
+end
+
+local function health_weight(health, wounded)
+  return wounded and 0.08 or 0.45 + 0.55 * math.max(0, math.min(health or 1, 1))
+end
+
+function balance(fighters, enemies, center, enemy_center, tg, own_squad_id, view)
+  if view and view.time ~= tg then view = nil end
+  local own, foe, total, local_count, counted = 0, 0, 0, 0, {}
+  local distance = center:distance_to(enemy_center)
+  for i = 1, #fighters do
+    local npc = fighters[i]
+    local w = npc:active_item() or npc:best_weapon()
+    local u = sample(npc, tg)
+    local readiness = (u.ammo == 0 or u.weapon_state == 14) and 0.65 or 1
+    local e = npc:best_enemy()
+    local line = (e and visible(npc, e, view)) or clear_to(eye(position(npc, view), 1.6), enemy_center)
+    own = own + health_weight(npc.health, IsWounded(npc)) * weapon_weight(w, distance) * readiness *
+      (line and 1 or 0.8) * (pressure(npc:id(), tg) > C.pressure_threshold and 0.85 or 1)
+  end
+  for id in pairs(enemies) do
+    local e = object(id)
+    if living(e) then
+      local o = group_report(fighters, id, tg, view)
+      local fresh = o and o.visual_at and tg - o.visual_at < 5000
+      local readiness = fresh and (o.ammo == 0 or o.state == 14) and 0.65 or 1
+      local weapon = fresh and (distance > (o.weapon_cut or 35) and o.weapon_far or o.weapon_near) or 1
+      foe = foe + (fresh and health_weight(o.health, o.wounded) * (weapon or 1) * readiness or 1)
+      total, local_count = total + 1, local_count + 1
+      local sq = get_object_squad(e)
+      if IsSquad(sq) then
+        local c = counted[sq.id]
+        if not c then c = {squad = sq, seen = 0}; counted[sq.id] = c end
+        c.seen = c.seen + 1
+      end
+    elseif not e then
+      -- An unloaded contact is uncertain. A resolved dead NPC is out of the fight.
+      foe, total, local_count = foe + 1, total + 1, local_count + 1
+    end
+  end
+  local scope = own_squad_id
+  if not scope then
+    local friendly_squad = get_object_squad(fighters[1])
+    scope = IsSquad(friendly_squad) and friendly_squad.id or fighters[1]:id()
+  end
+  enemy_squads[scope] = enemy_squads[scope] or {}
+  for id, c in pairs(counted) do
+    local size = c.squad:npc_count()
+    local history = enemy_squads[scope][id]
+    if not history or tg - history.last > 60000 or size > history.size then
+      history = {first = tg}; enemy_squads[scope][id] = history
+    end
+    history.last, history.size = tg, size
+    local unknown = math.max(0, size - c.seen)
+    local weight = math.max(C.unknown_weight, 1 - (tg - history.first) / 30000 * (1 - C.unknown_weight))
+    foe, total, local_count = foe + unknown * weight, total + unknown, local_count + unknown * weight
+  end
+  return own, math.max(foe, 0.1), total, local_count
+end
+
+-- Удобный момент должен быть наблюдаемым и свежим. Невидимый перезаряжающийся враг не выдаёт себя скрипту.
+function opportunity(enemies, tg, fighters, view)
+  if view and view.time ~= tg then view = nil end
+  local known, vulnerable = 0, 0
+  for id in pairs(enemies) do
+    local o = group_report(fighters, id, tg, view)
+    local near = false
+    if o then
+      for i = 1, #fighters do
+        if o.pos:distance_to_sqr(position(fighters[i], view)) <= 80 ^ 2 then near = true; break end
+      end
+    end
+    if o and o.visual_at and tg - o.visual_at < 1500 and near then
+      known = known + 1
+      if o.state == 14 or o.ammo == 0 or o.wounded or (o.pressure or 0) >= C.pressure_threshold then vulnerable = vulnerable + 1 end
+    end
+  end
+  return known > 0 and vulnerable >= math.ceil(known / 2), C.opportunity_ms
+end
+
+function covers(npc, enemy, pos, tg)
+  local u = sample(npc, tg)
+  if not (u.intent and tg - (u.order_at or 0) < 500 and u.shot_at and tg - u.shot_at <= C.shot_ms and
+      u.shot_target and u.shot_target:distance_to_sqr(pos) <= 30 ^ 2) then return false end
+  local w = npc:active_item()
+  if not (w and IsWeapon(w) and w:get_ammo_in_magazine() > 0 and weapon_state(w) ~= 14) then return false end
+  local from = npc:position()
+  if u.shot_pos and u.shot_pos:distance_to_sqr(from) > 16 then return false end
+  local target_safe = u.shot_target:distance_to_sqr(pos) <= 4 and safe_lane(npc, pos, tg) or
+    safe_lane(npc, u.shot_target, tg)
+  if not target_safe then return false end
+  return (living(enemy) and IsStalker(npc) and npc:alive() and npc:see(enemy)) or
+    clear_to(eye(from, 1.6), pos) or
+    (enemy ~= nil and tg - visual_evidence_at(enemy:id()) < 3500 and u.shot_target:distance_to_sqr(pos) <= 16 ^ 2 and
+      clear(eye(from, 1.35), u.shot_target))
+end
+
+-- Распределённая цель может отличаться от best_enemy: отдельно проверяем товарищей на новой линии огня.
+-- Общий индекс физических позиций перестраивается раз в 200 мс; один раз на всех стрелков.
+local function index_bodies(tg)
+  if tg < body_index_until then return end
+  body_cells = {}
+  body_index_at, body_index_until = tg, tg + 200
+  local next_positions = {}
+  local function add_body(id)
+    if not id or id == 0 or next_positions[id] then return end
+    local st = db and db.storage and db.storage[id]
+    local obj = st and st.object
+    if obj and IsStalker(obj) and obj:alive() then
+      local p = obj:position()
+      local u = units[id]
+      if u then
+        u.index_pos = u.index_pos or vector()
+        u.index_pos:set(p)
+        next_positions[id] = u.index_pos
+      else
+        local bp = body_positions[id] or vector()
+        bp:set(p)
+        next_positions[id] = bp
+      end
+      local cell = cell_at(body_cells, math.floor(p.x / 16), math.floor(p.z / 16), true)
+      cell[id] = true
+    end
+  end
+  local online = db and db.OnlineStalkers
+  if online then
+    for i = 1, #online do
+      add_body(online[i])
+    end
+  end
+  for id in pairs(units) do
+    add_body(id)
+  end
+  body_positions = next_positions
+end
+
+function safe_lane(npc, target, tg, origin, clearance, downed)
+  -- При выборе новой позиции проверяется линия именно от неё, а не от нынешних ног бойца.
+  local nid, from = npc:id(), origin or npc:position()
+  local dx, dz = target.x - from.x, target.z - from.z
+  local dy_ray = target.y - from.y
+  local length = math.sqrt(dx * dx + dz * dz)
+  if length < 0.5 then return true end
+  index_bodies(tg)
+  local inv_length = 1 / length
+  local max_dist = math.min(math.max(length + 50, 80), 95)
+  if downed and from.y >= target.y - 0.5 then
+    -- Downward shots at a lying target impact the ground shortly behind the body rather than carrying 100m flat.
+    max_dist = math.min(max_dist, math.max(length + 3.5, length * 1.5 + 2.5))
+  end
+  local end_x = from.x + dx * inv_length * max_dist
+  local end_z = from.z + dz * inv_length * max_dist
+  local margin = 1.8 + math.min(max_dist * 0.075, 2.5) + math.max(0, tg - body_index_at) * 0.008 + (clearance or 0)
+  -- Расширенный коридор учитывает движение до 8 м/с и пролёт пуль за цель (перекрёстный огонь).
+  local x0 = math.floor((math.min(from.x, end_x) - margin) / 16)
+  local x1 = math.floor((math.max(from.x, end_x) + margin) / 16)
+  local z0 = math.floor((math.min(from.z, end_z) - margin) / 16)
+  local z1 = math.floor((math.max(from.z, end_z) + margin) / 16)
+  local function blocks(obj)
+    if not obj:alive() then return false end
+    local p = obj:position()
+    local ox, oz = p.x - from.x, p.z - from.z
+    local along = (ox * dx + oz * dz) * inv_length
+    local d2_2d = ox * ox + oz * oz
+    if math.abs(p.y - from.y) < 1.8 and
+        (d2_2d < 0.55 ^ 2 or (d2_2d < 0.95 ^ 2 and along > -0.25)) and
+        npc:relation(obj) < game_object.enemy then
+      return true
+    end
+    if along <= 0.15 or along > max_dist then return false end
+    local ray_y = from.y + dy_ray * math.min(1, along * inv_length)
+    if math.abs(p.y - from.y) >= 3 and math.abs(p.y - ray_y) >= 2.2 and
+        (along < length - 2.0 or math.abs(p.y - target.y) >= 2.5) then
+      return false
+    end
+    local perp_sqr = math.max(0, ox * ox + oz * oz - along * along)
+    if IsWounded and IsWounded(obj) and along > 3.2 and along < length - 1.5 and
+        math.abs(p.y - from.y) < 0.65 and math.abs(target.y - from.y) < 0.75 then
+      return false
+    end
+    if along < length - 0.5 or (math.abs(target.y - from.y) > 2 and along < 1.5 and math.abs(p.y - from.y) < 1.8) then
+      return perp_sqr < (0.8 + along * 0.01 + (clearance or 0)) ^ 2 and
+        npc:relation(obj) < game_object.enemy
+    end
+    -- За целью проверяем конус рассеивания на перекрёстный огонь союзных отрядов;
+    -- если союзник прикрыт стеной за целью, огонь не блокируем.
+    if math.abs(p.y - target.y) >= 3 then return false end
+    local beyond = math.max(0, along - length)
+    local back_half = math.min(1.0 + along * 0.075, 2.25 + math.min(beyond, 16) * 0.055) + (clearance or 0)
+    if length <= 6 then
+      back_half = math.min(back_half, 0.85)
+    end
+    if perp_sqr >= back_half ^ 2 then return false end
+    if npc:relation(obj) >= game_object.enemy then return false end
+    if along <= length + 1.5 then return true end
+    local back_y = (target.y > p.y + 0.9 and target.y < p.y + 2.0) and target.y or (target.y + 1.2)
+    local back_from = vector():set(target.x, back_y, target.z)
+    return clear_to(back_from, p) or (level.ray_pick_cover ~= nil and not stops(back_from, eye(p, 1.2)))
+  end
+  for x = x0, x1 do
+    for z = z0, z1 do
+      local cell = cell_at(body_cells, x, z, false)
+      if cell then
+        for id in pairs(cell) do
+          local st = db.storage[id]
+          local obj = st and st.object
+          if id ~= nid and IsStalker(obj) and blocks(obj) then return false end
+        end
+      end
+    end
+  end
+  local actor = db.actor
+  if actor and actor:id() ~= nid and blocks(actor) then return false end
+  return true
+end
+
+function rpg_safe_blast(npc, target_pos, tg)
+  if not (npc and target_pos and type(npc.position) == "function") then return false end
+  local npos = npc:position()
+  if not npos or npos:distance_to_sqr(target_pos) < 15.0 ^ 2 then return false end
+  tg = tg or time_global()
+  index_bodies(tg)
+  local nid = type(npc.id) == "function" and npc:id() or -1
+  local frag_r = 36.0
+  local blast2, frag2 = 9.0 ^ 2, frag_r ^ 2
+  local x0 = math.floor((target_pos.x - frag_r) / 16)
+  local x1 = math.floor((target_pos.x + frag_r) / 16)
+  local z0 = math.floor((target_pos.z - frag_r) / 16)
+  local z1 = math.floor((target_pos.z + frag_r) / 16)
+  local t_eye = eye(target_pos, 1.2)
+  local function unsafe(obj)
+    if not (obj and (type(obj.alive) ~= "function" or obj:alive())) then return false end
+    if type(npc.relation) == "function" and npc:relation(obj) >= game_object.enemy then return false end
+    local ap = type(obj.position) == "function" and obj:position()
+    if not ap then return false end
+    local d2 = ap:distance_to_sqr(target_pos)
+    if d2 < blast2 then return true end
+    if d2 < frag2 and not stops(t_eye, eye(ap, 1.2)) then return true end
+    return false
+  end
+  for x = x0, x1 do
+    for z = z0, z1 do
+      local cell = cell_at(body_cells, x, z, false)
+      if cell then
+        for id in pairs(cell) do
+          local st = db and db.storage and db.storage[id]
+          local obj = st and st.object
+          if id ~= nid and IsStalker(obj) and unsafe(obj) then return false end
+        end
+      end
+    end
+  end
+  local actor = db and db.actor
+  if actor and type(actor.id) == "function" and actor:id() ~= nid and unsafe(actor) then return false end
+  return true
+end
+
+function reserve(npc, vid, tg)
+  if not vid then return end
+  local id = npc:id()
+  local u = unit(id)
+  if u.position_vid ~= vid or not reserved[id] then
+    remove_reservation(id)
+    u.position, u.position_vid = vector():set(utils.level_vertex_position(vid)), vid
+    u.cell_x = math.floor(u.position.x / C.spacing_cell)
+    u.cell_z = math.floor(u.position.z / C.spacing_cell)
+    cell_at(reservation_cells, u.cell_x, u.cell_z, true)[id] = u
+    reserved[id] = u
+  end
+  u.position_at = tg
+end
+
+function spacing_score(npc, pos, tg)
+  if C.spacing <= 0 then return 0 end
+  local penalty, nid = 0, npc:id()
+  local cx, cz = math.floor(pos.x / C.spacing_cell), math.floor(pos.z / C.spacing_cell)
+  for x = cx - 1, cx + 1 do
+    for z = cz - 1, cz + 1 do
+      local cell = cell_at(reservation_cells, x, z, false)
+      if cell then
+        for id, u in pairs(cell) do
+          if id ~= nid and tg - u.position_at < 8000 then
+            local ds = pos:distance_to_sqr(u.position)
+            if ds < C.spacing ^ 2 then
+              local st = db.storage[id]; local mate = st and st.object
+              if living(mate) and npc:relation(mate) == game_object.friend then
+                penalty = penalty + math.min(7, (C.spacing - math.sqrt(ds)) * 2.2)
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return -penalty
+end
+
+
+-- Слепая точка ниже/выше этажа боя не становится лучше от меньшей дистанции по горизонтали.
+-- Высоту запоминаем на время боя: иначе несколько коротких шагов по лестнице постепенно уводят в подвал.
+-- Другой этаж допустим, если там известная цель или с новой точки действительно открыт огонь.
+function same_combat_floor(npc, pos, focus, tg)
+  local u = unit(npc:id())
+  if not u.floor_y or tg - (u.floor_at or 0) > 15000 then u.floor_y = npc:position().y end
+  u.floor_at = tg
+  local lo, hi = math.min(u.floor_y, focus.y) - 1.25, math.max(u.floor_y, focus.y) + 1.25
+  if pos.y >= lo and pos.y <= hi then return true end
+  -- 2026-11-10: боец, которого бой застал ниже уровня врага (подвал базы на 6 м ниже двора), не мог выбрать ни одной
+  -- точки наверху: путь к врагу шёл через двор, который выше и его, и врага, - и весь бой "перебегал" на то же
+  -- место. Вдали от цели (дальше floor_near_dist) ему разрешён подъём выше уровня врага: на floor_slack за каждый
+  -- метр до цели; бойцу, стоящему выше врага, - так же спуск ниже него. С одного уровня с врагом в подвал или на
+  -- крышу по-прежнему нельзя.
+  local dx, dz = pos.x - focus.x, pos.z - focus.z
+  local horiz = math.sqrt(dx * dx + dz * dz)
+  -- Continuous outdoor uphill/downhill slopes (hills, embankments) up to +-2.0m beyond [lo, hi] with non-cliff segment grades,
+  -- and enclosed interior ramps (e.g. zat_vnz_u) up to +-3.5m beyond [lo, hi] with grade <= 0.65.
+  local here = npc:position()
+  local is_in_floor = indoor and indoor(here) or false
+  local slope_ext = is_in_floor and 3.5 or 2.0
+  local min_sh = is_in_floor and 2.5 or 4.0
+  local max_grade = is_in_floor and 0.65 or 0.45
+  local jump_dy = is_in_floor and 1.35 or 1.5
+  if ((pos.y > hi and pos.y <= hi + slope_ext) or (pos.y < lo and pos.y >= lo - slope_ext)) and
+      type(level) == "table" and type(level.vertex_in_direction) == "function" and type(npc.level_vertex_id) == "function" then
+    local sx, sz = pos.x - here.x, pos.z - here.z
+    local sh = math.sqrt(sx * sx + sz * sz)
+    local up = pos.y > hi
+    local max_dy = is_in_floor and 4.5 or ((up and sh >= 8.0) and 3.8 or 3.0)
+    local down_dy = is_in_floor and 4.5 or 3.0
+    if sh >= min_sh and ((up and pos.y - math.max(u.floor_y, here.y) <= max_dy) or
+        (not up and math.min(u.floor_y, here.y) - pos.y <= down_dy)) then
+      local lvid = npc:level_vertex_id()
+      if lvid and lvid < MAX_U32_TYPE_SIZE then
+        local dir_v = vector():set(sx / sh, 0, sz / sh)
+        local d1, d2 = sh * 0.33, sh * 0.67
+        local mid1 = level.vertex_in_direction(lvid, dir_v, d1)
+        local mid2 = level.vertex_in_direction(lvid, dir_v, d2)
+        local p1 = mid1 and mid1 < MAX_U32_TYPE_SIZE and utils.level_vertex_position(mid1)
+        local p2 = mid2 and mid2 < MAX_U32_TYPE_SIZE and utils.level_vertex_position(mid2)
+        if p1 and p2 then
+          local function seg_ok(a, b, d_a, d_b)
+            local sdx, sdz = b.x - a.x, b.z - a.z
+            local step = math.sqrt(sdx * sdx + sdz * sdz)
+            local ady = math.abs(b.y - a.y)
+            if step < 0.5 then return ady < 0.5 end
+            if ady / step > max_grade then return false end
+            if ady >= jump_dy and d_b - d_a > 1.5 then
+              local pre = level.vertex_in_direction(lvid, dir_v, d_b - 1.0)
+              local pp = pre and pre < MAX_U32_TYPE_SIZE and utils.level_vertex_position(pre)
+              if pp and math.abs(b.y - pp.y) >= jump_dy then return false end
+              if d_b - d_a > 2.5 then
+                local hm = level.vertex_in_direction(lvid, dir_v, (d_a + d_b) * 0.5)
+                local hp = hm and hm < MAX_U32_TYPE_SIZE and utils.level_vertex_position(hm)
+                if hp then
+                  local h1 = math.sqrt((hp.x - a.x) ^ 2 + (hp.z - a.z) ^ 2)
+                  local h2 = math.sqrt((b.x - hp.x) ^ 2 + (b.z - hp.z) ^ 2)
+                  if (h1 >= 0.5 and math.abs(hp.y - a.y) / h1 > max_grade) or
+                      (h2 >= 0.5 and math.abs(b.y - hp.y) / h2 > max_grade) then
+                    return false
+                  end
+                end
+              end
+            end
+            return true
+          end
+          if seg_ok(here, p1, 0, d1) and seg_ok(p1, p2, d1, d2) and seg_ok(p2, pos, d2, sh) then
+            return true
+          end
+        end
+      end
+    end
+  end
+  local slack = (horiz - C.floor_near) * C.floor_slack
+  if slack > 0 then
+    if u.floor_y < focus.y - 1.25 and pos.y > hi and pos.y <= hi + slack then return true end
+    if u.floor_y > focus.y + 1.25 and pos.y < lo and pos.y >= lo - slack then return true end
+  end
+  return clear_to(eye(pos, 1.6), focus)
+end
+
+-- Боец прошёл отрезок по маршруту движка (обход дома, выход из подвала): его этаж - тот, где он теперь стоит.
+function refloor(npc, tg)
+  local u = unit(npc:id())
+  u.floor_y, u.floor_at = npc:position().y, tg
+end
+
+-- Направления поиска огневого рубежа от оси на врага. Удерживающим (оборона, остановленная атака) - и вбок/назад:
+-- им нужен обзор, а не сближение.
+local DEPLOY_ANGLES = {0, 35, -35, 70, -70, 90, -90}
+local HOLD_ANGLES = {0, 35, -35, 70, -70, 90, -90, 125, -125, 180}
+
+function deployment(npc, enemy, enemy_pos, anchor, role, tg, max_range, home_pos, home_r)
+  local u = unit(npc:id())
+  local pos = npc:position()
+  if role == "hold" and u.last_role ~= "hold" then u.post = vector():set(pos) end
+  u.last_role = role
+  if u.deploy_vid == anchor and tg < (u.deploy_until or 0) and pos:distance_to_sqr(utils.level_vertex_position(anchor)) > 4 then return anchor end
+  local w = npc:active_item() or npc:best_weapon()
+  local range = max_range or effective_range(npc, w, tg, false)
+  local sees = living(enemy) and IsStalker(npc) and npc:alive() and npc:see(enemy)
+  local active_anchor = sees or (living(enemy) and own_sight(npc, enemy:id(), tg)) or recently_fired(npc, tg, 2500)
+  local dist = pos:distance_to(enemy_pos)
+  local defending_home = role == "hold" and home_pos ~= nil
+  local exposed_home = defending_home and anchor == npc:level_vertex_id() and
+    clear(eye(pos, 0.9), eye(enemy_pos, 1.2))
+  if active_anchor and (role == "fire" or dist <= range) and not exposed_home and spacing_score(npc, pos, tg) > -2 and
+      safe_lane(npc, enemy_pos, tg) then return anchor end
+  local axis = direction(pos, enemy_pos)
+  if not axis then return anchor end
+  -- Пост, с которого враг вне дальности огня, сдвигается к угрозе: но защитник базы держится укрытий и построек базы.
+  local behind_home = defending_home and pos:distance_to_sqr(enemy_pos) > home_pos:distance_to_sqr(enemy_pos)
+  local post_far = role == "hold" and u.post and
+    ((not defending_home and u.post:distance_to(enemy_pos) > range + 5) or (behind_home and dist > range))
+  local best, best_score, best_sighted, best_cover, best_cover_score
+  local over_w = defending_home and 0.25 or 0.5
+  local pos_home2 = defending_home and pos:distance_to_sqr(home_pos) or 0
+  local seen = {}
+  local function consider(vid)
+    if not (vid and vid < MAX_U32_TYPE_SIZE) or seen[vid] then return end
+    seen[vid] = true
+    if not npc:accessible(vid) then return end
+    local owner = db.used_level_vertex_ids[vid]
+    if owner and owner ~= npc:id() then return end
+    local p = utils.level_vertex_position(vid)
+    if not same_combat_floor(npc, p, enemy_pos, tg) then return end
+    local p_home2 = defending_home and p:distance_to_sqr(home_pos) or 0
+    if defending_home and home_r and p_home2 > home_r ^ 2 and p_home2 > pos_home2 then return end
+    if role == "hold" and u.post and not post_far and p:distance_to_sqr(u.post) > 20 ^ 2 then return end
+    local d = p:distance_to(enemy_pos)
+    -- In close combat permit lateral or backward steps, but do not move closer to the threat.
+    if d < math.min(12, dist) - 0.5 then return end
+    local lane = safe_lane(npc, enemy_pos, tg, p)
+    local clear_stand = clear_to(eye(p, 1.6), enemy_pos)
+    local stand = lane and clear_stand
+    local crouch = stand and clear(eye(p, 0.9), eye(enemy_pos, 1.2))
+    local corner = false
+    if not stand and not clear_stand and math.abs(enemy_pos.y - p.y) <= 2.5 and
+        stops(eye(p, 1.5), eye(enemy_pos, 1.2)) then
+      local p_dir = direction(p, enemy_pos)
+      if p_dir then
+        local seen_p = {}
+        local p_eye = eye(p, 1.5)
+        for _, pa in ipairs({90, -90}) do
+          local ldir = vector_rotate_y(p_dir, pa)
+          for _, pd in ipairs({1.5, 2.0}) do
+            local pvid = level.vertex_in_direction(vid, ldir, pd)
+            if pvid and pvid < MAX_U32_TYPE_SIZE and pvid ~= vid and not seen_p[pvid] then
+              seen_p[pvid] = true
+              if npc:accessible(pvid) then
+                local pv = utils.level_vertex_position(pvid)
+                if pv and pv:distance_to_sqr(p) >= 0.8 ^ 2 and clear(p_eye, eye(pv, 1.5)) and
+                    same_combat_floor(npc, pv, enemy_pos, tg) and
+                    safe_lane(npc, enemy_pos, tg, pv) and clear_to(eye(pv, 1.6), enemy_pos) then
+                  corner = true
+                  break
+                end
+              end
+            end
+          end
+          if corner then break end
+        end
+      end
+    end
+    -- Сидя скрыт, но пулю ничто не держит (куст): маскировка ценится меньше укрытия.
+    local hidden = stand and not crouch and (stops(eye(p, 0.9), eye(enemy_pos, 1.2)) and (defending_home and 12 or 5) or (defending_home and 4 or 3)) or 0
+    local corner_b = corner and (defending_home and 10 or 8) or 0
+    local elev = (stand or corner) and math.max(-1.2, math.min(3.5, (p.y - enemy_pos.y) * 0.85)) or 0
+    local indoor_b = ((stand or corner) and indoor(p)) and 2.5 or 0
+    local score = (stand and 10 or 0) + hidden + corner_b + elev + indoor_b - math.max(0, d - range) * over_w -
+      pos:distance_to(p) * 0.12 + spacing_score(npc, p, tg)
+    if defending_home then
+      if p_home2 > pos_home2 and hidden < 10 and corner_b < 10 then
+        score = score - math.max(0, dist - d) * 0.45
+        if p_home2 > 22 ^ 2 then
+          score = score - 14.0
+        elseif p_home2 > 18 ^ 2 then
+          score = score - 9.0
+        elseif p_home2 > 14 ^ 2 then
+          score = score - 5.5
+        end
+      end
+      if exposed_home and ((hidden >= 12 and stand) or corner) and lane and d <= range and
+          (not best_cover_score or score > best_cover_score) then
+        best_cover, best_cover_score = vid, score
+      end
+    end
+    if vid == npc:level_vertex_id() and sees and lane and not stand then score = score + 10 end
+    -- остановленная атака (deploy) ищет обзор, а не сближение: шаг к врагу стоит дороже
+    if role == "deploy" then score = score - math.max(0, dist - d) * 0.3
+    elseif dist <= range then score = score - math.max(0, dist - d) * 0.25 end
+    if not best_score or score > best_score then best, best_score = vid, score end
+    if stand or corner then best_sighted = true end
+  end
+  consider(npc:level_vertex_id())
+  local angles = (role == "hold" or role == "deploy") and HOLD_ANGLES or DEPLOY_ANGLES
+  for _, d in ipairs({4, 7, C.deploy_step}) do
+    for _, angle in ipairs(angles) do
+      consider(level.vertex_in_direction(npc:level_vertex_id(), vector_rotate_y(axis, angle), d))
+    end
+  end
+  if exposed_home then
+    if best_cover and best_cover ~= anchor then
+      u.deploy_vid, u.deploy_until = best_cover, tg + 5000
+      return best_cover
+    end
+    return anchor
+  end
+  if best and best ~= npc:level_vertex_id() then
+    if not best_sighted and not post_far and anchor and anchor < MAX_U32_TYPE_SIZE and npc:accessible(anchor) then
+      local apos = utils.level_vertex_position(anchor)
+      if apos and same_combat_floor(npc, apos, enemy_pos, tg) and spacing_score(npc, apos, tg) > -2 then
+        return anchor
+      end
+    end
+    u.deploy_vid, u.deploy_until = best, tg + 5000
+    if post_far then u.post = vector():set(utils.level_vertex_position(best)) end
+    return best
+  end
+  return anchor
+end
+
+function forget(id)
+  remove_reservation(id)
+  body_index_until = 0
+  units[id], observed[id], evidence[id], down[id], visual_evidence[id], body_positions[id] = nil, nil, nil, nil, nil, nil
+  for _, reports in pairs(observed) do reports[id] = nil end
+  for _, u in pairs(units) do
+    if u.near_enemy_id == id then u.near_enemy_id, u.near_scan_at = nil, 0 end
+    if u.vis_enemy_id == id then u.vis_enemy_id, u.near_scan_at = nil, 0 end
+    if u.alt_vis_id == id then u.alt_vis_id, u.near_scan_at = nil, 0 end
+    if u.down_id == id then u.down_id, u.finish_id = nil, nil end
+    if u.rising_id == id then
+      u.rising_id = nil
+      if u.finish_id == id then u.finish_id = nil end
+    end
+    if u.target_id == id then u.target_id, u.target_until, u.assignment_until = nil, nil, nil end
+    if u.shooter_id == id then u.shooter_id, u.shooter_at, u.direct_shooter_at = nil, nil, nil end
+    if u.shooters then u.shooters[id] = nil end
+    if u.pressure_sources then u.pressure_sources[id] = nil end
+  end
+end
+
+function disengage(id)
+  remove_reservation(id)
+  local u = units[id]
+  if u then
+    u.last_role, u.post, u.intent, u.previous_intent, u.position, u.position_vid, u.shot_at = nil, nil, false, false, nil, nil, nil
+    u.target_id, u.target_until, u.assignment_until = nil, nil, nil
+    u.front_x, u.front_z, u.front_zomb = nil, nil, nil
+    u.floor_y, u.floor_at = nil, nil
+  end
+end
+
+function forget_squad(id)
+  enemy_squads[id] = nil
+  for _, squads in pairs(enemy_squads) do squads[id] = nil end
+end

@@ -1,0 +1,417 @@
+-- Re-written by Alundaio (original: ???)
+-- Added more animations and fixed bug of post_combat_idle not always working
+-- example of this is when they stuck in threat pose after combat or continue to shoot corpse after combat
+-- TTL cache 120 ms to reduce evaluator_combat_enemy max spikes (profiler)
+
+local math_random = math.random
+local post_mag_size_cache = {}
+
+local function get_post_mag_size(wpn)
+  if not (wpn and type(wpn.section) == "function") then
+    return nil
+  end
+  local sec = wpn:section()
+  if not sec or sec == "" then
+    return nil
+  end
+  local cached = post_mag_size_cache[sec]
+  if cached ~= nil then
+    return cached > 0 and cached or nil
+  end
+  local ini = type(system_ini) == "function" and system_ini() or nil
+  local sz = ini and type(ini.r_u32) == "function" and ini:r_u32(sec, "ammo_mag_size") or 0
+  sz = tonumber(sz) or 0
+  post_mag_size_cache[sec] = sz
+  return sz > 0 and sz or nil
+end
+
+local function is_post_tube_shotgun(wpn)
+  if not wpn then
+    return false
+  end
+  local cid = clsid and type(wpn.clsid) == "function" and wpn:clsid() or nil
+  if cid ~= nil and (cid == clsid.wpn_shotgun or cid == clsid.wpn_shotgun_s or
+      cid == clsid.wpn_auto_shotgun or cid == clsid.wpn_auto_shotgun_s or
+      cid == clsid.wpn_bm16 or cid == clsid.wpn_bm16_s) then
+    return true
+  end
+  if gw_squad_tactics and type(gw_squad_tactics.weapon_kind) == "function" then
+    return gw_squad_tactics.weapon_kind(wpn) == "shotgun"
+  end
+  return false
+end
+
+local function maintain_post_combat_weapon(npc, st)
+  if not npc or not st or not object or not object.idle or
+      type(npc.set_item) ~= "function" or type(npc.best_weapon) ~= "function" then
+    return
+  end
+  local bw = npc:best_weapon()
+  if not (bw and type(IsWeapon) == "function" and IsWeapon(bw)) then
+    return
+  end
+  local active = type(npc.active_item) == "function" and npc:active_item() or nil
+  local ws = active and type(active.get_state) == "function" and active:get_state() or nil
+  if ws == 14 or ws == 2 or ws == 3 then
+    return
+  end
+  local same_wpn = active and (
+    (type(active.id) == "function" and type(bw.id) == "function" and active:id() == bw:id()) or
+    rawequal(active, bw)
+  ) or false
+
+  local tg = type(time_global) == "function" and time_global() or 0
+  local ammo = type(bw.get_ammo_in_magazine) == "function" and bw:get_ammo_in_magazine() or nil
+  local total = type(bw.get_ammo_total) ~= "function" and 1 or bw:get_ammo_total()
+
+  if ammo ~= nil and ammo <= 0 and total > 0 and object.aim1 then
+    if tg >= (st._reload_at or 0) then
+      st._reload_at = tg + 1200
+      npc:set_item(object.aim1, bw)
+    end
+    return
+  end
+
+  if ammo ~= nil and ammo > 0 and not st._topped_up and object.aim1 and
+      type(bw.unload_magazine) == "function" and not is_post_tube_shotgun(bw) and
+      not (type(npc.has_info) == "function" and npc:has_info("npcx_is_companion")) then
+    local mag_sz = get_post_mag_size(bw)
+    if mag_sz and mag_sz >= 5 and ammo <= math.floor(mag_sz * 0.35) and total >= ammo + mag_sz then
+      bw:unload_magazine()
+      st._topped_up = true
+      st._reload_at = tg + 1200
+      npc:set_item(object.aim1, bw)
+      return
+    end
+  end
+
+  local strapped = type(npc.weapon_strapped) == "function" and npc:weapon_strapped()
+  if ((not same_wpn) or strapped or (st._reload_at ~= nil)) and ws ~= 2 and ws ~= 3 and
+      tg >= (st._equip_cmd_at or 0) then
+    st._reload_at = nil
+    st._equip_cmd_at = tg + 600
+    npc:set_item(object.idle, bw)
+  end
+end
+
+class "evaluator_combat_enemy"(property_evaluator)
+function evaluator_combat_enemy:__init(storage, name)
+  super(nil, name)
+  self.st = storage
+  self.st.timer = 0
+end
+
+function evaluator_combat_enemy:evaluate()
+  --alun_utils.debug_write("post_combat_idle: eva_combat_enemy")
+  local npc = self.object
+  local tg = time_global()
+  local cache = self.st.eval_cache
+  local current_danger_flag = xr_danger.has_danger(npc)
+  local order_active = gw_squad_combat ~= nil and (
+    (type(gw_squad_combat.player_order_active) == "function" and gw_squad_combat.player_order_active(npc)) or
+    (type(gw_squad_combat.transit_march_active) == "function" and gw_squad_combat.transit_march_active(npc)) or
+    (type(gw_squad_combat.assault_march_active) == "function" and gw_squad_combat.assault_march_active(npc))
+  ) or false
+  local best_enemy = npc:alive() and npc:best_enemy() or nil
+  local has_best_enemy = best_enemy ~= nil
+
+  if not has_best_enemy then
+    local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+    if lad_fn and lad_fn(npc) ~= nil then
+      self.st.timer = nil
+      self.st.eval_cache = nil
+      return false
+    end
+  end
+
+  if cache and cache.expire_time and tg < cache.expire_time and cache.danger_flag == current_danger_flag and
+      cache.order_active == order_active and cache.best_enemy == has_best_enemy then
+    return cache.result
+  end
+
+  local cache_ttl_ms = 120
+  if get_console() then
+    local v = get_console():get_integer("npc_perf_evaluator_combat_enemy_cache_ttl_ms")
+    if v and v > 0 then
+      cache_ttl_ms = v
+    end
+  end
+  local npc_id = npc:id()
+  local cache_ttl = tg + cache_ttl_ms
+
+  if not (npc:alive()) then
+    self.st.eval_cache = {
+      result = false,
+      expire_time = cache_ttl,
+      danger_flag = current_danger_flag,
+      best_enemy = false,
+      order_active = order_active
+    }
+    return false
+  end
+
+  if (IsWounded(npc)) then
+    self.st.eval_cache = {
+      result = false,
+      expire_time = cache_ttl,
+      danger_flag = current_danger_flag,
+      best_enemy = false,
+      order_active = order_active
+    }
+    return false
+  end
+
+  if (best_enemy and self.st.timer) then
+    self.st.timer = nil
+  end
+
+  if best_enemy == nil and order_active then
+    self.st.timer = nil
+    if self.st.animation then
+      self.st.animation:set_state(nil, true)
+      self.st.animation = nil
+    end
+    self.st.eval_cache = {
+      result = false,
+      expire_time = cache_ttl,
+      danger_flag = current_danger_flag,
+      best_enemy = false,
+      order_active = true
+    }
+    return false
+  end
+
+  if best_enemy == nil and gw_squad_combat and gw_squad_combat.combat_active and gw_squad_combat.combat_active(npc) then
+    self.st.timer = nil
+    self.st.eval_cache = {
+      result = false,
+      expire_time = cache_ttl,
+      danger_flag = current_danger_flag,
+      best_enemy = false,
+      order_active = order_active
+    }
+    return false
+  end
+
+  if (best_enemy == nil and self.st.timer == nil) then
+    if (npc:has_info("npcx_is_companion")) then
+      --self.st.timer = tg
+    elseif (xr_conditions.surge_started() ~= true and db.storage[npc_id].active_scheme ~= "camper") then
+      local overrides = db.storage[npc_id].overrides
+      local min = (overrides and overrides.min_post_combat_time * 1000) or 20000
+      local max = (overrides and overrides.max_post_combat_time * 1000) or 25000
+      self.st.timer = tg + math_random(min, max)
+    else
+      --self.st.timer = tg
+    end
+  end
+
+  if not (self.st.timer) then
+    local result = has_best_enemy
+    self.st.eval_cache = {
+      result = result,
+      expire_time = cache_ttl,
+      danger_flag = current_danger_flag,
+      best_enemy = has_best_enemy,
+      order_active = order_active
+    }
+    return result
+  end
+
+  if current_danger_flag then
+    self.st.eval_cache = {
+      result = false,
+      expire_time = cache_ttl,
+      danger_flag = current_danger_flag,
+      best_enemy = has_best_enemy,
+      order_active = order_active
+    }
+    return false
+  end
+
+  if (tg < self.st.timer) then
+    self.st.eval_cache = {
+      result = true,
+      expire_time = cache_ttl,
+      danger_flag = current_danger_flag,
+      best_enemy = has_best_enemy,
+      order_active = order_active
+    }
+    return true
+  end
+
+  if not (self.st.animation) then
+    self.st.eval_cache = {
+      result = false,
+      expire_time = cache_ttl,
+      danger_flag = current_danger_flag,
+      best_enemy = has_best_enemy,
+      order_active = order_active
+    }
+    return false
+  end
+
+  self.st.animation:set_state(nil)
+
+  local result = self.st.animation.states.anim_marker ~= nil
+  self.st.eval_cache = {
+    result = result,
+    expire_time = cache_ttl,
+    danger_flag = current_danger_flag,
+    best_enemy = has_best_enemy,
+    order_active = order_active
+  }
+  return result
+end
+
+----------------------------------------------------------------------------------------------------------------------
+class "action_post_combat_wait"(action_base)
+function action_post_combat_wait:__init(npc, storage, action_name)
+  super(nil, action_name)
+  self.st = storage
+end
+function action_post_combat_wait:initialize()
+  action_base.initialize(self)
+  --alun_utils.debug_write("action_post_combat_wait:init")
+  self.st._reload_at = nil
+  self.st._topped_up = nil
+  maintain_post_combat_weapon(self.object, self.st)
+  self.object:set_mental_state(anim.danger)
+  self.object:set_body_state(move.crouch)
+  self.object:set_movement_type(move.stand)
+  self.object:set_sight(look.danger, nil, 0)
+  self.object:set_desired_position()
+  self.object:set_desired_direction()
+
+  self.anim_st = {animstate = {states = {anim_marker = nil}}}
+
+  self.st.animation = state_mgr_animation.animation(self.object, self.anim_st, "state_mgr_animation_list")
+  self.anim_started = false
+  self.st.stage = 0
+end
+
+function action_post_combat_wait:execute()
+  action_base.execute(self)
+
+  --alun_utils.debug_write("action_post_combat_wait:execute start")
+
+  if (self.anim_started) then
+    --alun_utils.debug_write("action_post_combat_wait:execute end 4")
+    return
+  end
+
+  local npc = self.object
+  if (npc:in_smart_cover()) then
+    --alun_utils.debug_write("action_post_combat_wait:execute end 5")
+    return
+  end
+
+  maintain_post_combat_weapon(npc, self.st)
+
+  if (npc:path_type() ~= game_object.level_path) then
+    npc:set_path_type(game_object.level_path)
+  end
+
+  if (self.st.stage == 0) then
+    local new_vid = alun_utils.find_random_cover(npc, npc:position(), 10, math.random(15, 25))
+    if (new_vid) then
+      npc:set_body_state(move.standing)
+      npc:set_detail_path_type(move.line)
+      npc:set_mental_state(anim.free)
+      npc:set_movement_type(move.walk)
+      npc:set_sight(look.path_dir, nil, 0)
+      self.st.lvid = utils.send_to_nearest_accessible_vertex(npc, new_vid)
+      self.st.stage = 1
+
+      --alun_utils.debug_write("action_post_combat_wait:execute end 1")
+      return
+    end
+  elseif (self.st.stage == 1) then
+    if (self.st.lvid and npc:level_vertex_id() ~= self.st.lvid) then
+      self.st.lvid = utils.send_to_nearest_accessible_vertex(npc, self.st.lvid)
+
+      --alun_utils.debug_write("action_post_combat_wait:execute end 2")
+      return
+    end
+  end
+
+  if (state_mgr_weapon.weapon_locked(npc)) then
+    return
+  end
+
+  self.anim_started = true
+
+  local comm = character_community(self.object)
+
+  local state = "hide"
+  local anims = {"idle", "hide", "idle_chasovoy", "caution"}
+
+  -- story npcs should only use base anims or it might seem strange
+  local squad = not get_object_story_id(self.object:id()) and get_object_squad(self.object)
+  if (squad) then
+    if (squad:commander_id() == self.object:id()) then
+      anims[#anims + 1] = "give_orders"
+      anims[#anims + 1] = "raciya"
+      anims[#anims + 1] = "cr_raciya"
+      xr_sound.set_sound_play(self.object:id(), "post_combat_wait")
+    else
+      local commander = db.storage[squad:commander_id()] and db.storage[squad:commander_id()].object
+      if (commander and self.object:position():distance_to_sqr(commander:position()) >= 625) then
+        anims[#anims + 1] = "raciya"
+        anims[#anims + 1] = "cr_raciya"
+      end
+    end
+  end
+
+  state = anims[math.random(#anims)]
+  self.st.animation:set_state(state)
+  self.st.animation:set_control()
+
+  local dir = npc:direction()
+  npc:set_sight(look.direction, vector():set(-dir.x, -dir.y, -dir.z))
+
+  --alun_utils.debug_write("action_post_combat_wait:execute end 3")
+end
+
+function action_post_combat_wait:finalize()
+  local squad = get_object_squad(self.object)
+  if (squad and squad:commander_id() == self.object:id()) then
+    xr_sound.set_sound_play(self.object:id(), "post_combat_relax")
+  end
+
+  if self.anim_started == true and self.st.animation then
+    self.st.animation:set_state(nil, true)
+  end
+
+  self.st.stage = nil
+  self.st.animation = nil
+  action_base.finalize(self)
+end
+
+function add_post_combat_idle(npc)
+  local manager = npc:motivation_action_manager()
+  local combat_action = manager:action(stalker_ids.action_combat_planner)
+  --combat_action:show("")
+  local combat_action_planner = cast_planner(combat_action)
+
+  db.storage[npc:id()].post_combat_wait = {}
+  local storage = db.storage[npc:id()].post_combat_wait
+
+  manager:remove_evaluator(stalker_ids.property_enemy)
+  manager:add_evaluator(stalker_ids.property_enemy, evaluator_combat_enemy(storage, "evaluator_combat_enemy"))
+
+  combat_action_planner:remove_evaluator(stalker_ids.property_enemy)
+  combat_action_planner:add_evaluator(
+    stalker_ids.property_enemy,
+    evaluator_combat_enemy(storage, "evaluator_combat_enemy")
+  )
+
+  combat_action_planner:remove_action(stalker_ids.action_post_combat_wait)
+  local new_action = this.action_post_combat_wait(npc, storage, "action_post_combat_wait")
+  new_action:add_precondition(world_property(stalker_ids.property_enemy, true))
+  new_action:add_precondition(world_property(stalker_ids.property_pure_enemy, false))
+  new_action:add_precondition(world_property(stalker_ids.property_critically_wounded, false))
+  --new_action:add_precondition(world_property(stalker_ids.property_danger_grenade, false))
+  new_action:add_effect(world_property(stalker_ids.property_enemy, false))
+  combat_action_planner:add_action(stalker_ids.action_post_combat_wait, new_action)
+end

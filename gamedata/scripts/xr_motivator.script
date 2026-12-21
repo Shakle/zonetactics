@@ -1,0 +1,889 @@
+local elapsedTime = nil
+
+local NPC_UPDATE_NEAR_DIST_SQR = 35 * 35
+local NPC_UPDATE_MEDIUM_DIST_SQR = 80 * 80
+-- Intervals from npc_perf_motivator_* (user.ltx)
+local function perf_int(name, default)
+  if get_console() then
+    local v = get_console():get_integer(name)
+    if v and v > 0 then
+      return v
+    end
+  end
+  return default
+end
+local NPC_UPDATE_BUCKETS = 8
+
+local function get_bucket_offset(object_id, interval)
+  local buckets = math.min(NPC_UPDATE_BUCKETS, math.max(interval, 1))
+  return math.floor((interval * (object_id % buckets)) / buckets)
+end
+
+local function is_bucket_due(self, key, object_id, interval)
+  local now = time_global()
+  local interval_key = key .. "_interval"
+  local next_key = key .. "_next"
+
+  if self[interval_key] ~= interval then
+    self[interval_key] = interval
+    self[next_key] = now + get_bucket_offset(object_id, interval)
+  end
+
+  if now < self[next_key] then
+    return false
+  end
+
+  self[next_key] = now + interval
+  return true
+end
+
+local function get_update_lane(object, best_enemy)
+  if best_enemy or object:is_talking() or
+      (type(object.wounded) == "function" and object:wounded()) or
+      (gw_squad_combat and gw_squad_combat.combat_active and gw_squad_combat.combat_active(object)) then
+    return "near"
+  end
+
+  local actor = db.actor
+  if not actor or not actor:alive() then
+    return "far"
+  end
+
+  local dist_sqr = object:position():distance_to_sqr(actor:position())
+  if dist_sqr <= NPC_UPDATE_NEAR_DIST_SQR then
+    return "near"
+  end
+
+  if dist_sqr <= NPC_UPDATE_MEDIUM_DIST_SQR or npc_in_actor_frustrum(object) then
+    return "medium"
+  end
+
+  return "far"
+end
+
+local function should_run_medium(self, lane, object_id)
+  if lane == "near" then
+    return true
+  end
+
+  local interval =
+    lane == "medium" and perf_int("npc_perf_motivator_medium_interval", 800) or
+    perf_int("npc_perf_motivator_far_interval", 2500)
+  return is_bucket_due(self, "__npc_medium", object_id, interval)
+end
+
+local function should_run_slow(self, lane, object_id)
+  local interval
+  if lane == "near" then
+    interval = perf_int("npc_perf_motivator_slow_near_interval", 1000)
+  elseif lane == "medium" then
+    interval = perf_int("npc_perf_motivator_slow_medium_interval", 3500)
+  else
+    interval = perf_int("npc_perf_motivator_slow_far_interval", 6000)
+  end
+
+  return is_bucket_due(self, "__npc_slow", object_id, interval)
+end
+
+local function should_run_switch(self, lane, object_id)
+  local interval
+  if lane == "near" then
+    interval = perf_int("npc_perf_motivator_switch_near_interval", 800)
+  elseif lane == "medium" then
+    interval = perf_int("npc_perf_motivator_switch_medium_interval", 1500)
+  else
+    interval = perf_int("npc_perf_motivator_switch_far_interval", 3500)
+  end
+
+  return is_bucket_due(self, "__npc_switch", object_id, interval)
+end
+
+local function should_run_callback(self, lane, object_id, in_combat)
+  local interval
+  if lane == "near" then
+    interval = in_combat and
+      perf_int("npc_perf_motivator_callback_combat_interval", 150) or
+      perf_int("npc_perf_motivator_callback_near_interval", 800)
+  elseif lane == "medium" then
+    interval = perf_int("npc_perf_motivator_callback_medium_interval", 1500)
+  else
+    interval = perf_int("npc_perf_motivator_callback_far_interval", 3500)
+  end
+
+  return is_bucket_due(self, "__npc_callback", object_id, interval)
+end
+
+function AddToMotivator(npc)
+  npc:bind_object(this.motivator_binder(npc))
+end
+
+-- CScriptGameObject Binder for CAIStalker
+class "motivator_binder"(object_binder)
+function motivator_binder:__init(obj)
+  super(obj)
+  self.loaded = false
+  self.opened_doors = {}
+  self.first_update = false
+  -- self.object = obj
+end
+
+function motivator_binder:extrapolate_callback(cur_pt)
+  if not self.object then
+    utils.debug("CRITICAL ERROR: game object is nil! %s", self.name)
+    return false
+  end
+  if cur_pt == MAX_U32_TYPE_SIZE then
+    utils.error(
+      "motivator_binder:extrapolate_callback cur_pt is invalid! obj=[%s][%s][%s] cur_pt=[%s]",
+      self.object:name(),
+      self.object:id(),
+      self.object:alive(),
+      cur_pt
+    )
+    return false
+  end
+
+  if (self.st.active_section and self.st.active_scheme) then
+    xr_logic.issue_event(self.object, self.st[self.st.active_scheme], "extrapolate_callback")
+    if (self.st.move_mgr) then
+      self.st.move_mgr:extrapolate_callback(self.object)
+    end
+  end
+
+  local ptr = self.object:patrol() and patrol(self.object:patrol())
+  if ptr and ptr:flags(cur_pt):get() == 0 then
+    return true
+  end
+  return false
+end
+
+function motivator_binder:reinit()
+  --alun_utils.debug_write(self.object:name()..":motivator_reinit() start")
+  --printf("motivator_binder:reinit() %s",self.object:name())
+  object_binder.reinit(self)
+
+  self.st = {}
+  db.storage[self.object:id()] = self.st
+
+  self.object:enable_vision(false)
+
+  if (USE_MARSHAL) then
+    RegisterScriptCallback("save_state", self)
+  end
+  --alun_utils.debug_write(self.object:name()..":motivator_reinit() end")
+end
+----------------------------------------------------------------------------------------------------------------------
+function motivator_binder:net_spawn(sobject)
+  -- utils.debug(
+  -- 	"\n motivator_binder ----%s:net_spawn()---%s visual=%s",
+  -- 	self.object:name(),
+  -- 	self.object:character_name(),
+  -- 	self.object:get_visual_name()
+  -- )
+  if not object_binder.net_spawn(self, sobject) then
+    return false
+  end
+
+  local se_obj = alife_object(self.object:id())
+  if not (se_obj) then
+    return false
+  end
+
+  self.object:enable_vision(true)
+  local visual = system_ini():r_string_ex(self.object:section(), "set_visual")
+  if (visual and visual ~= "") then
+    if visual == "actor_visual" then
+      self.object:set_visual_name(db.actor:get_visual_name())
+    else
+      self.object:set_visual_name(visual)
+    end
+  end
+
+  -- overrides
+  local m_data = alife_storage_manager.get_se_obj_state(se_obj)
+  if (m_data) then
+    if (m_data.visual) then
+      self.object:set_visual_name(m_data.visual)
+    end
+    if (m_data.icon_name) then
+      self.object:set_character_icon(m_data.icon_name)
+    end
+  end
+
+  self.object:apply_loophole_direction_distance(1.0)
+
+  self.object:set_callback(callback.use_object, self.use_callback, self)
+  self.object:set_callback(callback.on_item_take, self.on_item_take, self)
+  self.object:set_callback(callback.on_item_drop, self.on_item_drop, self)
+
+  db.add_obj(self.object)
+  if not self.object:alive() then
+    self.object:death_sound_enabled(false)
+    --alun_utils.debug_write(se_obj:name()..":net_spawn() Moving dead body...")
+    -- release_body_manager.get_release_body_manager():moving_dead_body(self.object, true)
+    --alun_utils.debug_write(se_obj:name()..":net_spawn() Moving dead body done")
+
+    safe_release_manager.release(se_obj)
+
+    if not (self.loaded) then
+      local ini = self.object:spawn_ini()
+      local filename = ini and ini:r_string_ex("logic", "cfg")
+      ini = filename and ini_file(filename) or ini
+      if (ini) then
+        xr_info.setup_known_info(self.object, ini, ini:r_string_ex("logic", "known_info"))
+      end
+    end
+
+    -- fix for 'Invalid vertex for object'
+    if not (se_obj.m_level_vertex_id < MAX_U32_TYPE_SIZE and self.object:accessible(se_obj.m_level_vertex_id)) then
+      printf("npc %s has invalid spawning vertex, correcting", se_obj:name())
+      local v_id = self.object:accessible_nearest(utils.level_vertex_position(se_obj.m_level_vertex_id), vector())
+      self.object:set_npc_position(utils.level_vertex_position(v_id))
+    end
+
+    --xr_logic.initialize_obj(self.object, self.st, self.loaded, db.actor, modules.stype_stalker)
+    return true
+  end
+
+  self.st.state_mgr = state_mgr.bind_manager(self.object)
+  self.st.move_mgr = move_mgr.move_mgr(self.object)
+  self.st.move_mgr:initialize()
+
+  self.object:set_patrol_extrapolate_callback(motivator_binder.extrapolate_callback, self)
+  self.object:set_callback(callback.hit, motivator_binder.hit_callback, self)
+  self.object:set_callback(callback.death, motivator_binder.death_callback, self)
+  self.object:set_callback(callback.sound, motivator_binder.hear_callback, self)
+  self.object:set_callback(callback.take_item_from_box, self.take_item_from_box, self)
+
+  db.add_enemy(self.object)
+
+  local relation = db.goodwill.relations and db.goodwill.relations[self.object:id()]
+  if (relation and db.actor) then
+    game_relations.set_npcs_relation(self.object, db.actor, relation)
+  end
+
+  local sympathy = db.goodwill.sympathy and db.goodwill.sympathy[self.object:id()]
+  if (sympathy) then
+    game_relations.set_npc_sympathy(self.object, sympathy)
+  end
+
+  sound_theme.init_npc_sound(self.object)
+
+  -- HACK! Not sure why this is needed now. If this isn't here then there will be
+  -- Cannot build GAME path! error
+  self.object:set_dest_game_vertex_id(self.object:game_vertex_id())
+
+  xr_reach_task.add_reach_task_action(self.object)
+
+  local squad = se_obj.group_id and se_obj.group_id ~= MAX_COUNT_ID_SIZE and alife_object(se_obj.group_id)
+  if (squad and axr_companions.companion_squads[squad.id]) then
+    axr_companions.setup_companion_logic(self.object, self.st, self.loaded)
+  else
+    self.object:disable_info_portion("npcx_is_companion")
+    self.object:disable_info_portion("npcx_beh_cannot_dismiss")
+    smart_terrain.setup_gulag_and_logic_on_spawn(self.object, self.st, se_obj, modules.stype_stalker, self.loaded)
+  end
+
+  local id = se_obj.id
+  local force_set_position
+
+  if (db.offline_objects[id] and db.offline_objects[id].level_vertex_id) then
+    force_set_position = utils.level_vertex_position(db.offline_objects[id].level_vertex_id)
+    db.offline_objects[id].level_vertex_id = nil
+  elseif (db.spawned_vertex_by_id[id]) then
+    force_set_position = utils.level_vertex_position(db.spawned_vertex_by_id[id])
+    db.spawned_vertex_by_id[id] = nil
+  end
+
+  if (force_set_position) then
+    self.object:set_npc_position(force_set_position)
+  end
+
+  if character_community(self.object) ~= "zombied" then
+    post_combat_idle.add_post_combat_idle(self.object)
+  end
+
+  self.object:group_throw_time_interval(2000)
+
+  -- start [Alundaio]
+  SendScriptCallback("npc_on_net_spawn", self.object, se_obj)
+  -- End [Alundaio]
+
+  --alun_utils.debug_write(se_obj:name()..":net_spawn() end")
+  return true
+end
+function motivator_binder:on_item_take(item)
+  if not (self.object) then
+    return
+  end
+  if
+    item and type(item.section) == "function" and item:section() == "device_torch" and
+      type(self.object.character_community) == "function" and
+      self.object:character_community() == "zombied"
+   then
+    if type(item.enable_attachable_item) == "function" and (type(item.attachable_item_enabled) ~= "function" or item:attachable_item_enabled()) then
+      item:enable_attachable_item(false)
+    end
+    if type(item.enable_torch) == "function" and (type(item.torch_enabled) ~= "function" or item:torch_enabled()) then
+      item:enable_torch(false)
+    end
+    if self.st then
+      self.st.srlight_timer = nil
+    end
+  end
+  -- Alundaio
+  SendScriptCallback("npc_on_item_take", self.object, item)
+  -- End Alundaio
+end
+
+--Alundaio
+function motivator_binder:take_item_from_box(box, item)
+  if not (self.object) then
+    return
+  end
+  SendScriptCallback("npc_on_item_take_from_box", self.object, box, item)
+end
+--Alundaio
+
+function motivator_binder:on_item_drop(item)
+  if not (self.object) then
+    return
+  end
+  -- Alundaio
+  SendScriptCallback("npc_on_item_drop", self.object, item)
+  -- End Alundaio
+end
+function motivator_binder:net_destroy()
+  -- local dist = alife():actor().position:distance_to_sqr(self.object:position())
+
+  -- utils.debug(
+  -- 	"motivator_binder:net_destroy(), object:name: [%s][%s][%s] online=%s dist=%s",
+  -- 	self.object:name(),
+  -- 	self.object:id(),
+  -- 	db.storage[self.object:id()] and db.storage[self.object:id()].object,
+  -- 	self.online,
+  -- 	dist
+  -- )
+
+  self.object:set_callback(callback.use_object, nil)
+  self.object:set_callback(callback.on_item_take, nil)
+  self.object:set_callback(callback.on_item_drop, nil)
+  self.object:set_patrol_extrapolate_callback(nil)
+  self.object:set_callback(callback.hit, nil)
+  self.object:set_callback(callback.death, nil)
+  self.object:set_callback(callback.sound, nil)
+  self.object:set_callback(callback.take_item_from_box, nil)
+  -- start [Alundaio]
+  SendScriptCallback("npc_on_net_destroy", self.object)
+  -- end [Alundaio]
+  xr_combat_ignore.fighting_with_actor_npcs[self.object:id()] = nil
+
+  xr_sound.stop_sounds_by_id(self.object:id())
+
+  if (self.object:is_talking()) then
+    if db.actor then
+      db.actor:stop_talk()
+    end
+    if self.object then
+      self.object:stop_talk()
+    end
+  end
+
+  if (self.st) then
+    if (self.st.active_scheme) then
+      xr_logic.issue_event(self.object, self.st[self.st.active_scheme], "net_destroy", self.object)
+    end
+    if (self.st.reach_task) then
+      xr_logic.issue_event(self.object, self.st.reach_task, "net_destroy", self.object)
+    end
+    if (self.st.overrides and self.st.overrides.on_offline_condlist) then
+      xr_logic.pick_section_from_condlist(db.actor, self.object, self.st.overrides.on_offline_condlist)
+    end
+  end
+
+  if db.offline_objects[self.object:id()] then
+    db.offline_objects[self.object:id()].level_vertex_id = self.object:level_vertex_id()
+    db.offline_objects[self.object:id()].active_section =
+      db.storage[self.object:id()] and db.storage[self.object:id()].active_section
+  end
+
+  if (USE_MARSHAL) then
+    UnregisterScriptCallback("save_state", self)
+  end
+
+  db.del_obj(self.object)
+  db.delete_enemy(self.object)
+
+  local m_data = alife_storage_manager.get_state()
+  if (m_data.game_object) then
+    m_data.game_object[self.object:id()] = nil
+  end
+
+  trade_manager.on_npc_death(self.object)
+
+  object_binder.net_destroy(self)
+end
+
+function motivator_binder:hit_callback(obj, amount, local_direction, who, bone_index)
+  if (amount <= 0) then
+    return
+  end
+
+  -- amount — сила попадания * 100, а не потеря HP. Старое присваивание health=0.15
+  -- добавляло здоровье до каждого большого попадания и мешало штатным ранениям.
+  -- Перехват оценённого смертельного урона отдельно ограничен gw_combat_wounds.
+
+  if (who and db.actor and who:id() == db.actor:id()) then
+    xr_statistic.set_best_weapon(amount)
+  end
+
+  if (self.st.active_section and self.st.active_scheme) then
+    xr_logic.issue_event(
+      obj,
+      self.st[self.st.active_scheme],
+      "hit_callback",
+      obj,
+      amount,
+      local_direction,
+      who,
+      bone_index
+    )
+  end
+  if self.st.combat_ignore then
+    xr_logic.issue_event(obj, self.st.combat_ignore, "hit_callback", obj, amount, local_direction, who, bone_index)
+  end
+  if self.st.combat then
+    xr_logic.issue_event(obj, self.st.combat, "hit_callback", obj, amount, local_direction, who, bone_index)
+  end
+  if self.st.hit then
+    xr_logic.issue_event(obj, self.st.hit, "hit_callback", obj, amount, local_direction, who, bone_index)
+  end
+
+  xr_wounded.hit_callback(obj:id())
+  if (who and IsHelicopter(who)) then
+    --printf("hit by helicopter")
+    local squad = get_object_squad(obj)
+    if (squad and not xr_combat_ignore.safe_zone_npcs[squad.id]) then
+      for o in squad:squad_members() do
+        if (db.storage[o.id]) then
+          db.storage[o.id].heli_enemy_flag = true
+        end
+      end
+    elseif not (xr_combat_ignore.safe_zone_npcs[obj:id()]) then
+      db.storage[obj:id()].heli_enemy_flag = true
+    end
+  end
+
+  -- start [Alundaio]
+  SendScriptCallback("npc_on_hit_callback", obj, amount, local_direction, who, bone_index)
+  -- end [Alundaio]
+end
+
+function motivator_binder:death_callback(victim, who)
+  if (self.object == nil and victim == nil) then
+    callstack()
+    abort(
+      strformat("CRITICAL ERROR: motivator_binder:death_callback : Game Object is nil and binder is not! %s", self.name),
+      2
+    )
+    return
+  end
+
+  local known_info =
+    self.st.ini and self.st.section_logic and self.st.ini:r_string_ex(self.st.section_logic, "known_info")
+  if (known_info) then
+    xr_info.setup_known_info(self.object, self.st.ini, known_info)
+  end
+
+  trade_manager.on_npc_death(self.object)
+  self:hit_callback(victim, 1, vector():set(0, 0, 0), who, "from_death_callback")
+
+  local id = victim:id()
+  xr_combat_ignore.fighting_with_actor_npcs[id] = nil
+
+  death_manager.decide_items_to_keep(self.object)
+
+  stalker_generic.remove_level_spot(victim, self.st)
+
+  if (who and IsStalker(who) and who:alive()) then
+    local count = utils.load_var(who, "s_kill_count") or 0
+    if (count >= 255) then
+      count = 254
+    end
+    utils.save_var(who, "s_kill_count", count)
+
+    -- npc_statistic
+    local se_obj = alife_object(who:id())
+    if (se_obj) then
+      local m_data = alife_storage_manager.get_se_obj_state(se_obj)
+      if (m_data) then
+        m_data.stalkers_killed = m_data.stalkers_killed and m_data.stalkers_killed + 1 or 1
+      end
+    end
+  end
+
+  if (self.st.state_mgr) then
+    self.st.state_mgr.animation:set_state(nil, true)
+    self.st.state_mgr = nil
+  end
+
+  if self.st.reach_task then
+    xr_logic.issue_event(victim, self.st.reach_task, "death_callback", victim, who)
+  end
+  if self.st.death then
+    xr_logic.issue_event(victim, self.st.death, "death_callback", victim, who)
+  end
+  if self.st.active_section then
+    xr_logic.issue_event(victim, self.st[self.st.active_scheme], "death_callback", victim, who)
+  end
+
+  sr_light.check_light(victim)
+
+  db.delete_enemy(victim)
+
+  -- release_body_manager.get_release_body_manager():moving_dead_body(victim)
+  safe_release_manager.release(victim)
+  if (who and bone_index ~= "from_death_callback") and (IsStalker(who) or IsMonster(who)) then
+    -- Start [Alundaio]
+    SendScriptCallback("npc_on_death_callback", victim, who)
+    db.storage[id].death_time = game.get_game_time()
+    db.storage[id].death_by_id = who:id()
+  -- End [Alundaio]
+  end
+  victim:set_callback(callback.hit, nil)
+  victim:set_callback(callback.death, nil)
+  victim:set_callback(callback.sound, nil)
+  victim:set_patrol_extrapolate_callback(nil)
+end
+
+function motivator_binder:use_callback(obj, who)
+  --alun_utils.debug_write(strformat("motivator_binder:use_callback %s",obj and obj:name()))
+  if not obj:alive() then
+    death_manager.create_release_item(obj)
+    if lootmoney then
+      lootmoney.lootmoney(obj)
+    end
+    return
+  end
+  trade_manager.update(obj)
+  inventory_upgrades.victim_id = obj:id()
+  xr_meet.notify_on_use(obj, who)
+  dialog_manager.disabled_phrases[obj:id()] = nil
+  dialog_manager.RandomVal = math.random(1, 3)
+  if (self.st.active_scheme) then
+    xr_logic.issue_event(obj, self.st[self.st.active_scheme], "use_callback", obj, who)
+  end
+  -- start [Alundaio]
+  SendScriptCallback("npc_on_use", obj, who)
+  -- end [Alundaio]
+end
+
+function motivator_binder:update(delta)
+  local profile = npc_update_profile_begin("motivator/update")
+  object_binder.update(self, delta)
+
+  local object = self.object
+  local id = object:id()
+
+  xr_sound.update(id)
+
+  -- check dead
+  local object_alive = object:alive()
+  if not (object_alive) then
+    if not (self.first_update) then
+      death_manager.decide_items_to_keep(object)
+    end
+    self.first_update = true
+
+    object:set_tip_text_default()
+
+    if
+      (self.st.active_scheme and
+        is_bucket_due(self, "__npc_dead", id, perf_int("npc_perf_motivator_dead_interval", 3000)))
+     then
+      local switch_profile = npc_update_profile_begin("motivator/dead_switch")
+      xr_logic.try_switch_to_another_section(object, self.st[self.st.active_scheme], db.actor)
+      npc_update_profile_end(switch_profile)
+    end
+    npc_update_profile_end(profile)
+    return
+  end
+
+  local best_enemy = object:best_enemy()
+  local in_combat = best_enemy ~= nil
+  local combat_entered = in_combat and not self.__had_best_enemy
+  self.__had_best_enemy = in_combat
+  local lane = get_update_lane(object, best_enemy)
+  local run_medium = should_run_medium(self, lane, id)
+  local run_slow = should_run_slow(self, lane, id)
+  local run_switch = should_run_switch(self, lane, id)
+  local run_callback = should_run_callback(self, lane, id, in_combat)
+  if combat_entered then
+    run_callback = true
+    run_switch = true
+  end
+  if self.st._wake_order then
+    self.st._wake_order = nil
+    run_medium, run_slow, run_switch, run_callback = true, true, true, true
+    self.__squad_last_update = nil
+  end
+
+  if run_medium and lane ~= "far" then
+    local usability_profile = npc_update_profile_begin("motivator/usability")
+    xr_meet.process_npc_usability(object)
+    npc_update_profile_end(usability_profile)
+  end
+
+  if run_slow then
+    sr_light.check_light(object)
+  end
+
+  if not best_enemy then
+    xr_combat_ignore.fighting_with_actor_npcs[id] = nil
+  end
+
+  local squad = nil
+  if (run_slow or NPC_UPDATE_DEBUG_INFO) then
+    squad = get_object_squad(self.object)
+  end
+  if run_slow and squad and squad:commander_id() == id then
+    -- P6-opt: per-commander throttle ON TOP of run_slow.
+    -- NEAR commanders: squad updates at run_slow rate (~1000ms) — no extra cap.
+    -- MEDIUM commanders: cap at 3000ms (run_slow_medium is now 2500ms, so small extra guard).
+    -- FAR commanders: cap at 7000ms — idle squads far from player need very rare updates.
+    local sq_now = time_global()
+    local marching = squad.current_action == 0
+    local sq_min_interval = (lane == "far") and (marching and 2000 or 5000) or
+      (lane == "medium") and (marching and 1500 or 2500) or 0
+    if sq_min_interval == 0 or not self.__squad_last_update or (sq_now - self.__squad_last_update) >= sq_min_interval then
+      self.__squad_last_update = sq_now
+      local squad_profile = npc_update_profile_begin("motivator/squad_update")
+      squad:update()
+      npc_update_profile_end(squad_profile)
+    end
+  end
+
+  if (self.st.state_mgr and run_medium) then
+    self.st.__update_lane = lane -- P3-opt: state_mgr uses this for FAR planner throttle
+    local state_profile = npc_update_profile_begin("motivator/state_mgr")
+    self.st.state_mgr:update()
+    npc_update_profile_end(state_profile)
+  end
+
+  if run_slow then
+    local misc_profile = npc_update_profile_begin("motivator/slow_misc")
+    stalker_generic.update_invulnerability(object)
+    npc_update_profile_end(misc_profile)
+  end
+
+  if (self.st.active_scheme and run_switch) then
+    local switch_profile = npc_update_profile_begin("motivator/switch")
+    local switched
+    if (self.st.combat) then
+      if (self.st.overrides and self.st.overrides.on_combat) then
+        local mgr = object:motivation_action_manager()
+        if (mgr and mgr:initialized() and mgr:current_action_id() == stalker_ids.action_combat_planner) then
+          if (self.st.overrides.on_combat) then
+            xr_logic.pick_section_from_condlist(db.actor, object, self.st.overrides.on_combat.condlist)
+          end
+          if (xr_logic.try_switch_to_another_section(object, self.st.combat, db.actor)) then
+            switched = true
+          elseif (self.st.overrides.combat_type) then
+            xr_combat.set_combat_type(object, db.actor, self.st.overrides)
+          else
+            xr_combat.set_combat_type(object, db.actor, self.st.combat)
+          end
+        end
+      else
+        xr_combat.set_combat_type(object, db.actor, self.st.combat)
+      end
+    end
+
+    if not switched then
+      xr_logic.try_switch_to_another_section(object, self.st[self.st.active_scheme], db.actor)
+    end
+    npc_update_profile_end(switch_profile)
+  elseif (self.st.combat and run_switch) then
+    xr_combat.set_combat_type(object, db.actor, self.st.combat)
+  end
+
+  if run_callback then
+    local callback_profile = npc_update_profile_begin("motivator/callback")
+    SendScriptCallback("npc_on_update", object, db.storage[id])
+    npc_update_profile_end(callback_profile)
+  end
+
+  -- run_slow is bucketed (~1s near / longer far); do NOT info_clear on other frames or text never stays visible.
+  if NPC_UPDATE_DEBUG_INFO or NPC_LOGIC_DEBUG then
+    if run_slow then
+      object:info_clear()
+      self.__npc_debug_info_visible = true
+      local st = db.storage[object:id()]
+      local active_section = st and st.active_section
+      if active_section then
+        object:info_add("section: " .. active_section)
+      end
+      if st and st.active_scheme then
+        object:info_add("scheme: " .. tostring(st.active_scheme))
+      end
+      if st and st.section_logic then
+        object:info_add("logic: " .. tostring(st.section_logic))
+      end
+      if st and st.meet and st.meet.meet_manager then
+        object:info_add("meet: " .. tostring(st.meet.meet_section))
+        object:info_add("meet.use: " .. tostring(st.meet.meet_manager.use))
+        object:info_add("talk: " .. tostring(object:is_talk_enabled()))
+      else
+        object:info_add("meet: (no binder)")
+      end
+      if best_enemy then
+        object:info_add("enemy: " .. best_enemy:name())
+      end
+      local relation_to_actor = object:goodwill(db.actor)
+      if relation_to_actor then
+        object:info_add(strformat("relation to actor: %s", relation_to_actor))
+      end
+      local best_danger = object:best_danger()
+      if best_danger then
+        object:info_add("danger: " .. xr_danger.get_danger_name(best_danger))
+      end
+      object:info_add(object:name() .. " [" .. object:team() .. "][" .. object:squad() .. "][" .. object:group() .. "]")
+
+      if alife():object(object:id()) == nil then
+        npc_update_profile_end(profile)
+        return
+      end
+
+      if squad ~= nil then
+        object:info_add("squad_id: " .. squad:section_name())
+        if squad.current_action then
+          local target =
+            squad.assigned_target_id and alife():object(squad.assigned_target_id) and
+            alife():object(squad.assigned_target_id):name()
+          self.object:info_add("current_action: " .. squad.current_action .. "[" .. tostring(target) .. "]")
+        end
+      end
+    end
+  elseif self.__npc_debug_info_visible then
+    object:info_clear()
+    self.__npc_debug_info_visible = nil
+  end
+  npc_update_profile_end(profile)
+end
+
+function motivator_binder:reload(section)
+  object_binder.reload(self, section)
+end
+
+function motivator_binder:net_save_relevant()
+  return true
+end
+
+function motivator_binder:save(packet)
+  set_save_marker(packet, "save", false, "motivator_binder", self.object)
+  object_binder.save(self, packet)
+  set_save_marker(packet, "save", true, "motivator_binder", self.object)
+
+  if (USE_MARSHAL) then
+    return
+  end
+
+  xr_logic.save_obj(self.object, packet)
+  trade_manager.save(self.object, packet)
+  xr_sound.save_npc(packet, self.object:id())
+end
+
+function motivator_binder:load(reader)
+  set_save_marker(reader, "load", false, "motivator_binder", self.object)
+  object_binder.load(self, reader)
+  set_save_marker(reader, "load", true, "motivator_binder", self.object)
+  self.loaded = true
+
+  if (USE_MARSHAL) then
+    if (self.object) then
+      self:load_state() -- fake because binder not ready when real load_state made
+    end
+    return
+  end
+
+  xr_logic.load_obj(self.object, reader)
+  trade_manager.load(self.object, reader)
+  xr_sound.load_npc(reader, self.object:id())
+end
+
+function motivator_binder:hear_callback(npc, who_id, sound_type, sound_position, sound_power)
+  if not (npc:alive()) then
+    return
+  end
+
+  if who_id == npc:id() then
+    return
+  end
+  xr_hear.hear_callback(npc, who_id, sound_type, sound_position, sound_power)
+end
+
+----------------------------------------------------------------------------------
+function motivator_binder:save_state(m_data)
+  if self == nil or self.object == nil or self.object:id() == MAX_COUNT_ID_SIZE then
+    printf("motivator_binder:save_state, self or self.object is nil, %s, %s, %s", self, self.id, self and self.object)
+    callstack()
+    return
+  end
+
+  local id = self.object:id()
+  local st = id and db.storage[id]
+  if not (st and m_data) then
+    return
+  end
+  local state = alife_storage_manager.get_game_object_state(self.object, true)
+
+  if not state then
+    state = {}
+  end
+
+  state.xr_logic = empty_table(state.xr_logic)
+  --state.xr_logic.job_ini = st.job_ini
+  state.xr_logic.ini_filename = st.ini_filename
+  state.xr_logic.section_logic = st.section_logic
+  state.xr_logic.active_section = st.active_section
+  state.xr_logic.gulag_name = st.gulag_name
+  state.xr_logic.activation_time = (st.activation_time or 0) - time_global()
+  state.xr_logic.activation_game_time = st.activation_game_time
+
+  xr_sound.npc_save_state(id, m_data)
+  trade_manager.save_state(id, m_data)
+  db.storage[id].pstor = db.storage[id].pstor or {}
+end
+
+function motivator_binder:load_state()
+  local state = alife_storage_manager.get_game_object_state(self.object)
+  if not (state and state.xr_logic) then
+    return
+  end
+
+  local id = self.object:id()
+  db.storage[id] = db.storage[id] or {}
+  local st = db.storage[id]
+  --alun_utils.debug_write(strformat("motivator_binder:load_state %s BEFORE",id))
+  --st.job_ini = state.xr_logic.job_ini
+  st.loaded_ini_filename = state.xr_logic.ini_filename
+  st.loaded_section_logic = state.xr_logic.section_logic
+  st.loaded_active_section = state.xr_logic.active_section
+  st.loaded_gulag_name = state.xr_logic.gulag_name or ""
+  st.activation_time =
+    state.xr_logic.activation_time and state.xr_logic.activation_time + time_global() or time_global()
+  st.activation_game_time = state.xr_logic.activation_game_time or game.get_game_time()
+  state.xr_logic = nil
+  xr_sound.npc_load_state(id, state)
+  trade_manager.load_state(id, state)
+  if (state.pstor_all) then
+    db.storage[id].pstor = state.pstor_all
+    state.pstor_all = nil
+  end
+
+  if (state.pstor_ctime) then
+    db.storage[id].pstor_ctime = state.pstor_ctime
+    state.pstor_ctime = nil
+  end
+  --alun_utils.debug_write(strformat("motivator_binder:load_state %s AFTER",id))
+end

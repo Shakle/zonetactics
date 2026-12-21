@@ -1,0 +1,1086 @@
+--	Схема раненного
+--	автор: Диденко Руслан (Stohe)
+--	TODO:
+----------------------------------------------------------------------------------------------------------------------
+
+-----------------------------------------------
+local tostring = tostring
+
+-- A service NPC's own greeting bypasses hello_dialog's medkit branch. The override is temporary; persist its
+-- ownership because the engine saves the current start dialog even if the NPC recovers while offline.
+local help_dialog_key = "gw_wounded_start_dialog"
+function set_help_dialog(npc, wounded)
+  if not (wounded and wounded.enable_talk) then return end
+  local id = wounded.help_start_dialog
+  if id == nil and wounded.help_dialog and wounded.help_dialog ~= "nil" then
+    id = "gw_help_wounded_dialog"
+  end
+  if not id or id == "nil" then return end
+  npc:set_start_dialog(id)
+  if utils.load_var(npc, help_dialog_key) ~= id then utils.save_var(npc, help_dialog_key, id) end
+end
+
+function restore_help_dialog(npc)
+  if not utils.load_var(npc, help_dialog_key) then return end
+  npc:restore_default_start_dialog()
+  local storage = db.storage[npc:id()]
+  local manager = storage and storage.meet and storage.meet.meet_manager
+  if manager then
+    -- Resolve the current meet greeting: its condition may have changed while wounded. The native
+    -- get_start_dialog() returns no Lua value, and the old meet cache need not describe today's greeting.
+    local cond = db.actor and manager.a and manager.a.meet_dialog
+    local id = cond and xr_logic.pick_section_from_condlist(db.actor, npc, cond) or nil
+    if id and id ~= "nil" then npc:set_start_dialog(id) end
+    manager.startdialog = id
+  end
+  utils.save_var(npc, help_dialog_key, nil)
+end
+-----------------------------------------------
+
+-- Blocking checks for wounded scheme: don't let stuck critical wound animations or SmartCover exits keep a downed NPC upright.
+function critical_wound_blocking(npc)
+  if not (npc and type(npc.critically_wounded) == "function") then
+    return false
+  end
+  local id = type(npc.id) == "function" and npc:id() or nil
+  local st = id and db and db.storage and db.storage[id] or nil
+  if npc:critically_wounded() ~= true then
+    if st then st.__crit_wound_since = nil end
+    return false
+  end
+  local thr = gw_squad_combat and type(gw_squad_combat.wounded_health) == "function" and gw_squad_combat.wounded_health() or 20
+  local low_hp = (type(npc.health) == "number" and npc.health * 100 <= thr) or (tostring(utils.load_var(npc, "wounded_state")) ~= "nil")
+  if not low_hp then
+    if st then st.__crit_wound_since = nil end
+    return true
+  end
+  if not (type(npc.best_enemy) == "function" and npc:best_enemy()) then
+    return false
+  end
+  local tg = time_global()
+  if st then
+    st.__crit_wound_since = st.__crit_wound_since or tg
+    return (tg - st.__crit_wound_since) < 1500
+  end
+  return false
+end
+
+local function clear_smart_cover_target(npc)
+  if type(npc.set_smart_cover_target_selector) == "function" then npc:set_smart_cover_target_selector() end
+  if type(npc.set_smart_cover_target) == "function" then npc:set_smart_cover_target() end
+  if type(npc.set_smart_cover_target_idle) == "function" then npc:set_smart_cover_target_idle() end
+  if type(npc.set_dest_smart_cover) == "function" then npc:set_dest_smart_cover() end
+  if type(npc.set_dest_loophole) == "function" then npc:set_dest_loophole() end
+  if type(npc.use_smart_covers_only) == "function" then npc:use_smart_covers_only(false) end
+end
+
+function smart_cover_blocking(npc)
+  if not (npc and type(npc.in_smart_cover) == "function") then
+    return false
+  end
+  local id = type(npc.id) == "function" and npc:id() or nil
+  local st = id and db and db.storage and db.storage[id] or nil
+  if id == 0 or (IsStalker and type(npc.clsid) == "function" and not IsStalker(npc)) then
+    return false
+  end
+  if npc:in_smart_cover() ~= true then
+    if st then st.__sc_wound_since = nil end
+    return false
+  end
+  local thr = gw_squad_combat and type(gw_squad_combat.wounded_health) == "function" and gw_squad_combat.wounded_health() or 20
+  local low_hp = (type(npc.health) == "number" and npc.health * 100 <= thr) or (tostring(utils.load_var(npc, "wounded_state")) ~= "nil")
+  if not low_hp then
+    if st then st.__sc_wound_since = nil end
+    return true
+  end
+  local tg = time_global()
+  if gw_smart_cover and type(gw_smart_cover.release) == "function" then
+    gw_smart_cover.release(npc, tg, false, "wounded")
+  end
+  clear_smart_cover_target(npc)
+  if st then
+    st.__sc_wound_since = st.__sc_wound_since or tg
+    return (tg - st.__sc_wound_since) < 2000
+  end
+  return false
+end
+
+local function reset_wounded_state_mgr(npc, force_idle)
+  if not npc then
+    return
+  end
+  local id = type(npc.id) == "function" and npc:id() or nil
+  if type(npc.clear_animations) == "function" then
+    npc:clear_animations()
+  end
+  if type(npc.set_body_state) == "function" and move and move.standing ~= nil then
+    npc:set_body_state(move.standing)
+  end
+  if type(npc.set_movement_type) == "function" and move and move.stand ~= nil then
+    npc:set_movement_type(move.stand)
+  end
+
+  local st = id and db and db.storage and db.storage[id] or nil
+  if st then
+    st._wake_order = true
+  end
+
+  local sm = st and st.state_mgr or nil
+  if sm then
+    sm.combat = false
+    sm.alife = false
+    sm.__last_planner_update = nil
+    sm.__animstate_eval_ttl = nil
+    sm.__eval_cache = {}
+    sm.__api_cache = {}
+    if sm._end_eval then
+      sm._end_eval._end_ttl = nil
+    end
+    if sm._movement_eval then
+      sm._movement_eval._movement_ttl = nil
+    end
+    if sm.animstate then
+      if type(sm.animstate.set_state) == "function" then
+        sm.animstate:set_state(nil, true)
+      end
+      if sm.animstate.states then
+        if sm.animstate.states.current_state ~= nil then sm.animstate.states.current_state = nil end
+        if sm.animstate.states.target_state ~= nil then sm.animstate.states.target_state = nil end
+        if sm.animstate.states.anim_marker ~= nil then sm.animstate.states.anim_marker = nil end
+      end
+      if type(sm.animstate.set_control) == "function" then
+        sm.animstate:set_control()
+      end
+    end
+    if sm.animation then
+      if type(sm.animation.set_state) == "function" then
+        sm.animation:set_state(nil, true)
+      end
+      if sm.animation.states then
+        sm.animation.states.current_state = nil
+        sm.animation.states.target_state = nil
+        sm.animation.states.anim_marker = nil
+      end
+      if type(sm.animation.set_control) == "function" then
+        sm.animation:set_control()
+      end
+    end
+  end
+
+  if force_idle then
+    if state_mgr and type(state_mgr.set_state) == "function" then
+      state_mgr.set_state(npc, "idle", nil, nil, nil, {fast_set = true})
+    end
+    if sm and type(sm.flush_updates) == "function" then
+      sm:flush_updates(4)
+    end
+  end
+end
+
+---------------------------------------------------------------------------------------------------------------------
+--Evaluators
+----------------------------------------------------------------------------------------------------------------------
+class "evaluator_wound"(property_evaluator)
+function evaluator_wound:__init(name, storage)
+  super(nil, name)
+  self.a = storage
+end
+function evaluator_wound:evaluate()
+  local o = self.object
+  if not (IsStalker(o) and o:alive()) then
+    return false
+  end
+
+  if self.a.wounded_set ~= true then
+    return false
+  end
+
+  self.a.wound_manager:update()
+
+  if critical_wound_blocking(o) or smart_cover_blocking(o) then
+    return false
+  end
+
+  if o:best_enemy() and utils.load_var(o, "wounded_fight") == "true" then
+    return false
+  end
+
+  local state = tostring(utils.load_var(o, "wounded_state"))
+  if (state == "nil") then
+    return false
+  end
+
+  return true
+end
+
+class "evaluator_can_fight"(property_evaluator)
+function evaluator_can_fight:__init(name, storage)
+  super(nil, name)
+  self.a = storage
+end
+function evaluator_can_fight:evaluate()
+  local o = self.object
+  if self.a and self.a.wounded_set == true and self.a.wound_manager and
+      (type(IsStalker) ~= "function" or IsStalker(o)) and
+      type(o.alive) == "function" and o:alive() then
+    local comm = (type(character_community) == "function" and type(o.character_community) == "function") and
+      character_community(o) or nil
+    local thr = comm == "zombied" and 25 or
+      (gw_squad_combat and type(gw_squad_combat.wounded_health) == "function" and
+        gw_squad_combat.wounded_health() or 20)
+    if (type(o.health) == "number" and o.health * 100 <= thr) or
+        utils.load_var(o, "wounded_fight") == "false" then
+      self.a.wound_manager:update()
+    end
+  end
+  if critical_wound_blocking(o) or smart_cover_blocking(o) then
+    return true
+  end
+
+  return utils.load_var(o, "wounded_fight") ~= "false"
+end
+
+----------------------------------------------------------------------------------------------------------------------
+--Actions
+----------------------------------------------------------------------------------------------------------------------
+class "action_wounded"(action_base)
+function action_wounded:__init(name, storage)
+  super(nil, name)
+  self.a = storage
+end
+function action_wounded:initialize()
+  action_base.initialize(self)
+  local npc = self.object
+  if self.a and self.a.wound_manager then
+    self.a.wound_manager:update()
+  end
+  npc:set_desired_position()
+  npc:set_desired_direction()
+
+  local id = type(npc.id) == "function" and npc:id() or nil
+  local init_state = tostring(utils.load_var(npc, "wounded_state"))
+  if init_state == "nil" or init_state == "true" then
+    init_state = "idle"
+  end
+  local max_id = MAX_COUNT_ID_SIZE or 65535
+  local pid = id and db and db.storage and db.storage[id] and db.storage[id].victim_surrender
+  local po = pid and pid < max_id and db.storage[pid] and db.storage[pid].object
+  if po and not utils.load_var(npc, "victim_surrender") then
+    init_state = "prisoner"
+  elseif init_state == "wounded_zombie" and utils.load_var(npc, "gw_zombie_rising_until") ~= nil and
+      utils.load_var(npc, "gw_zombie_standup_until") == nil and
+      state_lib and state_lib.states and state_lib.states.wounded_zombie_rise then
+    init_state = "wounded_zombie_rise"
+  end
+
+  local sm = id and db and db.storage and db.storage[id] and db.storage[id].state_mgr or nil
+  local already_rising_primed = init_state == "wounded_zombie_rise" and sm and sm.target_state == "wounded_zombie_rise" and
+    sm.animation and sm.animation.states and sm.animation.states.current_state == "wounded_zombie_rise" and
+    (type(npc.animation_count) ~= "function" or npc:animation_count() > 0)
+
+  if not already_rising_primed and type(npc.clear_animations) == "function" then
+    npc:clear_animations()
+  end
+  if type(npc.set_movement_type) == "function" and move and move.stand ~= nil then npc:set_movement_type(move.stand) end
+  if type(npc.set_body_state) == "function" and move and move.crouch ~= nil then npc:set_body_state(move.crouch) end
+  if type(npc.set_mental_state) == "function" and anim and anim.danger ~= nil then npc:set_mental_state(anim.danger) end
+
+  if sm then
+    sm.combat = false
+    sm.alife = false
+    sm.__animstate_eval_ttl = nil
+    sm.__last_planner_update = nil
+    if sm._end_eval then sm._end_eval._end_ttl = nil end
+    if sm._movement_eval then sm._movement_eval._movement_ttl = nil end
+    if not already_rising_primed then
+      if sm.animstate then
+        sm.animstate:set_state(nil, true)
+        sm.animstate:set_control()
+      end
+      if sm.animation then
+        sm.animation:set_state(nil, true)
+        sm.animation:set_control()
+      end
+    end
+  end
+
+  state_mgr.set_state(npc, init_state, nil, nil, nil, {fast_set = true})
+  if init_state == "wounded_zombie_rise" and not already_rising_primed then
+    if sm and type(sm.flush_updates) == "function" then
+      sm:flush_updates(6)
+    end
+    if sm and sm.animation and type(sm.animation.set_state) == "function" then
+      local cur_st = sm.animation.states and sm.animation.states.current_state or nil
+      if cur_st ~= "wounded_zombie_rise" or (type(npc.animation_count) == "function" and npc:animation_count() == 0) then
+        sm.animation:set_state("wounded_zombie_rise", true)
+        if sm.animation.states then
+          sm.animation.states.next_rnd = (type(time_global) == "function" and time_global() or 0) + 3000
+        end
+        if type(sm.animation.set_control) == "function" then
+          sm.animation:set_control()
+        end
+      end
+    end
+  end
+  local sd = state_lib and state_lib.states and state_lib.states[init_state] or nil
+  if (not sd or sd.weapon == "none") and type(npc.set_item) == "function" and object and object.idle then
+    npc:set_item(object.idle, nil)
+  end
+  if type(npc.set_sight) == "function" and look and look.cur_dir ~= nil then
+    npc:set_sight(look.cur_dir, nil, 0)
+  end
+  set_help_dialog(npc, self.a)
+  if type(npc.in_smart_cover) == "function" and npc:in_smart_cover() == true then
+    local tg = type(time_global) == "function" and time_global() or 0
+    if gw_smart_cover and type(gw_smart_cover.release) == "function" then
+      gw_smart_cover.release(npc, tg, false, "wounded")
+    end
+  end
+  clear_smart_cover_target(npc)
+  npc:movement_enabled(false)
+  npc:disable_trade()
+  npc:wounded(true)
+  self.__next_flush = nil
+  self.__entered_at = type(time_global) == "function" and time_global() or 0
+  self.__disarm_at = 0
+  self.__anim_retry_at = 0
+  self.__empty_anim_since = nil
+  self.__zomb_rise_at = nil
+  self.__zomb_standup_started = nil
+end
+function action_wounded:execute()
+  action_base.execute(self)
+  local npc = self.object
+  if not npc:alive() then return end
+  local wound_manager = self.a.wound_manager
+
+  local zomb_stage2_rising = false
+  if type(npc.character_community) == "function" and npc:character_community() == "zombied" then
+    local tg = type(time_global) == "function" and time_global() or 0
+    local rising_until  = tonumber(utils.load_var(npc, "gw_zombie_rising_until"))
+    local standup_until = tonumber(utils.load_var(npc, "gw_zombie_standup_until"))
+    if rising_until and rising_until - tg > 25000 then
+      rising_until = tg + 5000
+      utils.save_var(npc, "gw_zombie_rising_until", rising_until)
+    end
+    if standup_until and standup_until - tg > 25000 then
+      standup_until = tg + 2400
+      utils.save_var(npc, "gw_zombie_standup_until", standup_until)
+    end
+
+    if standup_until then
+      if tg < standup_until then
+        if not self.__zomb_standup_started then
+          self.__zomb_standup_started = true
+          if state_mgr and type(state_mgr.set_state) == "function" then
+            state_mgr.set_state(npc, "idle")
+          end
+        end
+        return
+      end
+      utils.save_var(npc, "gw_zombie_rising_until", nil)
+      utils.save_var(npc, "gw_zombie_standup_until", nil)
+      utils.save_var(npc, "begin_wounded", nil)
+      utils.save_var(npc, "gw_zombie_sw_done", true)
+      utils.save_var(npc, "wounded_state", "nil")
+      utils.save_var(npc, "wounded_fight", "true")
+      local tgt_hp = (gw_zombied and gw_zombied.RISEN_HP) or 0.92
+      if type(npc.set_health_ex) == "function" then
+        npc:set_health_ex(math.max(npc.health or 0, tgt_hp))
+      elseif (npc.health or 0) < tgt_hp then
+        npc.health = tgt_hp
+      end
+      self.a.__healed_until = tg + 3000
+      if db and db.storage and db.storage[npc:id()] then
+        db.storage[npc:id()].wounded_already_selected = nil
+      end
+      if wound_manager and type(wound_manager.update) == "function" then
+        wound_manager:update()
+      end
+      if type(npc.wounded) == "function" then npc:wounded(false) end
+      if type(npc.movement_enabled) == "function" then npc:movement_enabled(true) end
+      if gw_zombied and type(gw_zombied.on_turning_complete) == "function" then
+        gw_zombied.on_turning_complete(npc)
+      end
+      return
+    elseif rising_until then
+      if tg < rising_until then
+        if gw_zombied and type(gw_zombied.on_rising_pulse) == "function" then
+          gw_zombied.on_rising_pulse(npc, tg, false)
+        end
+        zomb_stage2_rising = true
+      else
+        local su = tg + ((gw_zombied and gw_zombied.STANDUP_MS) or 2400)
+        utils.save_var(npc, "gw_zombie_standup_until", su)
+        utils.save_var(npc, "gw_zombie_rising_until", nil)
+        local su_hp = (gw_zombied and gw_zombied.STANDUP_HP) or 0.70
+        if type(npc.set_health_ex) == "function" then
+          npc:set_health_ex(math.max(npc.health or 0, su_hp))
+        elseif (npc.health or 0) < su_hp then
+          npc.health = su_hp
+        end
+        self.__zomb_standup_started = true
+        if state_mgr and type(state_mgr.set_state) == "function" then
+          state_mgr.set_state(npc, "idle")
+          local sm3 = db and db.storage and db.storage[npc:id()] and db.storage[npc:id()].state_mgr
+          if sm3 and type(sm3.flush_updates) == "function" then
+            sm3:flush_updates(4)
+          end
+        end
+        if gw_zombied and type(gw_zombied.on_rising_pulse) == "function" then
+          gw_zombied.on_rising_pulse(npc, tg, true)
+        end
+        return
+      end
+    end
+
+    if not zomb_stage2_rising then
+      if not self.__zomb_rise_at then
+        self.__zomb_rise_at = (self.__entered_at or tg) + math.random(8000, 12000)
+      end
+      if utils.load_var(npc, "gw_zombie_sw_done") == true or tg >= self.__zomb_rise_at then
+        utils.save_var(npc, "gw_zombie_sw_done", true)
+        utils.save_var(npc, "begin_wounded", nil)
+        utils.save_var(npc, "wounded_state", "nil")
+        utils.save_var(npc, "wounded_fight", "true")
+        if type(npc.set_health_ex) == "function" then
+          npc:set_health_ex(math.max(npc.health or 0, 0.38))
+        elseif (npc.health or 0) < 0.38 then
+          npc.health = 0.38
+        end
+        self.a.__healed_until = tg + 3000
+        if db and db.storage and db.storage[npc:id()] then
+          db.storage[npc:id()].wounded_already_selected = nil
+        end
+        if wound_manager and type(wound_manager.update) == "function" then
+          wound_manager:update()
+        end
+        if type(npc.wounded) == "function" then npc:wounded(false) end
+        if type(npc.movement_enabled) == "function" then npc:movement_enabled(true) end
+        if state_mgr and type(state_mgr.set_state) == "function" then
+          state_mgr.set_state(npc, "idle")
+        end
+        if gw_zombied and type(gw_zombied.on_second_wind_rise) == "function" then
+          gw_zombied.on_second_wind_rise(npc)
+        end
+        return
+      end
+    end
+  end
+
+  -- Проверяем возможность скушать аптечку.
+  if self.a.autoheal == true then
+    if wound_manager.can_use_medkit ~= true then
+      local begin_wounded = utils.load_var(self.object, "begin_wounded")
+      local current_time = time_global()
+      if begin_wounded == nil then
+        utils.save_var(self.object, "begin_wounded", current_time)
+      elseif current_time - begin_wounded > 90000 then
+        --local sim = alife()
+        --sim:create("medkit_script",npc:position(),npc:level_vertex_id(),npc:game_vertex_id(),npc:id())
+        wound_manager:unlock_medkit()
+      end
+    end
+  end
+
+  local wound_manager_state = tostring(utils.load_var(npc, "wounded_state"))
+  if wound_manager_state == "nil" then
+    utils.save_var(npc, "begin_wounded", nil)
+    if type(npc.wounded) == "function" then npc:wounded(false) end
+    if type(npc.movement_enabled) == "function" then npc:movement_enabled(true) end
+    reset_wounded_state_mgr(npc, true)
+    return
+  elseif wound_manager_state == "true" then
+    local h = hit()
+    h.power = 0
+    h.direction = self.object:direction()
+    h.bone = "bip01_spine"
+    h.draftsman = self.object
+    h.impulse = 0
+    h.type = hit.wound
+    self.object:hit(h)
+    return
+  end
+
+  if (self.a.use_medkit and wound_manager:eat_medkit()) then
+    return
+  end
+
+  local id = npc:id()
+  local max_id = MAX_COUNT_ID_SIZE or 65535
+  local pid = db.storage[id] and db.storage[id].victim_surrender
+  local po = pid and pid < max_id and db.storage[pid] and db.storage[pid].object
+  local target_state = wound_manager_state
+  if po and not utils.load_var(npc, "victim_surrender") then
+    target_state = "prisoner"
+  else
+    if pid ~= nil and db.storage[id] then
+      db.storage[id].victim_surrender = max_id
+    end
+    local wound_manager_sound = utils.load_var(npc, "wounded_sound")
+    if wound_manager_sound and wound_manager_sound ~= "nil" then
+      xr_sound.set_sound_play(npc:id(), wound_manager_sound)
+    end
+  end
+
+  if zomb_stage2_rising and target_state == "wounded_zombie" and
+      state_lib and state_lib.states and state_lib.states.wounded_zombie_rise then
+    target_state = "wounded_zombie_rise"
+  end
+
+  state_mgr.set_state(npc, target_state, nil, nil, nil, {fast_set = true})
+  local tg = type(time_global) == "function" and time_global() or 0
+  local sd = state_lib and state_lib.states and state_lib.states[target_state] or nil
+  if sd and sd.weapon == "none" then
+    if type(npc.active_item) == "function" and npc:active_item() ~= nil and
+        type(npc.set_item) == "function" and object and object.idle and tg >= (self.__disarm_at or 0) then
+      self.__disarm_at = tg + 250
+      npc:set_item(object.idle, nil)
+    end
+    if type(npc.sight_params) == "function" and type(npc.set_sight) == "function" then
+      local want_dir = sd and sd.direction or (look and look.cur_dir)
+      if want_dir ~= nil then
+        local sp = npc:sight_params()
+        if sp and (sp.m_object ~= nil or sp.m_sight_type ~= want_dir) then
+          npc:set_sight(want_dir, nil, 0)
+        end
+      end
+    end
+  end
+  local sm = db.storage[id] and db.storage[id].state_mgr
+  if sm then
+    if sm.combat then sm.combat = false end
+    if sm.alife then sm.alife = false end
+  end
+  local in_sc = type(npc.in_smart_cover) == "function" and npc:in_smart_cover() == true
+  if in_sc then
+    if gw_smart_cover and type(gw_smart_cover.release) == "function" then
+      gw_smart_cover.release(npc, tg, false, "wounded")
+    end
+    clear_smart_cover_target(npc)
+  end
+  if sm and sm.animation and sm.animation.states and not in_sc then
+    local anim_count = type(npc.animation_count) == "function" and npc:animation_count() or nil
+    local want_anim = sd and sd.animation ~= nil
+    local cur_anim = sm.animation.states.current_state
+    local marker = sm.animation.states.anim_marker
+    local anim_stalled = want_anim and anim_count == 0 and (cur_anim == sd.animation or marker ~= nil)
+    if anim_stalled then
+      self.__empty_anim_since = self.__empty_anim_since or tg
+    else
+      self.__empty_anim_since = nil
+    end
+    local stall_confirmed = anim_stalled and (tg - self.__empty_anim_since >= 250)
+    local need_anim = want_anim and (cur_anim ~= sd.animation or stall_confirmed)
+    local anim_idle = marker == nil
+    if (cur_anim == nil or need_anim) and (anim_idle or stall_confirmed) then
+      if stall_confirmed and tg - (self.__entered_at or tg) >= 700 and tg >= (self.__anim_retry_at or 0) then
+        if sm.animstate then
+          sm.animstate:set_state(nil, true)
+          sm.animstate:set_control()
+        end
+        sm.animation:set_state(nil, true)
+        sm.animation:set_control()
+        if sm.animation.states then
+          sm.animation.states.current_state = nil
+          sm.animation.states.anim_marker = nil
+        end
+      end
+      if type(sm.flush_updates) == "function" and (self.__flushed_id ~= id or tg >= (self.__next_flush or 0)) then
+        self.__flushed_id = id
+        self.__next_flush = tg + 350
+        sm:flush_updates(6)
+      end
+      if want_anim and tg - (self.__entered_at or tg) >= 700 and tg >= (self.__anim_retry_at or 0) then
+        local cur_after = sm.animation.states.current_state
+        local marker_after = sm.animation.states.anim_marker
+        local count_after = type(npc.animation_count) == "function" and npc:animation_count() or nil
+        local after_stalled = count_after == 0 and self.__empty_anim_since ~= nil and (tg - self.__empty_anim_since >= 250)
+        if (cur_after ~= sd.animation and marker_after == nil) or after_stalled then
+          self.__anim_retry_at = tg + 500
+          self.__empty_anim_since = nil
+          if sm.animstate then
+            sm.animstate:set_state(nil, true)
+            sm.animstate:set_control()
+          end
+          if after_stalled and (cur_after == sd.animation or marker_after ~= nil) then
+            sm.animation:set_state(nil, true)
+            if sm.animation.states then
+              sm.animation.states.current_state = nil
+              sm.animation.states.anim_marker = nil
+            end
+          end
+          sm.animation:set_state(sd.animation)
+          sm.animation:set_control()
+        end
+      end
+    end
+  end
+end
+function action_wounded:finalize()
+  action_base.finalize(self)
+  self.object:enable_trade()
+  self.object:disable_talk()
+  --  xr_sound.set_sound(self.object, nil)
+  self.object:wounded(false)
+  self.object:movement_enabled(true)
+  utils.save_var(self.object, "begin_wounded", nil)
+  restore_help_dialog(self.object)
+  local npc = self.object
+  if npc and type(npc.alive) == "function" and npc:alive() then
+    local id = type(npc.id) == "function" and npc:id() or nil
+    local sm = id and db and db.storage and db.storage[id] and db.storage[id].state_mgr or nil
+    local cur_anim = sm and sm.animation and sm.animation.states and sm.animation.states.current_state or nil
+    local anim_wounded = type(cur_anim) == "string" and
+      (cur_anim:find("^wounded") ~= nil or cur_anim:find("^prisoner") ~= nil)
+    if (not is_wounded(npc)) or anim_wounded then
+      reset_wounded_state_mgr(npc, false)
+    end
+  end
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Class wound_manager
+----------------------------------------------------------------------------------------------------------------------
+class "Cwound_manager"
+function Cwound_manager:__init(npc, storage)
+  self.npc = npc
+  self.a = storage
+  self.can_use_medkit = false
+end
+function Cwound_manager:update()
+  --' Автовылечивание раненых после боя
+  --	if self.npc:best_enemy() == nil then
+  --		self.npc.health = 1
+  --	end
+
+  local hp = 100 * self.npc.health
+  local psy = 100 * self.npc.psy_health
+
+  -- Keep already-downed NPCs wounded across passive regen ticks above wounded_health until medkit heals them.
+  local is_zombied = type(self.npc.character_community) == "function" and self.npc:character_community() == "zombied"
+  local healed_recent = self.a and self.a.__healed_until and type(time_global) == "function" and time_global() < self.a.__healed_until
+  local thr = is_zombied and 25 or (gw_squad_combat and type(gw_squad_combat.wounded_health) == "function" and gw_squad_combat.wounded_health() or 20)
+  if not healed_recent and hp > thr and hp <= thr + 6 and hp < 95 and
+      ((type(self.npc.wounded) == "function" and self.npc:wounded() == true) or
+        utils.load_var(self.npc, "begin_wounded") ~= nil) then
+    hp = math.max(0, thr - 0.5)
+  end
+
+  --printf("PSY [%s] HP [%s]", psy, hp)
+
+  self.state, self.sound = self:process_psy_wound(psy)
+
+  local is_zomb_turning = is_zombied and
+    (utils.load_var(self.npc, "gw_zombie_rising_until") ~= nil or
+      utils.load_var(self.npc, "gw_zombie_standup_until") ~= nil)
+
+  if is_zomb_turning then
+    self.state = "wounded_zombie"
+    self.sound = "nil"
+    self.fight = "false"
+    self.cover = "false"
+    self.victim = "nil"
+  elseif is_zombied and utils.load_var(self.npc, "gw_zombie_sw_done") == true then
+    self.state = "nil"
+    self.sound = "nil"
+    self.fight = "true"
+    self.cover = "false"
+    self.victim = "nil"
+  elseif self.state == "nil" and self.sound == "nil" then
+    -- проверяем на обычную раненость
+    self.state, self.sound = self:process_hp_wound(hp)
+    self.fight = self:process_fight(hp)
+    self.victim = self:process_victim(hp)
+  else
+    -- устанавливаем пси раненость
+    self.fight = "false"
+    self.cover = "false"
+    self.victim = "nil"
+  end
+  --printf("f[%s]c[%s]v[%s]", utils.to_str(self.fight), utils.to_str(self.cover), utils.to_str(self.victim))
+  --printf("st[%s]so[%s]", utils.to_str(self.state), utils.to_str(self.sound))
+
+  utils.save_var(self.npc, "wounded_state", self.state)
+  utils.save_var(self.npc, "wounded_sound", self.sound)
+  utils.save_var(self.npc, "wounded_fight", self.fight)
+  utils.save_var(self.npc, "wounded_victim", self.victim)
+end
+function Cwound_manager:unlock_medkit()
+  self.can_use_medkit = true
+end
+function Cwound_manager:eat_medkit(from_helper)
+  --printf("EAT MEDKIT %s", self.npc:name())
+  if self.can_use_medkit == true and self.npc:alive() then
+    if from_helper == true then
+      if type(self.npc.set_health_ex) == "function" then
+        self.npc:set_health_ex(1)
+      else
+        self.npc.health = 1
+      end
+    else
+      local medkit_obj = nil
+      local medkit_sections = {
+        "medkit_script",
+        "medkit",
+        "medkit_army",
+        "medkit_scientic",
+        "stimpack",
+        "stimpack_army",
+        "stimpack_scientic"
+      }
+      if type(self.npc.object) == "function" then
+        for i = 1, #medkit_sections do
+          local obj = self.npc:object(medkit_sections[i])
+          if obj ~= nil then
+            medkit_obj = obj
+            break
+          end
+        end
+      end
+
+      if medkit_obj ~= nil then
+        self.npc:set_health_ex(1)
+        if type(medkit_obj.id) == "function" and type(alife_object) == "function" and type(alife_release) == "function" then
+          local se_med = alife_object(medkit_obj:id())
+          if se_med then
+            alife_release(se_med, true)
+          end
+        end
+      else
+        local cur_hp = tonumber(self.npc.health) or 0
+        self.npc:set_health_ex(math.max(cur_hp, 0.45))
+      end
+    end
+    if type(self.npc.bleeding) == "number" and self.npc.bleeding > 0 then
+      self.npc.bleeding = 1
+      if self.npc.bleeding > 0 then
+        self.npc.bleeding = 100
+      end
+    end
+    if type(self.npc.psy_health) == "number" and self.npc.psy_health < 0.5 then
+      self.npc.psy_health = 1
+    end
+
+    local begin_wounded = utils.load_var(self.npc, "begin_wounded")
+    local current_time = type(time_global) == "function" and time_global() or 0
+    if begin_wounded ~= nil and current_time - begin_wounded <= 60000 then
+      xr_sound.set_sound_play(self.npc:id(), "help_thanks")
+    end
+
+    utils.save_var(self.npc, "begin_wounded", nil)
+
+    self.can_use_medkit = false
+    if self.a then
+      self.a.__healed_until = current_time + 2500
+    end
+    if db.storage[self.npc:id()] then
+      db.storage[self.npc:id()].wounded_already_selected = nil
+    end
+    self:update()
+    utils.save_var(self.npc, "wounded_state", "nil")
+    utils.save_var(self.npc, "wounded_fight", "true")
+    if type(self.npc.wounded) == "function" then
+      self.npc:wounded(false)
+    end
+    if type(self.npc.movement_enabled) == "function" then
+      self.npc:movement_enabled(true)
+    end
+
+    reset_wounded_state_mgr(self.npc, true)
+    return true
+  end
+  return false
+end
+function Cwound_manager:process_fight(hp)
+  local key
+  key = self:get_key_from_distance(self.a.hp_fight, hp)
+  if key ~= nil then
+    if self.a.hp_fight[key].state then
+      return tostring(xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.hp_fight[key].state))
+    end
+  end
+  return "true"
+end
+function Cwound_manager:process_victim(hp)
+  local key
+  key = self:get_key_from_distance(self.a.hp_victim, hp)
+  if key ~= nil then
+    if self.a.hp_victim[key].state then
+      return tostring(xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.hp_victim[key].state))
+    end
+  end
+  return "nil"
+end
+function Cwound_manager:process_hp_wound(hp)
+  local key
+  key = self:get_key_from_distance(self.a.hp_state, hp)
+  if key ~= nil then
+    local r1, r2
+    if self.npc:see(db.actor) then
+      if self.a.hp_state_see[key].state then
+        r1 = xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.hp_state_see[key].state)
+      end
+      if self.a.hp_state_see[key].sound then
+        r2 = xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.hp_state_see[key].sound)
+      end
+    else
+      if self.a.hp_state[key].state then
+        r1 = xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.hp_state[key].state)
+      end
+      if self.a.hp_state[key].sound then
+        r2 = xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.hp_state[key].sound)
+      end
+    end
+    return tostring(r1), tostring(r2)
+  end
+  return "nil", "nil"
+end
+function Cwound_manager:process_psy_wound(hp)
+  local key
+  key = self:get_key_from_distance(self.a.psy_state, hp)
+  if key ~= nil then
+    local r1, r2
+    if self.a.psy_state[key].state then
+      r1 = xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.psy_state[key].state)
+    end
+    if self.a.psy_state[key].sound then
+      r2 = xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.psy_state[key].sound)
+    end
+    return tostring(r1), tostring(r2)
+  end
+  return "nil", "nil"
+end
+function Cwound_manager:get_key_from_distance(t, hp)
+  local key
+  for k, v in pairs(t) do
+    if v.dist >= hp then
+      key = k
+    else
+      return key
+    end
+  end
+  return key
+end
+function Cwound_manager:hit_callback()
+  if self.npc:alive() == false then
+    return
+  end
+
+  self:update()
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- binder
+----------------------------------------------------------------------------------------------------------------------
+function setup_generic_scheme(npc, ini, scheme, section, stype, temp)
+  local wounded_section = ini:r_string_ex(section, "wounded")
+  local st = xr_logic.assign_storage_and_bind(npc, ini, "wounded", wounded_section, temp)
+  st.wound_manager = Cwound_manager(npc, st)
+end
+
+function add_to_binder(npc, ini, scheme, section, st, temp)
+  local manager = npc:motivation_action_manager()
+  manager:add_evaluator(xr_evaluators_id.sidor_wounded_base, evaluator_wound("wounded", st))
+  manager:add_evaluator(xr_evaluators_id.sidor_wounded_base + 1, evaluator_can_fight("can_fight", st))
+
+  temp.action = action_wounded("wounded_action", st)
+
+  temp.action:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base, true))
+  temp.action:add_precondition(world_property(stalker_ids.property_alive, true))
+
+  temp.action:add_effect(world_property(xr_evaluators_id.sidor_wounded_base, false))
+  temp.action:add_effect(world_property(stalker_ids.property_enemy, false))
+  temp.action:add_effect(world_property(xr_evaluators_id.sidor_wounded_base + 1, true))
+  if stalker_ids and stalker_ids.property_puzzle_solved ~= nil then
+    temp.action:add_effect(world_property(stalker_ids.property_puzzle_solved, true))
+  end
+
+  manager:add_action(xr_actions_id.sidor_act_wounded_base, temp.action)
+end
+
+function configure_actions(npc, ini, scheme, section, stype, temp)
+  local manager = npc:motivation_action_manager()
+  local action = manager:action(xr_actions_id.alife)
+  action:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base, false))
+
+  action = manager:action(xr_actions_id.state_mgr + 1)
+  action:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base, false))
+
+  action = manager:action(xr_actions_id.state_mgr + 2)
+  action:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base, false))
+
+  action = manager:action(stalker_ids.action_combat_planner)
+  action:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base + 1, true))
+
+  action = manager:action(stalker_ids.action_danger_planner)
+  action:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base + 1, true))
+
+  action = manager:action(stalker_ids.action_anomaly_planner)
+  action:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base + 1, true))
+end
+
+function reset_generic_scheme(npc, scheme, section, stype, st)
+  if (st.wounded) then
+    local wounded_section
+    if scheme == nil or scheme == "nil" then
+      wounded_section = st.ini:r_string_ex(st.section_logic, "wounded")
+    else
+      wounded_section = st.ini:r_string_ex(section, "wounded")
+    end
+    init_wounded(npc, st.ini, wounded_section, st.wounded, scheme)
+    st.wounded.wound_manager:hit_callback()
+  end
+end
+-- Функция чтения настроек. В нее передается секция, откуда их нужно читать.
+local wounded_by_state = {
+  [0] = "wounded_heavy",
+  [1] = "wounded_heavy_2",
+  [2] = "wounded_heavy_3"
+}
+
+function init_wounded(npc, ini, section, st, scheme)
+  --'printf("WOUNDED SECTION [%s][%s]", tostring(section), tostring(scheme))
+
+  if tostring(section) == st.wounded_section and tostring(section) ~= "nil" then
+    return
+  end
+
+  st.wounded_section = utils.to_str(section)
+
+  local def = {}
+  local npc_community = character_community(npc)
+  -- порог раненого (было 20%): gw_squad_combat.wounded_health, настройка wounded_health в ai_tweaks\gw_squad_combat.ltx
+  local hp = tostring(math.floor(gw_squad_combat.wounded_health()))
+  if (npc_community == "monolith") then
+    local state = wounded_by_state[math.mod(npc:id(), 3)]
+    def.hp_state = hp .. "|" .. state .. "@nil"
+    def.hp_state_see = hp .. "|" .. state .. "@nil"
+    def.psy_state = ""
+    def.hp_victim = hp .. "|nil"
+    def.hp_cover = hp .. "|false"
+    def.hp_fight = hp .. "|false"
+    def.syndata = ""
+    def.help_dialog = "dm_help_wounded_medkit_dialog"
+    def.help_start_dialog = nil
+    def.use_medkit = true
+    def.enable_talk = true
+    def.not_for_help = false
+  elseif npc_community == "zombied" then
+    def.hp_state = "25|wounded_zombie@nil"
+    def.hp_state_see = "25|wounded_zombie@nil"
+    def.psy_state = ""
+    def.hp_victim = "25|nil"
+    def.hp_cover = "25|false"
+    def.hp_fight = "25|false"
+    def.syndata = ""
+    def.help_dialog = nil
+    def.help_start_dialog = nil
+    def.use_medkit = false
+    def.enable_talk = true
+    def.not_for_help = true
+  else
+    local state = wounded_by_state[math.mod(npc:id(), 3)]
+    def.hp_state = hp .. "|" .. state .. "@help_heavy"
+    def.hp_state_see = hp .. "|" .. state .. "@help_heavy"
+    def.psy_state =
+      "20|{=best_pistol}psy_armed,psy_pain@wounded_psy|20|{=best_pistol}psy_shoot,psy_pain@{=best_pistol}wounded_psy_shoot,wounded_psy"
+    def.hp_victim = hp .. "|nil"
+    def.hp_cover = hp .. "|false"
+    def.hp_fight = hp .. "|false"
+    def.syndata = ""
+    def.help_dialog = "dm_help_wounded_medkit_dialog"
+    def.help_start_dialog = nil
+    def.use_medkit = true
+    def.enable_talk = true
+    def.not_for_help = false
+  end
+
+  if tostring(section) == "nil" then
+    -- Загружаем дефолты!
+    st.hp_state = utils.parse_data(npc, def.hp_state)
+    st.hp_state_see = utils.parse_data(npc, def.hp_state_see)
+    st.psy_state = utils.parse_data(npc, def.psy_state)
+    st.hp_victim = utils.parse_data(npc, def.hp_victim)
+    st.hp_cover = utils.parse_data(npc, def.hp_cover)
+    st.hp_fight = utils.parse_data(npc, def.hp_fight)
+    st.syndata = utils.parse_syn_data(npc, def.syndata)
+    st.help_dialog = def.help_dialog
+    st.help_start_dialog = def.help_start_dialog
+    st.use_medkit = def.use_medkit
+    st.autoheal = true
+    st.enable_talk = true
+    st.not_for_help = def.not_for_help
+  else
+    st.hp_state = utils.parse_data(npc, ini:r_string_ex(section, "hp_state") or def.hp_state)
+    st.hp_state_see = utils.parse_data(npc, ini:r_string_ex(section, "hp_state_see") or def.hp_state_see)
+    st.psy_state = utils.parse_data(npc, ini:r_string_ex(section, "psy_state") or def.psy_state)
+    st.hp_victim = utils.parse_data(npc, ini:r_string_ex(section, "hp_victim") or def.hp_victim)
+    st.hp_cover = utils.parse_data(npc, ini:r_string_ex(section, "hp_cover") or def.hp_cover)
+    st.hp_fight = utils.parse_data(npc, ini:r_string_ex(section, "hp_fight") or def.hp_fight)
+    st.syndata = utils.parse_syn_data(npc, ini:r_string_ex(section, "syndata") or def.syndata)
+    st.help_dialog = ini:r_string_ex(section, "help_dialog") or def.help_dialog
+    st.help_start_dialog = ini:r_string_ex(section, "help_start_dialog")
+    st.use_medkit = ini:r_bool_ex(section, "use_medkit", def.use_medkit)
+    st.autoheal = ini:r_bool_ex(section, "autoheal", true)
+    st.enable_talk = ini:r_bool_ex(section, "enable_talk", true)
+    st.not_for_help = ini:r_bool_ex(section, "not_for_help", def.not_for_help)
+  end
+
+  -- флажок, что функция хотя бы раз вызывалась
+  st.wounded_set = true
+end
+
+function unlock_medkit(npc)
+  if db.storage[npc:id()] and db.storage[npc:id()].wounded ~= nil then
+    db.storage[npc:id()].wounded.wound_manager:unlock_medkit()
+  end
+end
+
+function eat_medkit(npc, from_helper)
+  if db.storage[npc:id()] and db.storage[npc:id()].wounded ~= nil then
+    return db.storage[npc:id()].wounded.wound_manager:eat_medkit(from_helper)
+  end
+  return false
+end
+
+function is_wounded(npc)
+  local npc_storage = db.storage[npc:id()]
+  if npc_storage == nil then
+    return false
+  end
+
+  if npc_storage.wounded ~= nil then
+    --'		if npc:object("medkit") ~= nil and
+    --'		   npc_storage.wounded.wound_manager.can_use_medkit == true
+    --'		then
+    --'			return false
+    --'		end
+
+    return tostring(npc_storage.wounded.wound_manager.state) ~= "nil"
+  end
+  return false
+end
+
+function hit_callback(npc_id) -- Тут может не быть стораджа.
+  if db.storage[npc_id] and db.storage[npc_id].wounded ~= nil then
+    db.storage[npc_id].wounded.wound_manager:hit_callback()
+  end
+end
+
+function is_heavy_wounded_by_id(npc_id)
+  if db.storage[npc_id] and db.storage[npc_id].wounded ~= nil then
+    return tostring(db.storage[npc_id].wounded.wound_manager.state) ~= "nil"
+  end
+  return false
+end
+function is_psy_wounded_by_id(npc_id)
+  if db.storage[npc_id] and db.storage[npc_id].wounded ~= nil then
+    return db.storage[npc_id].wounded.wound_manager.state == "psy_pain" or
+      db.storage[npc_id].wounded.wound_manager.state == "psy_armed" or
+      db.storage[npc_id].wounded.wound_manager.state == "psy_shoot" or
+      db.storage[npc_id].wounded.wound_manager.state == "psycho_pain" or
+      db.storage[npc_id].wounded.wound_manager.state == "psycho_shoot"
+  end
+  return false
+end

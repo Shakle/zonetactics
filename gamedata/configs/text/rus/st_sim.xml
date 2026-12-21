@@ -1,0 +1,394 @@
+<?xml version="1.0" encoding="utf-8"?>
+<string_table>
+    <string id="st_sim_smart_action_capture">
+        <text>захват</text>
+    </string>
+    <string id="st_sim_smart_action_attack">
+        <text>атака</text>
+    </string>
+    <string id="st_sim_smart_action_def">
+        <text>подмога</text>
+    </string>
+
+    <string id="base">
+        <text>База</text>
+    </string>
+    <string id="camp">
+        <text>Лагерь</text>
+    </string>
+    <string id="point">
+        <text>Ключевая точка</text>
+    </string>
+    <string id="territory">
+        <text>Территория</text>
+    </string>
+    <string id="resource">
+        <text>Ресурсная точка</text>
+    </string>
+    <string id="lair">
+        <text>Логово</text>
+    </string>
+
+    <string id="st_sim_smart_money_title">
+        <text>Финансовые операции</text>
+    </string>
+    <string id="st_sim_smart_no_money_for_capture">
+        <text>Недостаточно денег, нужно %s руб.</text>
+    </string>
+
+    <string id="st_sim_smart_attack_squad_title">
+        <text>Атакующий отряд</text>
+    </string>
+    <string id="st_sim_smart_def_squad_title">
+        <text>Защитный отряд</text>
+    </string>
+    <string id="st_sim_smart_def_squad_limit">
+        <text>На текущей точке уже достаточно защитных отрядов. Больше нанять пока не получится.</text>
+    </string>
+    <string id="st_sim_smart_buy_def_squad">
+        <text>Благодарим за %s руб., мы будем удерживать позицию %s.</text>
+    </string>
+    <string id="st_sim_smart_buy_attack_squad">
+        <text>Благодарим за %s руб., мы выдвигаемся от %s к %s. 
+		Если есть желание - пойдем с нами.</text>
+    </string>
+    <string id="st_sim_smart_sent_squad_to">
+        <text>Мы выдвигаемся к</text>
+    </string>
+
+    <string id="st_sim_smart_total">
+        <text>всего</text>
+    </string>
+
+    <string id="st_sim_smart_dialog_1">
+        <text>Не знаешь случаем, как можно помочь развитию группировки?</text>
+    </string>
+    <string id="st_sim_smart_dialog_2">
+        <text>Можно заказать отряд и дать ему задание.</text>
+    </string>
+    <string id="st_sim_smart_dialog_2_reject">
+        <text>На данный момент нет такой возможности. Обратись позже.</text>
+    </string>
+    <string id="st_sim_smart_dialog_3">
+        <text>Давай направим отряд к одной из точек на текущей локации</text>
+    </string>
+    <string id="st_sim_smart_dialog_4">
+        <text>Давай направим отряд к одной из точек на другой локации</text>
+    </string>
+    <string id="st_sim_smart_dialog_5">
+        <text>Давай направим отряд на защиту текущей точки</text>
+    </string>
+    <string id="st_sim_smart_dialog_6">
+        <text>Ладно, это будет стоить 30000 руб.</text>
+    </string>
+    <string id="st_sim_smart_dialog_7">
+        <text>Ладно, это будет стоить 30000 руб. Выбери, куда направится отряд.</text>
+    </string>
+    <string id="st_sim_smart_dialog_8">
+        <text>Выбери локацию, на которую отправится отряд.</text>
+    </string>
+    <string id="st_sim_smart_dialog_9">
+        <text>Хорошо, вот 30000 руб.</text>
+    </string>
+    <string id="st_sim_smart_dialog_10">
+        <text>Я передумал.</text>
+    </string>
+    <string id="st_sim_smart_dialog_11">
+        <text>Забудь.</text>
+    </string>
+
+    <string id="st_sim_smart_smart_under_faction">
+        <text>под контролем группировки:</text>
+    </string>
+    <string id="st_sim_smart_relation">
+        <text>Отношение</text>
+    </string>
+    <string id="st_sim_smart_relation_aa">
+        <text>Очень дружественное</text>
+    </string>
+    <string id="st_sim_smart_relation_a">
+        <text>Дружественное</text>
+    </string>
+    <string id="st_sim_smart_relation_n">
+        <text>Нейтральное</text>
+    </string>
+    <string id="st_sim_smart_relation_nf">
+        <text>Недружественное</text>
+    </string>
+    <string id="st_sim_smart_relation_ff">
+        <text>Враждебное</text>
+    </string>
+    <string id="st_sim_smart_relation_ffff">
+        <text>Очень враждебное</text>
+    </string>
+    <string id="st_sim_smart_relation_1_a">
+        <text>Друзья</text>
+    </string>
+    <string id="st_sim_smart_relation_1_n">
+        <text>Нейтралы</text>
+    </string>
+    <string id="st_sim_smart_relation_1_f">
+        <text>Враги</text>
+    </string>
+
+    <string id="st_sim_smart_squad_count">
+        <text>Кол-во отрядов:</text>
+    </string>
+
+    <string id="st_sim_smart_def_level_ff">
+        <text>Слабая укрепленность</text>
+    </string>
+    <string id="st_sim_smart_def_level_f">
+        <text>Низкая укрепленность</text>
+    </string>
+    <string id="st_sim_smart_def_level_n">
+        <text>Средняя укрепленность</text>
+    </string>
+    <string id="st_sim_smart_def_level_a">
+        <text>Высокая укрепленность</text>
+    </string>
+    <string id="st_sim_smart_def_level_aa">
+        <text>Наивысшая укрепленность</text>
+    </string>
+    <string id="st_sim_smart_def_level_close">
+        <text>Закрытая территория</text>
+    </string>
+
+    <string id="st_sim_smart_targets">
+        <text>Цели:</text>
+    </string>
+    <string id="st_sim_smart_target">
+        <text>Цель:</text>
+    </string>
+    <string id="st_sim_smart_target_player">
+        <text>Игрок</text>
+    </string>
+
+    <string id="st_sim_smart_attack_squad_timer">
+        <text>Атакующий отряд будет готов через:</text>
+    </string>
+    <string id="st_gw_attack_no_targets">
+        <text>Атакующий отряд не выходит: нет целей</text>
+    </string>
+    <string id="st_sim_smart_def_squad_timer">
+        <text>Защитный отряд будет готов через:</text>
+    </string>
+    <string id="st_gw_defense_full">
+        <text>Защитный отряд не нужен: гарнизон уже есть (свыше двух отрядов - только присланные)</text>
+    </string>
+    <string id="st_gw_defense_limit">
+        <text>Защитный отряд не нужен: на точке предел отрядов</text>
+    </string>
+    <string id="st_gw_defense_cap">
+        <text>Защитный отряд отложен: предел гарнизонов группировки</text>
+    </string>
+    <string id="st_gw_defense_wait">
+        <text>Защитный отряд задерживается</text>
+    </string>
+    <string id="st_gw_defense_wait_actor">
+        <text>Защитный отряд задерживается: вы слишком близко</text>
+    </string>
+    <string id="st_gw_attack_wait_actor">
+        <text>Атакующий отряд задерживается: вы слишком близко</text>
+    </string>
+    <string id="st_gw_attack_full">
+        <text>Атакующий отряд ждёт: цели заняты</text>
+    </string>
+    <string id="st_gw_attack_wait">
+        <text>Атакующий отряд задерживается</text>
+    </string>
+    <string id="st_sim_smart_mutant_squad_timer">
+        <text>Мутанты придут через:</text>
+    </string>
+
+    <string id="st_sim_smart_attention">
+        <text>Внимание!</text>
+    </string>
+    <string id="st_sim_smart_squad_die">
+        <text>Отряд, идущий к точке %s, уничтожен. Необходимо захватить точку заново для отправки нового отряда.</text>
+    </string>
+
+    <string id="st_sim_squad_no_data">
+        <text>[нет данных]</text>
+    </string>
+    <string id="st_sim_squad_no_type">
+        <text>Неизвестно</text>
+    </string>
+    <string id="st_sim_squad_info">
+        <text>Сквад:</text>
+    </string>
+    <string id="st_sim_squad_info_online">
+        <text>Сквад в онлайне:</text>
+    </string>
+    <string id="st_sim_squad_type_novice">
+        <text>Новички</text>
+    </string>
+    <string id="st_sim_squad_type_rybech">
+        <text>Последний Рубеж</text>
+    </string>
+    <string id="st_sim_squad_type_zelen">
+        <text>Зеленые</text>
+    </string>
+    <string id="st_sim_squad_type_zelnov">
+        <text>Зеленые и Новички</text>
+    </string>
+    <string id="st_sim_squad_type_novnachun">
+        <text>Новички и Опытные</text>
+    </string>
+    <string id="st_sim_squad_type_nachunaushu">
+        <text>Опытные</text>
+    </string>
+    <string id="st_sim_squad_type_novadvan">
+        <text>Опытные и Профи</text>
+    </string>
+    <string id="st_sim_squad_type_advanced">
+        <text>Профи</text>
+    </string>
+    <string id="st_sim_squad_type_advanvet">
+        <text>Профи и Ветераны</text>
+    </string>
+    <string id="st_sim_squad_type_veteran">
+        <text>Ветераны</text>
+    </string>
+    <string id="st_sim_squad_type_sniper">
+        <text>Ветераны</text>
+    </string>
+    <string id="st_sim_squad_type_vetmas">
+        <text>Ветераны и Мастера</text>
+    </string>
+    <string id="st_sim_squad_type_master">
+        <text>Мастера</text>
+    </string>
+    <string id="st_sim_squad_type_masleg">
+        <text>Мастера и Легенды</text>
+    </string>
+    <string id="st_sim_squad_type_legend">
+        <text>Легенды</text>
+    </string>
+
+    <string id="st_sim_squad_npc_count_2">
+        <text>сталкера</text>
+    </string>
+    <string id="st_sim_squad_npc_count_5">
+        <text>сталкеров</text>
+    </string>
+    <string id="st_sim_squad_npc_count_1">
+        <text>Сталкер</text>
+    </string>
+    <string id="st_sim_squad_npc_count_1_1">
+        <text>из группировки:</text>
+    </string>
+    <string id="st_sim_squad_npc_rank">
+        <text>Ранг</text>
+    </string>
+    <string id="st_sim_squad_npc_power">
+        <text>Сила</text>
+    </string>
+    <string id="st_sim_squad_pos">
+        <text>Позиция</text>
+    </string>
+    <string id="st_sim_squad_state">
+        <text>Состояние</text>
+    </string>
+    <string id="st_sim_squad_state_combat">
+        <text>В бою</text>
+    </string>
+    <string id="st_sim_squad_state_rest">
+        <text>Отдыхает</text>
+    </string>
+    <string id="st_sim_squad_state_move">
+        <text>Двигается</text>
+    </string>
+    <string id="st_sim_squad_faction">
+        <text>Группировка</text>
+    </string>
+    <string id="st_sim_squad_in">
+        <text>В отряде</text>
+    </string>
+    <string id="st_sim_squad_wounded">
+        <text>Ранены</text>
+    </string>
+    <string id="st_sim_squad_power">
+        <text>Сила отряда</text>
+    </string>
+    <string id="st_sim_squad_commander">
+        <text>Командир</text>
+    </string>
+
+    <string id="st_sim_pda_signal_lost">
+        <text>Связь потеряна</text>
+    </string>
+    <string id="st_sim_pda_signal_lost2">
+        <text>Связь потеряна!</text>
+    </string>
+    <string id="st_sim_pda_signal_establish">
+        <text>Связь установлена</text>
+    </string>
+    <string id="st_sim_pda_message">
+        <text>Системное сообщение:</text>
+    </string>
+    <string id="st_sim_pda_signal_connectig">
+        <text>Идет подключение, подождите...</text>
+    </string>
+    <string id="st_sim_pda_greeting">
+        <text>добро пожаловать в «Сеть Global War».</text>
+    </string>
+    <string id="st_sim_faction_channel">
+        <text>канал группировки</text>
+    </string>
+    <string id="st_sim_faction_channel_2">
+        <text>Изменения на карте, канал группировки</text>
+    </string>
+    <string id="st_sim_control_text_1">
+        <text>Ваша группировка больше не контролирует</text>
+    </string>
+    <string id="st_sim_control_text_2">
+        <text>на локации</text>
+    </string>
+    <string id="st_sim_control_text_3">
+        <text>Ваша группировка заняла</text>
+    </string>
+    <string id="st_sim_faction_raid_text_1">
+        <text>Cобираем рейд в</text>
+    </string>
+    <string id="st_sim_faction_raid_text_2">
+        <text>выходим через несколько минут от точки</text>
+    </string>
+    <string id="st_sim_faction_raid_text_3">
+        <text>от</text>
+    </string>
+
+    <string id="st_sim_control_base">
+        <text>базу</text>
+    </string>
+    <string id="st_sim_control_territory">
+        <text>территорию</text>
+    </string>
+    <string id="st_sim_control_resource">
+        <text>точку ресурсов</text>
+    </string>
+    <string id="st_sim_control_point">
+        <text>ключевую точку</text>
+    </string>
+    <string id="st_sim_control_camp">
+        <text>лагерь</text>
+    </string>
+    <string id="st_sim_control_lair">
+        <text>логово</text>
+    </string>
+    <string id="st_sim_squad_near_commander">
+        <text>Рядом с командиром (50 м)</text>
+    </string>
+    <string id="st_sim_squad_refill_timer">
+        <text>Пополнение через %d:%02d</text>
+    </string>
+    <string id="st_sim_squad_refill_combat">
+        <text>Пополнение после боя</text>
+    </string>
+    <string id="st_sim_squad_refill_nearby">
+        <text>Пополнение ждёт: бойцы не появляются ближе 40 м от игрока</text>
+    </string>
+    <string id="st_sim_squad_refill_waiting">
+        <text>Пополнение готово, ждём бойцов</text>
+    </string>
+</string_table>

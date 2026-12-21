@@ -1,0 +1,1932 @@
+-- =======================================================================================
+-- Remade by Tronex
+-- Last modification: 2018/7/17
+-- New Game menu + Ironman mode save killer + Setting up new games
+-- =======================================================================================
+
+--=======================================< Controls >=======================================--
+local PORTRAITS_COUNT = 100
+local ico_size = 0.7
+local ico_width = (device().width / device().height > (1024 / 768 + 0.01)) and 0.8 or 1
+local ini = system_ini()
+local ini_ico = ini_file("plugins\\player_icons.ltx")
+local ini_itm = ini_file("plugins\\new_game_loadouts.ltx")
+local ini_map = ini_file("plugins\\new_game_start_locations\\default.ltx")
+local ini_opt = ini_file("plugins\\new_game_options.ltx")
+local ini_sim_props = ini_file("misc\\simulation_objects_props.ltx")
+local ini_sim_props_custom = config_file_exists("misc\\simulation_objects_props_custom.ltx") and ini_file("misc\\simulation_objects_props_custom.ltx") or nil
+-->>local ini_eco = ini_file("misc\\economy_difficulty.ltx")
+local gs = GetString
+
+--=======================================< Callbacks >=======================================--
+local start_pos = nil
+local start_smart = nil
+
+local function read_start_location_coords()
+  -- Faction Spawn Position
+  local start_location = axr_main.config:r_value("character_creation", "new_game_map")
+
+  if start_location then
+    start_smart = start_location
+  end
+end
+
+local function on_game_load(binder)
+  local config = axr_main.config
+  if not (config) then
+    return
+  end
+
+  local se_actor = alife():actor()
+  local need_save
+
+  -- Gameplay Options
+  if (USE_MARSHAL) then
+    if (config:r_value("character_creation", "new_game_hardcore_mode", 1) == true) then
+      -- shitty way to make a uuid but should be good enough to track the same saves
+      alife_storage_manager.get_state().uuid =
+        GAME_VERSION .. "_" .. tostring(math.random(100)) .. tostring(math.random()) .. tostring(math.random(1000))
+      alife_storage_manager.get_state().death_limit =
+        config:r_value("character_creation", "new_game_hardcore_mode_lives", 2) or 1
+      alife_storage_manager.get_state().ironman_life_cycle =
+        config:r_value("character_creation", "new_game_hardcore_mode_regenerate", 2)
+      alife_storage_manager.get_state().ironman_life_feature =
+        config:r_value("character_creation", "new_game_hardcore_mode_regenerate", 2) and true or nil
+      config:w_value("character_creation", "new_game_hardcore_mode")
+      config:w_value("character_creation", "new_game_hardcore_mode_lives")
+      config:w_value("character_creation", "new_game_hardcore_mode_regenerate")
+      need_save = true
+    end
+    if (config:r_value("character_creation", "new_game_survival_mode", 1) == true) then
+      alife_storage_manager.get_state().enable_survival_mode = true
+      config:w_value("character_creation", "new_game_survival_mode")
+      need_save = true
+    end
+    if (config:r_value("character_creation", "new_game_campfire_mode", 1) == true) then
+      alife_storage_manager.get_state().enable_campfire_mode = true
+      config:w_value("character_creation", "new_game_campfire_mode")
+      need_save = true
+    end
+    if (config:r_value("character_creation", "new_game_conditions_mode", 1) == true) then
+      alife_storage_manager.get_state().enable_conditions_mode = true
+      config:w_value("character_creation", "new_game_conditions_mode")
+      need_save = true
+    end
+    if (config:r_value("character_creation", "new_game_timer_mode", 2)) then
+      alife_storage_manager.get_state().enable_timer_mode =
+        config:r_value("character_creation", "new_game_timer_mode", 2)
+      config:w_value("character_creation", "new_game_timer_mode")
+      need_save = true
+    end
+  end
+
+  local azazelEnabled = config:r_value("character_creation", "new_game_azazel_mode", 1, false)
+  if azazelEnabled then
+    config:w_value("character_creation", "new_game_azazel_mode", false)
+    azazel_mode.enabled = azazelEnabled
+    need_save = true
+  end
+
+  -- Name
+  local new_character_name = config:r_value("character_creation", "new_game_character_name", 0, "")
+  if (new_character_name and new_character_name ~= "") then
+    config:w_value("character_creation", "new_game_character_name", "")
+
+    need_save = true
+
+    new_character_name = new_character_name:gsub("_", " ")
+    db.actor_binder.actor_name = new_character_name
+    se_actor:set_character_name(new_character_name)
+  end
+
+  -- Icon
+  local new_character_icon = config:r_value("character_creation", "new_game_icon", 0, "")
+  if (new_character_icon and new_character_icon ~= "" and db.actor_binder.character_icon == nil) then
+    db.actor_binder.character_icon = new_character_icon
+    config:w_value("character_creation", "new_game_icon")
+    need_save = true
+  end
+
+  -- choosed sector
+  local sector = config:r_value("character_creation", "new_game_sector", "default")
+  if (sector and sector ~= "" and db.actor_binder.sector == nil) then
+    db.actor_binder.sector = sector
+    db.actor_binder.sector_faction = string.match(sector, "^vs_(.+)$")
+    config:w_value("character_creation", "new_game_sector")
+    need_save = true
+  end
+
+  local leaders = config:r_value("character_creation", "new_game_leader", "")
+  if leaders and leaders ~= "" and db.actor_binder.leaders == nil then
+    db.actor_binder.leaders = leaders
+    config:w_value("character_creation", "new_game_leader")
+    need_save = true
+  end
+
+  -- Faction
+  local faction = config:r_value("character_creation", "new_game_faction", 0, "")
+
+  -- Check if DRX Questlines addon is available
+  local drx_ini = ini_file("misc\\task_manager.ltx")
+  local drx = drx_ini:section_exist("drx_sl_find_wish_granter_task") and true or false
+
+  if (faction and faction ~= "") then
+    need_save = true
+
+    -- clear values
+    config:w_value("character_creation", "new_game_faction", "")
+    config:w_value("character_creation", "new_game_story_mode", "")
+
+    db.actor:set_character_community("actor_" .. faction, 0, 0)
+
+    -- Reset player goodwill
+    local communities = alun_utils.get_communities_list()
+    for i, community in pairs(communities) do
+      relation_registry.set_community_goodwill(community, 0, 0)
+    end
+
+    -- Money
+    local money = config:r_value("character_creation", "new_game_money", 2)
+    if db.actor and money and money ~= "" then
+      db.actor_binder.start_money = money
+      config:w_value("character_creation", "new_game_money")
+    end
+
+    -- Loadout
+    local sim = alife()
+    local loadout = config:r_value("character_creation", "new_game_loadout", 0, nil)
+    local ammo_table = {}
+    local spawn_loadout = function(sect)
+      if sect and ini:section_exist(sect) then
+        if ini:r_string_ex(sect, "ammo_class") then
+          local slot = ini:r_float_ex(sect, "slot")
+          if slot and ((slot == 1) or (slot == 2)) then -- retarded way to know that we are dealing with weapon
+            local ammo = ini:r_string_ex(sect, "ammo_class")
+            ammo = alun_utils.str_explode(ammo, ",")
+            ammo = ammo[1]
+            local box_size = (ini:r_float_ex(ammo, "box_size") or 50)
+            local count = (box_size < 30) and 2 or 1
+            for j = 1, count do
+              ammo_table[#ammo_table + 1] = ammo
+            end
+          end
+        end
+        sim:create(sect, db.actor:position(), db.actor:level_vertex_id(), db.actor:game_vertex_id(), 0)
+      end
+    end
+    if loadout and loadout ~= "" then
+      local t = alun_utils.str_explode(loadout, ",")
+      for i = 1, #t do
+        spawn_loadout(t[i])
+      end
+    end
+    for i = 1, #ammo_table do
+      sim:create(ammo_table[i], db.actor:position(), db.actor:level_vertex_id(), db.actor:game_vertex_id(), 0)
+    end
+    config:w_value("character_creation", "new_game_loadout")
+
+    se_actor:set_profile_name("actor_" .. faction)
+  end
+  --[[
+	-- Loading economy values from save file
+	axr_main.config:w_value("mm_options","multi_rewards_goodwill", utils.round(alife_storage_manager.get_state().economy_goodwill,2))
+	axr_main.config:w_value("mm_options","multi_rewards_money", utils.round(alife_storage_manager.get_state().economy_money,2))
+	axr_main.config:w_value("mm_options","multi_wpn_conditions", utils.round(alife_storage_manager.get_state().economy_wpn,2))
+	axr_main.config:w_value("mm_options","multi_loot", utils.round(alife_storage_manager.get_state().economy_loot,2))
+	--]]
+  if (need_save) then
+    config:save()
+  end
+end
+
+local function actor_on_first_update(binder, delta)
+  -- Survival mode
+  if (IsSurvivalMode()) then
+    game_relations.change_factions_community_num("zombied", 0, -5000)
+    game_relations.change_factions_community_num("monolith", 0, -5000)
+
+    local faction = character_community(db.actor):sub(7)
+    if (ini:section_exist("survival_squad_" .. faction) and start_pos) then
+      local sim = alife()
+      local squad = sim:create("survival_squad_" .. faction, start_pos[3], start_pos[1], start_pos[2])
+      if (squad) then
+        axr_companions.companion_squads[squad.id] = squad
+        squad:create_npc(nil, start_pos[3], start_pos[1], start_pos[2])
+        for k in squad:squad_members() do
+          local se_obj = k.object or k.id and sim:object(k.id)
+          if (se_obj) then
+            game_relations.change_factions_community_num("zombied", k.id, -5000)
+            SIMBOARD:setup_squad_and_group(se_obj)
+
+            utils.se_obj_save_var(se_obj.id, se_obj:name(), "companion", true)
+            utils.se_obj_save_var(se_obj.id, se_obj:name(), "companion_cannot_dismiss", true)
+          end
+        end
+      end
+    end
+  end
+end
+
+local function actor_on_before_death() -- Ironman: second wind
+  if not (USE_MARSHAL) then
+    return
+  end
+
+  local uuid = alife_storage_manager.get_state().uuid
+  if not (uuid) then
+    return -- not in hardcore mode
+  end
+
+  local fs = getFS()
+  local flist = fs:file_list_open_ex("$game_saves$", bit_or(FS.FS_ListFiles, FS.FS_RootOnly), "*.scoc")
+  local f_cnt = flist:Size()
+
+  for it = 0, f_cnt - 1 do
+    local file = flist:GetAt(it)
+    local file_name = string.sub(file:NameFull(), 0, (#file:NameFull() - #".scoc"))
+
+    local path = fs:update_path("$game_saves$", "") .. file_name .. ".scoc"
+    local f = io.open(path, "rb")
+    if (f) then
+      local data = f:read("*all")
+      f:close()
+      if (data) then
+        local decoded = alife_storage_manager.decode(data)
+        if (decoded and decoded.uuid == uuid) then
+          decoded.death_limit = decoded.death_limit or 3
+          decoded.death_count = (decoded.death_count or 0) + 1
+          if (decoded.death_count >= decoded.death_limit) then
+            ui_load_dialog.delete_save_game(file_name)
+          else
+            local f = io.open(path, "wb")
+            if (f) then
+              local encoded = marshal.encode(decoded)
+              if (encoded) then
+                f:write(encoded)
+              end
+              f:close()
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+function on_game_start()
+  RegisterScriptCallback("on_game_load", on_game_load)
+  RegisterScriptCallback("actor_on_before_death", actor_on_before_death)
+  RegisterScriptCallback("actor_on_first_update", actor_on_first_update)
+end
+
+--==============================================================================--
+-------------------------------------< GUI >--------------------------------------
+--==============================================================================--
+class "faction_ui"(CUIScriptWnd)
+
+function faction_ui:__init(owner)
+  super()
+  self.owner = owner
+
+  -- Tables
+  local base_factions = {
+    "stalker",
+    "bandit",
+    "csky",
+    "dolg",
+    "freedom",
+    "killer",
+    "army",
+    "ecolog",
+    "monolith",
+    "mirotvorec",
+    "isg",
+    "darkstalker",
+    "varyag",
+    "slizni",
+    "velhan",
+    "fantom",
+    "vgr",
+    "renegate",
+    "veter",
+    "osoznanie",
+    "alfa",
+    "apocalypse",
+    "deathsquadron",
+    "kontrol",
+    "hunter",
+    "dead",
+    "angel",
+    "posleduden",
+    "greh",
+    "zombied"
+  }
+
+  -- Every faction offered here must be playable: a custom slot has to have been
+  -- created by the user, and any faction has to be switched on. A faction that
+  -- fails this is absent from sim_tables.active_factions, so starting a game as
+  -- it - including via Random or as the default pick - would leave the player in
+  -- a faction the simulation never runs.
+  self.table_faction = {}
+  for i = 1, #base_factions do
+    if ui_mm_faction_editor.IsFactionPlayable(base_factions[i]) then
+      self.table_faction[#self.table_faction + 1] = base_factions[i]
+    end
+  end
+  for i = 1, 10 do
+    local f = "faction_" .. i
+    if ui_mm_faction_editor.IsFactionPlayable(f) then
+      self.table_faction[#self.table_faction + 1] = f
+    end
+  end
+  self.table_icon = {}
+  self.table_map = {}
+  self.table_loadout = {}
+  self.table_inv = {}
+  self.table_difficulty_money = {
+    novice = 15000,
+    stalker = 10000,
+    veteran = 5000,
+    master = 0
+  }
+  self.table_difficulty = {"novice", "stalker", "veteran", "master"}
+  self.table_relations = {
+    "default",
+    "battle_royale",
+    "all_vs_all",
+    "all_vs_actor",
+    "all_vs_stalker",
+    "all_vs_bandit",
+    "all_vs_csky",
+    "all_vs_dolg",
+    "all_vs_freedom",
+    "all_vs_killer",
+    "all_vs_army",
+    "all_vs_ecolog",
+    "all_vs_monolith",
+    "all_vs_mirotvorec",
+    "all_vs_isg",
+    "all_vs_darkstalker",
+    "all_vs_varyag",
+    "all_vs_slizni",
+    "all_vs_velhan",
+    "all_vs_fantom",
+    "all_vs_vgr",
+    "all_vs_renegate",
+    "all_vs_veter",
+    "all_vs_osoznanie",
+    "all_vs_alfa",
+    "all_vs_apocalypse",
+    "all_vs_deathsquadron",
+    "all_vs_kontrol",
+    "all_vs_hunter",
+    "all_vs_dead",
+    "all_vs_angel",
+    "all_vs_posleduden",
+    "all_vs_greh",
+    "all_vs_zombied"
+  }
+
+  self.table_rangs = {
+    "default",
+    "balance",
+    "random"
+  }
+
+  self.table_leader = {
+    "default",
+    "disabled"
+  }
+
+  self.table_hardcore_lives = {}
+  local n = ini_opt:line_count("new_game_hardcore_lives") or 0
+  for i = 0, n - 1 do
+    local result, id, value = ini_opt:r_line("new_game_hardcore_lives", i, "", "")
+    local t = alun_utils.str_explode(value, ",")
+    local size = #self.table_hardcore_lives + 1
+    self.table_hardcore_lives[size] = {}
+    self.table_hardcore_lives[size][1] = tonumber(t[1])
+    self.table_hardcore_lives[size][2] = tostring(t[2])
+  end
+
+  self.table_hardcore_regen = {{nil, "st_off"}}
+  local n = ini_opt:line_count("new_game_hardcore_regen") or 0
+  for i = 0, n - 1 do
+    local result, id, value = ini_opt:r_line("new_game_hardcore_regen", i, "", "")
+    local t = alun_utils.str_explode(value, ",")
+    local size = #self.table_hardcore_regen + 1
+    self.table_hardcore_regen[size] = {}
+    self.table_hardcore_regen[size][1] = tonumber(t[1])
+    self.table_hardcore_regen[size][2] = tostring(t[2])
+  end
+
+  self.table_timer = {{nil, "st_off"}}
+  local n = ini_opt:line_count("new_game_timer") or 0
+  for i = 0, n - 1 do
+    local result, id, value = ini_opt:r_line("new_game_timer", i, "", "")
+    local t = alun_utils.str_explode(value, ",")
+    local size = #self.table_timer + 1
+    self.table_timer[size] = {}
+    self.table_timer[size][1] = tonumber(t[1])
+    self.table_timer[size][2] = tostring(t[2])
+  end
+
+  -- Selected choices
+  self.selected_faction = self.table_faction[1]
+  self.selected_icon = nil
+  self.selected_map = nil
+  self.selected_money = nil
+  self.selected_difficulty = self.table_difficulty[2]
+  self.selected_sector = sim_tables.new_game_sectors[1]
+  self.selected_relations = self.table_relations[1]
+  self.selected_rangs = self.table_rangs[1]
+  self.selected_leader = self.table_leader[1]
+  self.selected_hardcore_lives = self.table_hardcore_lives[1]
+  self.selected_hardcore_regen = self.table_hardcore_regen[1]
+  self.selected_timer = self.table_timer[1]
+  self.points_left = ini_itm:r_float_ex("points", "total_points") or 1000
+  self.points_used = 0
+
+  if not self.fui then
+    self.fui = ui_mm_faction_select_wnd and ui_mm_faction_select_wnd.select_faction_wnd()
+    self.fui:SetCancelCallback(
+      function()
+        self:OnFactionSelect(self.selected_faction)
+      end
+    )
+  end
+
+  -- Utility
+  self.access = true
+
+  -- Prepare
+  self:SetWndRect(Frect():set(0, 0, 1024, 768))
+  self:Enable(true)
+
+  local xml = CScriptXmlInit()
+  self.xml = xml
+  xml:ParseFile("ui_mm_faction_select.xml")
+
+  xml:InitStatic("background", self)
+
+  -- Main
+  self:Main_Controls()
+  self:Main_CallBacks()
+
+  -- Icon Select
+  self:PopupIcon_Controls()
+  self:PopupIcon_Show(false)
+end
+
+function faction_ui:__finalize()
+end
+
+function faction_ui:Main_Controls()
+  local xml = self.xml
+
+  -- Background
+  self.dialog = xml:InitStatic("main_dialog:frame_back", self)
+
+  -- Boxes
+  self.box_map = xml:InitStatic("main_dialog:box_map", self.dialog)
+  self.box_faction_bg = xml:InitStatic("main_dialog:box_faction_bg", self.dialog)
+  self.box_faction_bg:InitTexture("ui\\icons\\patch_bg")
+  self.box_faction_bg:SetStretchTexture(true)
+  self.box_faction_fg = xml:InitStatic("main_dialog:box_faction_fg", self.box_faction_bg)
+  self.box_faction_fg:SetStretchTexture(true)
+  self.box_icon = xml:InitStatic("main_dialog:box_icon", self.dialog)
+
+  self.box_item = xml:InitStatic("main_dialog:box_item", self.dialog)
+  self.box_item_temp = xml:InitStatic("main_dialog:box_item", self.dialog)
+
+  -- Main frame
+  self.main_frame = xml:InitStatic("main_dialog:frame_front", self.dialog)
+
+  -- Interactive Text
+  self.text_descr = xml:InitTextWnd("main_dialog:text_descr", nil)
+  self.scroll_desc = xml:InitScrollView("main_dialog:scroll_desc", self.dialog)
+  self.scroll_desc:AddWindow(self.text_descr, true)
+  self.text_descr:SetAutoDelete(false)
+
+  self.character_name = xml:InitEditBox("main_dialog:input_name", self.dialog)
+  self:Register(self.character_name, "input_name")
+  self.character_name:SetText(gs("player_name")) -- Set Default Name
+
+  self.text_relations = xml:InitTextWnd("main_dialog:text_relations", self.dialog)
+  self.text_relations:SetText("%c[0,250,250,250]" .. gs("st_mm_new_game_relations"))
+  self.text_money = xml:InitTextWnd("main_dialog:text_money", self.dialog)
+  self.text_points_left = xml:InitTextWnd("main_dialog:text_points_left", self.dialog)
+  self.text_points_used = xml:InitTextWnd("main_dialog:text_points_used", self.dialog)
+
+  self.text_item_descr = xml:InitTextWnd("main_dialog:text_item_descr", nil)
+  self.scroll_item_desc = xml:InitScrollView("main_dialog:scroll_item_desc", self.dialog)
+  self.scroll_item_desc:AddWindow(self.text_item_descr, true)
+  self.text_item_descr:SetAutoDelete(false)
+
+  self.text_item_name = xml:InitTextWnd("main_dialog:text_item_name", self.dialog)
+  self.text_item_points = xml:InitTextWnd("main_dialog:text_item_points", self.dialog)
+
+  -- Static Text
+  xml:InitStatic("main_dialog:cap_character", self.dialog)
+  xml:InitStatic("main_dialog:cap_inventory", self.dialog)
+  xml:InitStatic("main_dialog:cap_loadout", self.dialog)
+
+  xml:InitStatic("main_dialog:cap_name", self.dialog)
+  xml:InitStatic("main_dialog:cap_money", self.dialog)
+  xml:InitStatic("main_dialog:cap_points_left", self.dialog)
+  xml:InitStatic("main_dialog:cap_points_used", self.dialog)
+
+  self:InitCheckFactions()
+
+  -- Main Buttons
+  local btn = xml:Init3tButton("main_dialog:btn_start", self.dialog)
+  self:Register(btn, "btn_start")
+
+  btn = xml:Init3tButton("main_dialog:btn_back", self.dialog)
+  self:Register(btn, "btn_back")
+
+  btn = xml:Init3tButton("main_dialog:btn_random", self.dialog)
+  self:Register(btn, "btn_random")
+
+  btn = xml:Init3tButton("main_dialog:btn_faction", self.dialog)
+  self:Register(btn, "btn_faction")
+
+  btn = xml:Init3tButton("main_dialog:btn_icon", self.dialog)
+  self:Register(btn, "btn_icon")
+
+  btn = xml:Init3tButton("main_dialog:btn_game_mode", self.dialog)
+  self:Register(btn, "btn_game_mode")
+
+  self.game_mode_text = xml:InitStatic("main_dialog:game_mode_text", self.dialog)
+  self.game_mode_text:TextControl():SetText(strformat(gs("ui_st_selected_mode"), gs("ui_st_default_mode")))
+  self.game_mode_faction_icon = xml:Init3tButton("main_dialog:game_mode_faction_icon", self.dialog)
+  self.game_mode_faction_icon_bg =
+    xml:InitStatic("main_dialog:game_mode_faction_icon:icon", self.game_mode_faction_icon)
+  self.game_mode_faction_icon:Show(false)
+  self:Register(self.game_mode_faction_icon, "game_mode_faction_icon_bg")
+
+  self.list_map = xml:InitComboBox("main_dialog:list_map", self.dialog)
+  self.list_map:SetAutoDelete(true)
+  self:Register(self.list_map, "list_map")
+
+  -- Item Lists
+  self.list_inv = xml:InitDragDropListEx("main_dialog:list_inv", self.dialog)
+  self.list_inv:Show(true)
+  self.list_inv:SetDraggingEnabled(false)
+  self:Register(self.list_inv, "list_inv")
+
+  self.list_loadout = xml:InitDragDropListEx("main_dialog:list_loadout", self.dialog)
+  self.list_loadout:Show(true)
+  self.list_loadout:SetDraggingEnabled(false)
+  self:Register(self.list_loadout, "list_loadout")
+
+  self.ck_reset = xml:Init3tButton("main_dialog:check_reset", self.dialog)
+  self:Register(self.ck_reset, "check_reset")
+
+  -- Update info
+  self:UpdateAll(false)
+
+  -- Options
+  self.scroll_options = xml:InitScrollView("main_dialog:scroll_options", self.dialog)
+  self.templ_options = xml:InitStatic("main_dialog:templ_options", nil)
+  if (USE_MARSHAL) then
+    self.list_difficulty_cap = xml:InitStatic("main_dialog:list_difficulty_cap", self.dialog)
+    self.list_difficulty = xml:InitComboBox("main_dialog:list_difficulty", self.dialog)
+    self.list_difficulty:SetAutoDelete(true)
+    self:Register(self.list_difficulty, "list_difficulty")
+    self:LoadDifficulty()
+
+    self.list_relations_cap = xml:InitStatic("main_dialog:list_relations_cap", self.dialog)
+    self.list_relations = xml:InitComboBox("main_dialog:list_relations", self.dialog)
+    self.list_relations:SetAutoDelete(true)
+    self:Register(self.list_relations, "list_relations")
+    self:LoadRelations()
+
+    self.list_rangs_cap = xml:InitStatic("main_dialog:list_rangs_cap", self.dialog)
+    self.list_rangs = xml:InitComboBox("main_dialog:list_rangs", self.dialog)
+    self.list_rangs:SetAutoDelete(true)
+    self:Register(self.list_rangs, "list_rangs")
+    self:LoadRangs()
+
+    self.list_leader_cap = xml:InitStatic("main_dialog:list_leader_cap", self.dialog)
+    self.list_leader = xml:InitComboBox("main_dialog:list_leader", self.dialog)
+    self.list_leader:SetAutoDelete(true)
+    self:Register(self.list_leader, "list_leader")
+    self:LoadLeaderList()
+
+    self.ck_hardcore_cap = xml:InitStatic("main_dialog:cap_check_hardcore", self.dialog)
+    self.ck_hardcore = xml:InitCheck("main_dialog:check_hardcore", self.dialog)
+    self:Register(self.ck_hardcore, "check_hardcore")
+
+    self.ck_azazel_cap = xml:InitStatic("main_dialog:cap_check_azazel", self.dialog)
+    self.ck_azazel = xml:InitCheck("main_dialog:check_azazel", self.dialog)
+    self:Register(self.ck_azazel, "check_azazel")
+    self.ck_azazel:SetCheck(false)
+
+    self.ck_campfire_cap = xml:InitStatic("main_dialog:cap_check_campfire", self.dialog)
+    self.ck_campfire = xml:InitCheck("main_dialog:check_campfire", self.dialog)
+    self:Register(self.ck_campfire, "check_campfire")
+    self.ck_campfire:SetCheck(false)
+
+    self.ck_conditions_cap = xml:InitStatic("main_dialog:cap_check_conditions", self.dialog)
+    self.ck_conditions = xml:InitCheck("main_dialog:check_conditions", self.dialog)
+    self:Register(self.ck_conditions, "check_conditions")
+    self.ck_conditions:SetCheck(false)
+
+    self.list_hardcore_lives_cap = xml:InitStatic("main_dialog:cap_list_hardcore_lives", self.dialog)
+    self.list_hardcore_lives = xml:InitComboBox("main_dialog:list_hardcore_lives", self.dialog)
+    self.list_hardcore_lives:SetAutoDelete(true)
+    self:Register(self.list_hardcore_lives, "list_hardcore_lives")
+    self:LoadHardcoreLives()
+
+    self.list_hardcore_regen_cap = xml:InitStatic("main_dialog:cap_list_hardcore_regen", self.dialog)
+    self.list_hardcore_regen = xml:InitComboBox("main_dialog:list_hardcore_regen", self.dialog)
+    self.list_hardcore_regen:SetAutoDelete(true)
+    self:Register(self.list_hardcore_regen, "list_hardcore_regen")
+    self:LoadHardcoreRegen()
+
+    self.list_timer_cap = xml:InitStatic("main_dialog:cap_list_timer", self.dialog)
+    self.list_timer = xml:InitComboBox("main_dialog:list_timer", self.dialog)
+    self.list_timer:SetAutoDelete(true)
+    self:Register(self.list_timer, "list_timer")
+    self:LoadTimer()
+
+    self.message_box_war = CUIMessageBoxEx()
+    self:Register(self.message_box_war, "msg_box")
+
+    self.ck_states = {
+      ["ck_hardcore"] = false,
+      ["ck_campfire"] = false,
+      ["ck_azazel"] = false,
+      ["ck_conditions"] = false,
+      ["list_difficulty"] = false,
+      ["list_hardcore_lives"] = false,
+      ["list_hardcore_regen"] = false,
+      ["list_timer"] = false,
+      ["list_relations"] = false,
+      ["list_rangs"] = false,
+      ["list_leader"] = false
+    }
+  end
+  self.scroll_options:AddWindow(self.templ_options, true)
+  self.templ_options:SetAutoDelete(false)
+
+  -- Hint Window
+  self.hint_wnd = xml:InitFrame("hint_wnd:background", self)
+  self.hint_wnd:SetAutoDelete(false)
+  self.hint_wnd_text = xml:InitTextWnd("hint_wnd:text", self.hint_wnd)
+  self.hint_wnd:Show(false)
+
+  -- Message Window
+  self.msg_wnd = xml:InitFrame("hint_wnd:background", self)
+  self.msg_wnd:SetAutoDelete(false)
+  self.msg_wnd_text = xml:InitTextWnd("hint_wnd:text", self.msg_wnd)
+  self.msg_wnd_text:SetTextAlignment(2)
+
+  self.msg_wnd:Show(false)
+  self.msg_wnd:SetColor(GetARGB(255, 0, 0, 0))
+
+  self.list_difficulty:Enable(true)
+  self.list_relations:Enable(true)
+  self.list_leader:Enable(true)
+  self.list_timer:Enable(true)
+  self.list_hardcore_regen:Enable(true)
+  self.list_hardcore_lives:Enable(true)
+  self.list_map:Enable(true)
+  self.ck_hardcore:Enable(true)
+  self.ck_campfire:Enable(true)
+  self.ck_azazel:Enable(true)
+  self.ck_conditions:Enable(true)
+end
+
+function faction_ui:Main_CallBacks()
+  self:AddCallback("btn_start", ui_events.BUTTON_CLICKED, self.OnStartGame, self)
+  self:AddCallback("btn_random", ui_events.BUTTON_CLICKED, self.OnRandomize, self)
+  self:AddCallback("btn_back", ui_events.BUTTON_CLICKED, self.OnQuit, self)
+
+  self:AddCallback("btn_faction", ui_events.BUTTON_CLICKED, self.OnFactionClicked, self)
+  self:AddCallback("btn_icon", ui_events.BUTTON_CLICKED, self.OnIconClicked, self)
+  self:AddCallback("btn_game_mode", ui_events.BUTTON_CLICKED, self.ShowGameModeWnd, self)
+  self:AddCallback("game_mode_faction_icon_bg", ui_events.BUTTON_CLICKED, self.ShowSelectFactionForGamemodeWnd, self)
+
+  self:AddCallback("list_map", ui_events.LIST_ITEM_SELECT, self.OnSelectMap, self)
+  self:AddCallback("check_reset", ui_events.BUTTON_CLICKED, self.OnCheckResetList, self)
+
+  self.list_inv:AddItemSelectedCallback(self.OnInventoryClicked, self)
+  self.list_inv:AddItemDbClickCallback(self.OnInventoryDbClicked, self)
+  self.list_loadout:AddItemSelectedCallback(self.OnLoadoutClicked, self)
+  self.list_loadout:AddItemDbClickCallback(self.OnLoadoutDbClicked, self)
+
+  self:AddCallback("list_difficulty", ui_events.LIST_ITEM_SELECT, self.OnSelectDifficulty, self)
+  self:AddCallback("list_relations", ui_events.LIST_ITEM_SELECT, self.OnSelectRelations, self)
+  self:AddCallback("list_rangs", ui_events.LIST_ITEM_SELECT, self.OnSelectRangs, self)
+  self:AddCallback("list_leader", ui_events.LIST_ITEM_SELECT, self.OnSelectLeader, self)
+  self:AddCallback("list_hardcore_lives", ui_events.LIST_ITEM_SELECT, self.OnSelectHardcoreLives, self)
+  self:AddCallback("list_hardcore_regen", ui_events.LIST_ITEM_SELECT, self.OnSelectHardcoreRegen, self)
+  self:AddCallback("list_timer", ui_events.LIST_ITEM_SELECT, self.OnSelectTimer, self)
+
+  self:AddCallback("msg_box", ui_events.MESSAGE_BOX_YES_CLICKED, self.OnMsgYes, self)
+end
+
+function faction_ui:Update()
+  CUIScriptWnd.Update(self)
+
+  if (not self.access) then
+    self.hint_wnd:Show(false)
+    return
+  end
+
+  -- Warning messages timer
+  if (self.msg_wnd_timer and time_global() > self.msg_wnd_timer) then
+    self.msg_wnd_timer = nil
+    self.msg_wnd:Show(false)
+  end
+
+  for ck_name, v in pairs(self.ck_states) do
+    if (self[ck_name] and self[ck_name]:IsCursorOverWindow()) then
+      local str = ""
+      if (ck_name == "box_faction") then
+        str = strformat(gs("st_mm_box_faction_desc"), gs(self.selected_faction))
+        if (self.selected_faction == "bandit") then
+          str = "cheeki breeki"
+        end
+      elseif ck_name == "list_relations" and self.selected_relations == "all_vs_actor" then
+        str = gs("st_mm_list_relation_all_vs_actor_desc")
+      elseif ck_name == "list_relations" and self.selected_relations == "battle_royale" then
+        str = gs("st_mm_list_relation_battle_royale_desc")
+      else
+        str = gs("st_mm_" .. ck_name .. "_desc")
+      end
+      self:SetHint(str)
+      return
+    end
+  end
+  self.hint_wnd:Show(false)
+end
+
+function faction_ui:SetMsg(text, tmr)
+  if (text == "") then
+    return
+  end
+  self.msg_wnd:Show(true)
+  self.msg_wnd_text:SetText(text)
+  self.msg_wnd_text:AdjustHeightToText()
+  self.msg_wnd_text:SetWndSize(vector2():set(820, self.msg_wnd_text:GetHeight() + 44))
+  self.msg_wnd_text:SetWndPos(vector2():set(0, 20))
+
+  self.msg_wnd:SetWndSize(vector2():set(820, self.msg_wnd_text:GetHeight() + 44))
+  self.msg_wnd:SetWndPos(vector2():set(0, 80))
+
+  self.msg_wnd_timer = time_global() + 1000 * tmr
+end
+
+function faction_ui:SetHint(text, pos)
+  if (text == "") then
+    return
+  end
+
+  self.hint_wnd:Show(true)
+  self.hint_wnd_text:SetText(text)
+  self.hint_wnd_text:AdjustHeightToText()
+  local size = vector2():set(self.hint_wnd:GetWidth(), self.hint_wnd_text:GetHeight() + 66)
+  self.hint_wnd:SetWndSize(size)
+
+  pos = pos or GetCursorPosition()
+  pos.y = pos.y - self.hint_wnd:GetHeight()
+  pos.x = pos.x - self.hint_wnd:GetWidth()
+  self.hint_wnd:SetWndPos(pos)
+
+  FitInRect(self.hint_wnd, Frect():set(0, 0, 1024, 768), 0, 100)
+end
+
+--=======================================< Faction Select Pop-up >=======================================--
+function faction_ui:InitCheckFactions()
+  local posX = 18
+  local posY = 56
+
+  for i = 1, #self.table_faction do
+    local faction = self.table_faction[i]
+    local check_cap_name = strformat("cap_check_faction_%s", faction)
+    local color = "%c[0,150,150,50]• %c[0,150,150,150]"
+
+    self[check_cap_name] = self.xml:InitStatic(strformat("main_dialog:%s", check_cap_name), self.dialog)
+
+    -- Prefer editor-customized relations over the static engine default: in the
+    -- main menu no on_game_load overlay is applied, so the default would ignore
+    -- relations edited in the faction editor (issue #341 bug 4).
+    local relation = game_relations.get_factions_community_with_custom(self.selected_faction, faction)
+    if relation == nil then
+      relation = relation_registry.community_default_relation(self.selected_faction, faction) or 0
+    end
+    if (relation >= 1000) then
+      color = "%c[0,150,150,150]• %c[0,50,175,50]"
+    elseif (relation <= -1000) then
+      color = "%c[0,150,150,150]• %c[0,175,50,50]"
+    else
+      color = "%c[0,150,150,150]• %c[0,175,175,50]"
+    end
+
+    self[check_cap_name]:TextControl():SetText(strformat("%s %s", color, ui_mm_faction_editor.GetName(faction)))
+    self[check_cap_name]:SetWndPos(vector2():set(posX + 16, posY))
+
+    posY = posY + 12
+  end
+end
+
+function faction_ui:OnFactionSelect(faction)
+  self.selected_faction = faction
+  self:UpdateAll(false, self.selected_faction)
+
+  self.list_difficulty:Enable(true)
+  self.list_relations:Enable(true)
+  self.list_rangs:Enable(true)
+  self.list_leader:Enable(true)
+  self.list_timer:Enable(true)
+  self.list_hardcore_regen:Enable(true)
+  self.list_hardcore_lives:Enable(true)
+  self.list_map:Enable(true)
+  self.ck_hardcore:Enable(true)
+  self.ck_campfire:Enable(true)
+  self.ck_azazel:Enable(true)
+  self.ck_conditions:Enable(true)
+end
+
+function faction_ui:ShowSelectFactionForGamemodeWnd()
+  if self.fui then
+    self.fui:ShowDialog(true)
+    self.fui:SetSelectCallback(
+      function(faction)
+        self:OnChooseGameMode(
+          self.selected_sector,
+          {
+            selected_faction = faction
+          }
+        )
+        self.fui:HideDialog()
+        self.fui:Show(false)
+      end
+    )
+  end
+end
+function faction_ui:ShowSelectFactionWnd()
+  if self.fui then
+    self.fui:ShowDialog(true)
+    self.fui:SetSelectCallback(
+      function(faction)
+        self:OnFactionSelect(faction)
+        self.fui:HideDialog()
+        self.fui:Show(false)
+      end
+    )
+  end
+end
+
+function faction_ui:ShowGameModeWnd()
+  if not self.game_mode_wnd then
+    self.game_mode_wnd = ui_mm_faction_select_mode_wnd and ui_mm_faction_select_mode_wnd.game_mode_wnd(self)
+  end
+
+  if self.game_mode_wnd then
+    self.game_mode_wnd:ShowDialog(true)
+    self.game_mode_wnd:OnShowDialog()
+    self.game_mode_wnd:SetSelectCallback(
+      function(mode_name, mode)
+        self:OnChooseGameMode(mode_name, mode)
+        self.game_mode_wnd:HideDialog()
+        self.game_mode_wnd:Show(false)
+      end
+    )
+  end
+end
+
+function faction_ui:OnChooseGameMode(mode_name, mode)
+  self.selected_sector = mode_name
+  self.game_mode_faction_icon:Show(false)
+  if mode.name then
+    self.game_mode_text:TextControl():SetText(strformat(gs("ui_st_selected_mode"), gs(mode.name)))
+  end
+
+  if mode_name == "lastline" then
+    self.selected_sector = strformat("vs_%s", mode.selected_faction or "stalker")
+  elseif string.find(mode_name, "vs_") and mode.selected_faction then
+    self.selected_sector = strformat("vs_%s", mode.selected_faction)
+  end
+
+  if (mode_name == "lastline" or string.find(mode_name, "vs_")) and mode.selected_faction then
+    self.game_mode_faction_icon_bg:InitTexture(ui_mm_faction_editor.GetIcon(mode.selected_faction))
+    self.game_mode_faction_icon_bg:SetStretchTexture(true)
+    self.game_mode_faction_icon:Show(true)
+  end
+
+  ini_map = ini_file(string.format("plugins\\new_game_start_locations\\%s.ltx", self.selected_sector))
+
+  self:LoadMap()
+  self:UpdateCheckFactions()
+end
+
+--=======================================< Icon Select Pop-up >=======================================--
+function faction_ui:PopupIcon_Controls()
+  local xml = self.xml
+
+  -- Main
+  self.black_2 = xml:InitStatic("main_dialog:popup_icon:frame_black", self.dialog)
+  self.dialog_2 = xml:InitStatic("main_dialog:popup_icon:frame", self.dialog)
+
+  -- Static Text
+  self.cap_icon = xml:InitStatic("main_dialog:popup_icon:cap_icon", self.dialog_2)
+
+  -- Faction buttons
+  self.scroll_icon = xml:InitScrollView("main_dialog:popup_icon:scroll_icon", self.dialog_2)
+
+  -- Size Reference
+  self.tempy_icon = xml:InitStatic("main_dialog:popup_icon:temp_icon", self.dialog_2)
+
+  -- Close button: just hides the popup without changing the icon
+  local btn_close = xml:Init3tButton("main_dialog:popup_icon:btn_close", self.dialog_2)
+  self:Register(btn_close, "btn_icon_close")
+  self:AddCallback("btn_icon_close", ui_events.BUTTON_CLICKED, self.OnIconClose, self)
+
+  self.btn_icon = {}
+  self.temp_icon = {}
+end
+
+function faction_ui:PopupIcon_Show(state)
+  local g_tostring = tostring
+  local xml = self.xml
+
+  self.black_2:Show(state)
+  self.dialog_2:Show(state)
+  self.cap_icon:Show(state)
+  self.scroll_icon:Clear()
+  if state then
+    self.access = false
+
+    self.templ_icon = xml:InitStatic("main_dialog:popup_icon:templ_icon", nil)
+
+    local cols = 6
+
+    local x = 20
+    local y = 10
+    local w = self.tempy_icon:GetWidth()
+    local h = self.tempy_icon:GetHeight()
+
+    for i = 1, #self.table_icon do
+      self.temp_icon[i] = xml:InitStatic("main_dialog:popup_icon:temp_icon", self.templ_icon)
+      self.temp_icon[i]:InitTexture(self.table_icon[i])
+      self.temp_icon[i]:SetStretchTexture(true)
+      self.temp_icon[i]:SetWndSize(vector2():set(w, h))
+      self.btn_icon[i] = xml:Init3tButton("main_dialog:popup_icon:btn_icon", self.templ_icon)
+
+      self.temp_icon[i]:SetWndPos(vector2():set(x, y))
+      self.btn_icon[i]:SetWndPos(vector2():set(x, y))
+
+      self.temp_icon[i]:Show(true)
+      self.btn_icon[i]:Show(true)
+
+      self:Register(self.temp_icon[i], "btn_icon_" .. g_tostring(i))
+      self:Register(self.btn_icon[i], "btn_icon_" .. g_tostring(i))
+
+      local func_name = "OnIcon_" .. g_tostring(i)
+
+      self[func_name] = function()
+        self:OnIconSelect(i)
+      end
+
+      self:AddCallback("btn_icon_" .. g_tostring(i), ui_events.BUTTON_CLICKED, self[func_name], self)
+
+      x = x + w + 10
+
+      if i % cols == 0 then
+        y = y + h + 10
+        x = 20
+      end
+    end
+    self.templ_icon:SetWndSize(vector2():set(600, y + h))
+    self.scroll_icon:AddWindow(self.templ_icon, true)
+    self.templ_icon:SetAutoDelete(false)
+  else
+    self.access = true
+  end
+end
+
+function faction_ui:OnIconSelect(num)
+  self.selected_icon = self.table_icon[num]
+  self:UpdateIcon()
+  self:PopupIcon_Show(false)
+end
+
+-- Close the icon popup without changing the current icon
+function faction_ui:OnIconClose()
+  self:PopupIcon_Show(false)
+end
+
+--=======================================< Prepare the droplists / Update the info >=======================================--
+function faction_ui:LoadFaction(rand, faction)
+  local pick = faction
+  if (not pick) then
+    pick = rand and self.table_faction[math.random(#self.table_faction)] or self.table_faction[1]
+  end
+
+  self.selected_faction = pick
+  self.selected_money = self.table_difficulty_money[self.selected_difficulty]
+
+  self:UpdateFaction()
+  self:UpdateMoney()
+end
+
+function faction_ui:OnShowDialog()
+  if self.selected_sector == "default" then
+    ini_sim_props = ini_file("misc\\simulation_objects_props.ltx")
+    ini_sim_props_custom = config_file_exists("misc\\simulation_objects_props_custom.ltx") and ini_file("misc\\simulation_objects_props_custom.ltx") or nil
+  end
+  self:UpdateAll(false, self.selected_faction)
+  self:UpdateFaction()
+end
+-- macOS fallback when the VFS directory listing cannot enumerate linked textures.
+local mac_portrait_files = {
+  alfa = "file_0 file_1 file_2 file_3 file_4 file_5",
+  angel = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_25 file_26 file_27 file_28 file_29 file_3 file_30 file_31 file_32 file_33 file_34 file_35 file_36 file_37 file_38 file_39 file_4 file_40 file_41 file_42 file_43 file_44 file_5 file_6 file_7 file_8 file_9",
+  apocalypse = "file_0 file_1 file_10 file_2 file_3 file_4 file_5 file_6 file_7 file_8 file_9",
+  army = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_25 file_26 file_27 file_28 file_29 file_3 file_30 file_31 file_32 file_33 file_34 file_35 file_36 file_37 file_38 file_39 file_4 file_40 file_41 file_42 file_43 file_44 file_45 file_46 file_47 file_48 file_49 file_5 file_50 file_51 file_52 file_53 file_54 file_55 file_56 file_57 file_58 file_59 file_6 file_60 file_61 file_62 file_63 file_64 file_65 file_66 file_67 file_68 file_69 file_7 file_70 file_71 file_72 file_73 file_74 file_75 file_76 file_77 file_78 file_79 file_8 file_80 file_9",
+  bandit = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_25 file_3 file_4 file_5 file_6 file_7 file_8 file_9",
+  common = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_25 file_26 file_27 file_28 file_29 file_3 file_30 file_31 file_32 file_33 file_34 file_35 file_36 file_37 file_38 file_39 file_4 file_40 file_41 file_42 file_5 file_6 file_7 file_8 file_9",
+  csky = "file_0 file_1 file_10 file_100 file_101 file_102 file_103 file_104 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_25 file_26 file_27 file_28 file_29 file_3 file_30 file_31 file_32 file_33 file_34 file_35 file_36 file_37 file_38 file_39 file_4 file_40 file_41 file_42 file_43 file_44 file_45 file_46 file_47 file_48 file_49 file_5 file_50 file_51 file_52 file_53 file_54 file_55 file_56 file_57 file_58 file_59 file_6 file_60 file_61 file_62 file_63 file_64 file_65 file_66 file_67 file_68 file_69 file_7 file_70 file_71 file_72 file_73 file_74 file_75 file_76 file_77 file_78 file_79 file_8 file_80 file_81 file_82 file_83 file_84 file_85 file_86 file_87 file_88 file_89 file_9 file_90 file_91 file_92 file_93 file_94 file_95 file_96 file_97 file_98 file_99",
+  darkstalker = "file_0 file_1 file_2 file_3 file_4 file_5 file_6 file_7 file_8 file_9",
+  dead = "file_0 file_1 file_2 file_3 file_4 file_5 file_6 file_7",
+  deathsquadron = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_3 file_4 file_5 file_6 file_7 file_8 file_9",
+  dolg = "file_0 file_1 file_10 file_100 file_101 file_102 file_103 file_104 file_105 file_106 file_107 file_108 file_109 file_11 file_110 file_111 file_112 file_113 file_114 file_115 file_116 file_117 file_118 file_119 file_12 file_120 file_121 file_122 file_123 file_124 file_125 file_126 file_127 file_128 file_129 file_13 file_130 file_131 file_132 file_133 file_134 file_135 file_136 file_137 file_138 file_139 file_14 file_140 file_141 file_142 file_143 file_144 file_145 file_146 file_147 file_148 file_149 file_15 file_150 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_25 file_26 file_27 file_28 file_29 file_3 file_30 file_31 file_32 file_33 file_34 file_35 file_36 file_37 file_38 file_39 file_4 file_40 file_41 file_42 file_43 file_44 file_45 file_46 file_47 file_48 file_49 file_5 file_50 file_51 file_52 file_53 file_54 file_55 file_56 file_57 file_58 file_59 file_6 file_60 file_61 file_62 file_63 file_64 file_65 file_66 file_67 file_68 file_69 file_7 file_70 file_71 file_72 file_73 file_74 file_75 file_76 file_77 file_78 file_79 file_8 file_80 file_81 file_82 file_83 file_84 file_85 file_86 file_87 file_88 file_89 file_9 file_90 file_91 file_92 file_93 file_94 file_95 file_96 file_97 file_98 file_99",
+  ecolog = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_25 file_26 file_27 file_28 file_29 file_3 file_30 file_31 file_32 file_33 file_4 file_5 file_6 file_7 file_8 file_9",
+  fantom = "file_0 file_1 file_2 file_3 file_4",
+  freedom = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_3 file_4 file_5 file_6 file_7 file_8 file_9",
+  greh = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_25 file_26 file_3 file_4 file_5 file_6 file_7 file_8 file_9",
+  hunter = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_25 file_26 file_3 file_4 file_5 file_6 file_7 file_8 file_9",
+  isg = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_25 file_26 file_27 file_28 file_3 file_4 file_5 file_6 file_7 file_8 file_9",
+  killer = "file_0 file_1 file_10 file_108 file_11 file_111 file_12 file_123 file_124 file_125 file_126 file_127 file_128 file_129 file_13 file_130 file_131 file_132 file_134 file_136 file_138 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_24 file_25 file_26 file_27 file_28 file_29 file_3 file_30 file_31 file_32 file_34 file_35 file_36 file_38 file_4 file_40 file_43 file_44 file_46 file_47 file_48 file_5 file_50 file_51 file_52 file_54 file_56 file_59 file_6 file_60 file_62 file_63 file_64 file_66 file_67 file_68 file_7 file_75 file_78 file_79 file_8 file_81 file_82 file_83 file_9 file_93 file_96",
+  kontrol = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_25 file_26 file_27 file_28 file_29 file_3 file_30 file_31 file_32 file_33 file_34 file_35 file_36 file_37 file_38 file_39 file_4 file_40 file_41 file_42 file_43 file_44 file_45 file_46 file_47 file_48 file_49 file_5 file_50 file_51 file_52 file_53 file_54 file_55 file_6 file_7 file_8 file_9",
+  mirotvorec = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_3 file_4 file_5 file_6 file_7 file_8 file_9",
+  monolith = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_25 file_26 file_27 file_28 file_29 file_3 file_30 file_31 file_32 file_33 file_34 file_35 file_36 file_37 file_38 file_39 file_4 file_5 file_6 file_7 file_8 file_9",
+  osoznanie = "file_0 file_1 file_2 file_3 file_4",
+  posleduden = "file_0 file_1 file_2 file_3 file_4 file_5 file_6 file_7 file_8 file_9",
+  renegate = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_3 file_4 file_5 file_6 file_7 file_8 file_9",
+  slizni = "file_0 file_1 file_2 file_3 file_4 file_5 file_6 file_7",
+  stalker = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_25 file_26 file_27 file_28 file_3 file_5 file_6 file_7 file_8 file_9",
+  varyag = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_2 file_3 file_4 file_5 file_6 file_7 file_8 file_9",
+  velhan = "file_0 file_1 file_10 file_11 file_12 file_13 file_2 file_3 file_4 file_5 file_6 file_7 file_8 file_9",
+  veter = "file_0 file_1 file_10 file_11 file_12 file_2 file_3 file_4 file_5 file_6 file_7 file_8 file_9",
+  vgr = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_23 file_24 file_25 file_26 file_27 file_28 file_29 file_3 file_30 file_31 file_32 file_33 file_34 file_35 file_36 file_37 file_38 file_39 file_4 file_40 file_41 file_42 file_5 file_6 file_7 file_8 file_9",
+  zombied = "file_0 file_1 file_10 file_11 file_12 file_13 file_14 file_15 file_16 file_17 file_18 file_19 file_2 file_20 file_21 file_22 file_3 file_4 file_5 file_6 file_7 file_8 file_9",
+}
+
+function faction_ui:LoadIcon(rand)
+  local def_icon = "ui_inGame2_no_data"
+  self.table_icon = {}
+
+  local files =
+    getFS():file_list_open_ex(
+    getFS():update_path("$game_textures$", strformat("ui\\icons\\portrets\\%s\\", self.selected_faction)),
+    FS.FS_ListFiles,
+    "*.dds"
+  )
+  local f_cnt = files and files:Size() or 0
+
+  for it = 1, f_cnt do
+    local file = files:GetAt(it - 1)
+    local file_name = string.sub(file:NameFull(), 0, (#file:NameFull() - #".dds"))
+
+    self.table_icon[#self.table_icon + 1] = strformat("ui\\icons\\portrets\\%s\\%s", self.selected_faction, file_name)
+  end
+
+  if #self.table_icon == 0 then
+    local names = mac_portrait_files[self.selected_faction] or ""
+    for name in string.gmatch(names, "%S+") do
+      self.table_icon[#self.table_icon + 1] = strformat("ui\\icons\\portrets\\%s\\%s", self.selected_faction, name)
+    end
+  end
+
+  local pick = rand and #self.table_icon > 0 and self.table_icon[math.random(#self.table_icon)] or def_icon
+
+  self.selected_icon = pick
+  self:UpdateIcon()
+end
+
+function faction_ui:get_location_text(smart_name)
+  local smart_text = gs(smart_name)
+  local level_name = get_spawn_smart_level_name and get_spawn_smart_level_name(smart_name) or ""
+
+  if level_name == "" and self.selected_sector ~= "default" then
+    local faction = self.selected_faction
+    if ini_map:section_exist(faction) and ini_map:line_exist(faction, smart_name) then
+      level_name = ini_map:r_string(faction, smart_name) or ""
+    end
+  end
+
+  if level_name == "" then
+    return smart_text
+  end
+
+  return strformat("%s (%s)", smart_text, gs(level_name))
+end
+
+function faction_ui:ReadDynamicDefaultMapList(faction)
+  local function trim(value)
+    return tostring(value or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  end
+
+  local function parse_owner(raw_value)
+    local _, owner = string.match(trim(raw_value), "^([^,]+),%s*(.+)$")
+    return trim(owner)
+  end
+
+  local function is_base_or_camp(smart_name)
+    if ini_sim_props_custom and ini_sim_props_custom:section_exist(smart_name) then
+      local is_base = ini_sim_props_custom:line_exist(smart_name, "base") and ini_sim_props_custom:r_bool(smart_name, "base")
+      local is_camp = ini_sim_props_custom:line_exist(smart_name, "camp") and ini_sim_props_custom:r_bool(smart_name, "camp")
+      return is_base or is_camp
+    end
+
+    if not ini_sim_props or not ini_sim_props:section_exist(smart_name) then
+      return false
+    end
+
+    local is_base = ini_sim_props:line_exist(smart_name, "base") and ini_sim_props:r_bool(smart_name, "base")
+    local is_camp = ini_sim_props:line_exist(smart_name, "camp") and ini_sim_props:r_bool(smart_name, "camp")
+    return is_base or is_camp
+  end
+
+  local function collect_from_ini(spawn_ini)
+    local list = {}
+    local exists = {}
+
+    spawn_ini:section_for_each(
+      function(section)
+        if exists[section] or not is_base_or_camp(section) then
+          return
+        end
+
+        local n = spawn_ini:line_count(section) or 0
+        for i = 0, n - 1 do
+          local _, _, value = spawn_ini:r_line(section, i, "", "")
+          if parse_owner(value) == faction then
+            exists[section] = true
+            list[#list + 1] = section
+            break
+          end
+        end
+      end
+    )
+
+    return list
+  end
+
+  local has_custom = config_file_exists("misc\\simulations\\default_custom.ltx")
+  local dynamic_ini =
+    has_custom and ini_file("misc\\simulations\\default_custom.ltx") or ini_file("misc\\simulations\\default.ltx")
+
+  local list = collect_from_ini(dynamic_ini)
+  -- UI-only: custom may exist but have 0 base/camp for this faction
+  if #list == 0 then
+    list = collect_from_ini(ini_file("misc\\simulations\\default.ltx"))
+  end
+
+  return list
+end
+
+function faction_ui:LoadMap(rand)
+  self.table_map = {}
+
+  if self.selected_sector == "default" then
+    self.table_map = self:ReadDynamicDefaultMapList(self.selected_faction)
+  else
+    local exist = ini_map:section_exist(self.selected_faction)
+
+    if not exist then
+      utils.error(
+        "Для выбранной группировки (%s) отсутствует список локаций для начального спавна. Список можно сгенерировать в режиме отладки нажатием на клавишу L в главном меню только во время игры. Чтобы список сгенерировался, нужная группировка должна занять хотя бы 1 любую базу. Список генерируется из занятых группировками баз.",
+        self.selected_faction
+      )
+    end
+
+    local n = exist and (ini_map:line_count(self.selected_faction) or 0) or 0
+    for i = 0, n - 1 do
+      local _, smart_name, _ = ini_map:r_line(self.selected_faction, i, "", "")
+      self.table_map[#self.table_map + 1] = smart_name
+    end
+
+    if #self.table_map == 0 and string.find(self.selected_sector, "vs_") then
+      self.table_map = { "pre_military_main" }
+    end
+  end
+
+  self.list_map:ClearList()
+
+  if #self.table_map == 0 then
+    self.selected_map = nil
+    self.list_map:SetText(gs("ui_mm_fe_no_spawn_points"))
+    self:UpdateMap()
+    return
+  end
+
+  for i = 1, #self.table_map do
+    self.list_map:AddItem(self:get_location_text(self.table_map[i]), i)
+  end
+  local pick = rand and self.table_map[math.random(#self.table_map)] or self.table_map[1]
+  self.list_map:SetText(self:get_location_text(pick))
+
+  self.selected_map = pick
+  self:UpdateMap()
+end
+function faction_ui:LoadLoadout(rand)
+  -- Reset
+  self:ClearItem()
+  self.points_used = 0
+  self.points_left = ini_itm:r_float_ex("points", "total_points") or 1000
+  self.text_points_used:SetText(tostring(self.points_used))
+  self.text_points_left:SetText(tostring(self.points_left))
+
+  self.list_loadout:ClearList()
+  self.list_inv:ClearList()
+
+  -- Read
+  self.table_inv = {}
+  self.table_loadout = {}
+  local loadout_section = self.selected_faction .. "_loadout"
+  local n = ini_itm:section_exist(loadout_section) and ini_itm:line_count(loadout_section) or 0
+  for i = 0, n - 1 do
+    local result, id, value = ini_itm:r_line(self.selected_faction .. "_loadout", i, "", "")
+    if ini:section_exist(id) then
+      local t = alun_utils.str_explode(value, ",")
+      if (t[1] == "false") then
+        for i = 1, tonumber(t[2]) do
+          self.list_inv:AddItem(id)
+        end
+        self.table_inv[id] = {
+          ["name"] = id,
+          ["points"] = 0,
+          ["count"] = t[2],
+          ["allow"] = false
+        }
+      elseif (t[1] == "true") then
+        for i = 1, tonumber(t[2]) do
+          self.list_loadout:AddItem(id)
+        end
+        self.table_loadout[id] = {
+          ["name"] = id,
+          ["points"] = tonumber(t[3]),
+          ["count"] = t[2],
+          ["allow"] = true
+        }
+      end
+    end
+  end
+
+  -- Pick randomly
+  if not rand then
+    return
+  end
+
+  -- local indx_tbl, pick_tbl = {}, {}
+  -- for i = 1, self.list_loadout:ItemCount() do
+  --   indx_tbl[i] = i - 1
+  -- end
+
+  -- while (#indx_tbl > 1) do
+  --   local j = math.random(#indx_tbl)
+  --   local k = indx_tbl[j]
+  --   table.remove(indx_tbl, j)
+  --   pick_tbl[#pick_tbl + 1] = k
+  -- end
+
+  -- if (#pick_tbl < 1) then
+  --   return
+  -- end
+
+  -- for i = 1, #pick_tbl do
+  --   local _item = self.list_loadout:GetItemByIndex(pick_tbl[i])
+  --   self:OnLoadoutDbClicked(_item)
+  -- end
+end
+
+function faction_ui:SetDifficulty(diff)
+  if diff and diff ~= "" then
+    get_console():execute("g_game_difficulty gd_" .. diff)
+  end
+end
+function faction_ui:LoadDifficulty(rand)
+  self.list_difficulty:ClearList()
+
+  for i = 1, #self.table_difficulty do
+    self.list_difficulty:AddItem(gs("gd_" .. self.table_difficulty[i]), i)
+  end
+
+  local pick = rand and self.table_difficulty[math.random(#self.table_difficulty)] or self.table_difficulty[2]
+  self.list_difficulty:SetText(gs("gd_" .. pick))
+  self.selected_difficulty = pick
+  self:SetDifficulty(pick)
+end
+
+function faction_ui:LoadRelations(rand)
+  self.list_relations:ClearList()
+
+  for i = 1, #self.table_relations do
+    self.list_relations:AddItem(gs("relations_" .. self.table_relations[i]), i)
+  end
+
+  local pick = rand and self.table_relations[math.random(#self.table_relations)] or self.table_relations[1]
+  self.list_relations:SetText(gs("relations_" .. pick))
+  self.selected_relations = pick
+end
+
+function faction_ui:LoadRangs(rand)
+  self.list_rangs:ClearList()
+
+  for i = 1, #self.table_rangs do
+    self.list_rangs:AddItem(gs("st_rang_" .. self.table_rangs[i]), i)
+  end
+
+  local pick = rand and self.table_rangs[math.random(#self.table_rangs)] or self.table_rangs[1]
+  self.list_rangs:SetText(gs("st_rang_" .. pick))
+  self.selected_rangs = pick
+end
+
+function faction_ui:LoadLeaderList(rand)
+  self.list_leader:ClearList()
+
+  for i = 1, #self.table_leader do
+    self.list_leader:AddItem(gs("st_leader_" .. self.table_leader[i]), i)
+  end
+
+  local pick = rand and self.table_leader[math.random(#self.table_leader)] or self.table_leader[1]
+  self.list_leader:SetText(gs("st_leader_" .. pick))
+  self.selected_leader = pick
+end
+
+function faction_ui:LoadHardcoreLives(rand)
+  local str
+  self.list_hardcore_lives:ClearList()
+  for i = 1, #self.table_hardcore_lives do
+    str = self.table_hardcore_lives[i][1] or ""
+    self.list_hardcore_lives:AddItem(str .. " " .. gs(self.table_hardcore_lives[i][2]), i)
+  end
+  local pick =
+    rand and self.table_hardcore_lives[math.random(#self.table_hardcore_lives)] or self.table_hardcore_lives[1]
+  str = pick[1] or ""
+  self.list_hardcore_lives:SetText(str .. " " .. gs(pick[2]))
+  self.selected_hardcore_lives = pick
+end
+
+function faction_ui:LoadHardcoreRegen(rand)
+  local str
+  self.list_hardcore_regen:ClearList()
+  for i = 1, #self.table_hardcore_regen do
+    str = self.table_hardcore_regen[i][1] and tostring(utils.round(self.table_hardcore_regen[i][1] / 24)) or ""
+    self.list_hardcore_regen:AddItem(str .. " " .. gs(self.table_hardcore_regen[i][2]), i)
+  end
+  local pick =
+    rand and self.table_hardcore_regen[math.random(#self.table_hardcore_regen)] or self.table_hardcore_regen[1]
+  str = pick[1] and tostring(utils.round(pick[1] / 24)) or ""
+  self.list_hardcore_regen:SetText(str .. " " .. gs(pick[2]))
+  self.selected_hardcore_regen = pick
+end
+
+function faction_ui:LoadTimer(rand)
+  local str
+  self.list_timer:ClearList()
+  for i = 1, #self.table_timer do
+    str = self.table_timer[i][1] or ""
+    self.list_timer:AddItem(str .. " " .. gs(self.table_timer[i][2]), i)
+  end
+  local pick = rand and self.table_timer[math.random(#self.table_timer)] or self.table_timer[1]
+  str = pick[1] or ""
+  self.list_timer:SetText(str .. " " .. gs(pick[2]))
+  self.selected_timer = pick
+end
+
+--=======================================< GUI Callbacks >=======================================-
+function faction_ui:OnFactionClicked()
+  if (not self.access) then
+    return
+  end
+
+  self:ShowSelectFactionWnd()
+
+  self.list_difficulty:Enable(false)
+  self.list_relations:Enable(false)
+  self.list_rangs:Enable(false)
+  self.list_leader:Enable(false)
+  self.list_timer:Enable(false)
+  self.list_hardcore_regen:Enable(false)
+  self.list_hardcore_lives:Enable(false)
+  self.list_map:Enable(false)
+  self.ck_hardcore:Enable(false)
+  self.ck_campfire:Enable(false)
+  self.ck_azazel:Enable(false)
+  self.ck_conditions:Enable(false)
+end
+
+function faction_ui:OnIconClicked()
+  if (not self.access) then
+    return
+  end
+
+  self:PopupIcon_Show(true)
+end
+
+function faction_ui:OnSelectMap()
+  self.selected_map = self.table_map[self.list_map:CurrentID()]
+  self:UpdateMap()
+end
+
+function faction_ui:OnInventoryClicked(item)
+  if not self.access or not item then
+    return
+  end
+
+  self.list_loadout:ResetAllSelected()
+  self.list_inv:SelectOne(item)
+  local tbl = self.table_inv[item]
+  if not tbl then
+    tbl = self.table_loadout[item]
+  end
+
+  self:UpdateItem(item, tbl.points, tbl.allow)
+end
+
+function faction_ui:OnInventoryDbClicked(item)
+  if not self.access or not item then
+    return
+  end
+  local tbl = self.table_inv[item]
+  if tbl and not tbl.allow then
+    return
+  end
+  if not tbl then
+    tbl = self.table_loadout[item]
+  end
+
+  local points = tbl.points
+  self.points_used = self.points_used - points
+  self.points_left = self.points_left + points
+
+  self.text_points_used:SetText(tostring(self.points_used))
+  self.text_points_left:SetText(tostring(self.points_left))
+
+  self.list_loadout:AddItem(item)
+  self.list_inv:RemoveItem(item)
+
+  self:ClearItem()
+end
+
+function faction_ui:OnLoadoutClicked(item)
+  if not self.access or not item then
+    return
+  end
+
+  self.list_inv:ResetAllSelected()
+  self.list_loadout:SelectOne(item)
+  local tbl = self.table_loadout[item]
+
+  if tbl == nil then
+    tbl = self.table_inv[item]
+  end
+
+  self:UpdateItem(item, tbl.points, tbl.allow)
+end
+
+function faction_ui:OnLoadoutDbClicked(item)
+  if not self.access or not item then
+    return
+  end
+
+  local tbl = self.table_loadout[item]
+  local points = tbl.points
+
+  if points > self.points_left then
+    return
+  end
+
+  self.points_used = self.points_used + points
+  self.points_left = self.points_left - points
+
+  self.text_points_used:SetText(tostring(self.points_used))
+  self.text_points_left:SetText(tostring(self.points_left))
+
+  self.list_inv:AddItem(item)
+  self.list_loadout:RemoveItem(item)
+
+  self:ClearItem()
+end
+
+function faction_ui:OnSelectDifficulty()
+  self.selected_difficulty = self.table_difficulty[self.list_difficulty:CurrentID()]
+  self.selected_money = self.table_difficulty_money[self.selected_difficulty]
+
+  self:SetDifficulty(self.selected_difficulty)
+  self:UpdateMoney()
+end
+
+function faction_ui:OnSelectRelations()
+  self.selected_relations = self.table_relations[self.list_relations:CurrentID()]
+end
+
+function faction_ui:OnSelectRangs()
+  self.selected_rangs = self.table_rangs[self.list_rangs:CurrentID()]
+end
+
+function faction_ui:OnSelectLeader()
+  self.selected_leader = self.table_leader[self.list_leader:CurrentID()]
+end
+
+function faction_ui:OnSelectHardcoreLives()
+  self.selected_hardcore_lives = self.table_hardcore_lives[self.list_hardcore_lives:CurrentID()]
+end
+
+function faction_ui:OnSelectHardcoreRegen()
+  self.selected_hardcore_regen = self.table_hardcore_regen[self.list_hardcore_regen:CurrentID()]
+end
+
+function faction_ui:OnSelectTimer()
+  self.selected_timer = self.table_timer[self.list_timer:CurrentID()]
+end
+
+function faction_ui:OnMsgYes()
+  axr_options.greatwar_config:w_value("greatwar_current_settings", "azazel", 0, false)
+end
+
+function faction_ui:OnCheckResetList()
+  if (not self.access) then
+    return
+  end
+
+  self:LoadLoadout()
+end
+
+--=======================================< Update visuals >=======================================--
+function faction_ui:UpdateAll(rand, faction)
+  self:LoadFaction(rand, faction)
+  self:LoadIcon(rand)
+  self:LoadMap(rand)
+
+  self:UpdateMoney()
+  self:UpdateDescr()
+
+  self:LoadLoadout(rand)
+
+  self:UpdateCheckFactions()
+end
+
+function faction_ui:UpdateFaction()
+  self.box_faction_fg:InitTexture(ui_mm_faction_editor.GetIcon(self.selected_faction))
+end
+
+function faction_ui:UpdateIcon()
+  self.box_icon:InitTexture(self.selected_icon)
+  self.box_icon:SetStretchTexture(true)
+  self.box_icon:SetWndSize(vector2():set(self.box_icon:GetWidth(), self.box_icon:GetHeight()))
+end
+
+function faction_ui:UpdateMap()
+  local map = ""
+
+  if self.selected_map and self.selected_map ~= "" then
+    local section = self.selected_faction
+    if
+      self.selected_sector ~= "default" and ini_map:section_exist(section) and
+        ini_map:line_exist(section, self.selected_map)
+     then
+      map = ini_map:r_string(section, self.selected_map)
+    end
+  end
+
+  if not map or map == "" then
+    map = "global"
+  end
+
+  self.box_map:InitTexture("ui_new_game_map_" .. map)
+  self.box_map:SetStretchTexture(true)
+  self.box_map:SetWndSize(vector2():set(self.box_map:GetWidth(), self.box_map:GetHeight()))
+end
+
+function faction_ui:UpdateMoney()
+  self.text_money:SetText(tostring(self.selected_money) .. " RU")
+end
+
+function faction_ui:UpdateDescr()
+  local faction = self.selected_faction
+
+  -- Description and map
+  local descr_diff = ui_mm_faction_editor.GetDescrDifficulty(faction)
+  local desc = "%c[0,250,250,250]" .. gs("st_mm_new_game_description")
+  desc = desc .. "\\n%c[0,245,245,220]" .. ui_mm_faction_editor.GetDescr(faction)
+  desc =
+    desc ..
+    "\\n \\n %c[" ..
+      sim_tables.descr_diff[descr_diff].color ..
+        "]" ..
+          gs("st_faction_descr_diff") ..
+            " %c[" .. sim_tables.descr_diff[descr_diff].color .. "]" .. gs(sim_tables.descr_diff[descr_diff].string_id)
+
+  self.text_descr:SetText(desc)
+  self.text_descr:AdjustHeightToText()
+  self.text_descr:SetWndSize(vector2():set(self.text_descr:GetWidth(), self.text_descr:GetHeight() + 10))
+  self.scroll_desc:Clear()
+  self.scroll_desc:AddWindow(self.text_descr, true)
+  self.text_descr:SetAutoDelete(false)
+end
+
+function faction_ui:UpdateItem(item, points, allow)
+  if not item then
+    return
+  end
+
+  -- description
+  local desc = gs(ini:r_string_ex(item, "description"))
+
+  self.text_item_descr:SetText(desc)
+  self.text_item_descr:AdjustHeightToText()
+  self.text_item_descr:SetWndSize(vector2():set(self.text_item_descr:GetWidth(), self.text_item_descr:GetHeight()))
+  self.scroll_item_desc:Clear()
+  self.scroll_item_desc:AddWindow(self.text_item_descr, true)
+  self.text_item_descr:SetAutoDelete(false)
+
+  -- name
+  self.text_item_name:SetText("%c[0,150,150,50]• %c[0,150,150,150]" .. gs(ini:r_string_ex(item, "inv_name") or ""))
+  self.text_item_points:SetText(
+    "%c[0,100,50,200]• %c[0,150,150,150]" .. gs("st_mm_new_game_points") .. ": " .. tostring(points)
+  )
+  if not allow then
+    self.text_item_points:SetText("%c[0,100,50,200]• %c[0,150,150,150]" .. gs("st_mm_new_game_essential"))
+  end
+
+  -- Icon
+  local ico = self:GetAxis_Item(item)
+  if not ini:line_exist(item, "inv_icon") then
+    utils.error("Item '%s' doesn't has property 'inv_icon'", item)
+  end
+  local inv_icon = ini:r_string_ex(item, "inv_icon")
+  self.box_item:InitTexture(strformat("ui\\%s", inv_icon))
+  self.box_item:SetTextureRect(Frect():set(ico.x1, ico.y1, ico.x2, ico.y2))
+  self.box_item:SetStretchTexture(true)
+
+  local pos = self.box_item_temp:GetWndPos()
+  local _w = self.box_item_temp:GetWidth()
+  local _h = self.box_item_temp:GetHeight()
+
+  local ratio = ico.w / ico.h
+  local h, w
+  ico.w = ico.w * ico_size * ico_width
+  ico.h = ico.h * ico_size
+
+  local w_t, h_t = 0, 0
+  local resize = false
+  if (ico.w > _w) then -- if icon width is bigger than frame width
+    w_t = ico.w - _w
+    resize = true
+  end
+  if (ico.h > _h) then -- if icon height is bigger than frame height
+    h_t = ico.h - _h
+    resize = true
+  end
+
+  if resize then -- resize is required
+    if (w_t >= h_t) then -- if icon width is the big number (or square), use it as a base for resizing
+      w = _w
+      h = w / ratio
+    elseif (w_t < h_t) then -- if icon width is the big number, use it as a base for resizing
+      h = _h
+      w = h * ratio
+    end
+  else -- no resize
+    w = ico.w
+    h = ico.h
+  end
+
+  offset_x = (_w - w) / 2
+  offset_y = (_h - h) / 2
+  self.box_item:SetWndSize(vector2():set(w, h))
+  self.box_item:SetWndPos(vector2():set(pos.x + offset_x, pos.y + offset_y))
+end
+
+function faction_ui:UpdateCheckFactions()
+  for i = 1, #self.table_faction do
+    local faction = self.table_faction[i]
+    local check_cap_name = strformat("cap_check_faction_%s", faction)
+    local color = "%c[0,150,150,50]• %c[0,150,150,150]"
+    -- Prefer editor-customized relations over the static engine default: in the
+    -- main menu no on_game_load overlay is applied, so the default would ignore
+    -- relations edited in the faction editor (issue #341 bug 4).
+    local relation = game_relations.get_factions_community_with_custom(self.selected_faction, faction)
+    if relation == nil then
+      relation = relation_registry.community_default_relation(self.selected_faction, faction) or 0
+    end
+
+    if (relation >= 1000) then
+      color = "%c[0,150,150,150]• %c[0,50,175,50]"
+    elseif (relation <= -1000) then
+      color = "%c[0,150,150,150]• %c[0,175,50,50]"
+    else
+      color = "%c[0,150,150,150]• %c[0,175,175,50]"
+    end
+
+    self[check_cap_name]:TextControl():SetText(strformat("%s %s", color, ui_mm_faction_editor.GetName(faction)))
+  end
+end
+
+function faction_ui:ClearItem()
+  self.text_item_name:SetText("")
+  self.text_item_points:SetText("")
+  self.scroll_item_desc:Clear()
+  self.box_item:SetTextureRect(Frect():set(0, 0, 0, 0))
+end
+
+function faction_ui:GetAxis_Item(obj)
+  local a = {}
+
+  local inv_grid_width = ini:r_float_ex(obj, "inv_grid_width") or 0
+  local inv_grid_height = ini:r_float_ex(obj, "inv_grid_height") or 0
+
+  local x1 = 0
+  local y1 = 0
+
+  local w = inv_grid_width * INV_ICON_GRID_SIZE
+  local h = inv_grid_height * INV_ICON_GRID_SIZE
+
+  local x2 = x1 + w
+  local y2 = y1 + h
+
+  a.x1 = x1
+  a.y1 = y1
+  a.x2 = x2
+  a.y2 = y2
+  a.w = w
+  a.h = h
+
+  return a
+end
+
+function faction_ui:GetAxis_Icon(main, element, all_row, all_col, row, col)
+  local _w = main:GetWidth()
+  local _h = main:GetHeight()
+  local _wi = element:GetWidth()
+  local _hi = element:GetHeight()
+  local off_x = (_w - _wi * all_col) / (all_col + 1)
+  local off_y = (_h - _hi * all_row) / (all_row + 1)
+
+  local x = (off_x * col) + (_wi * (col - 1))
+  local y = (off_y * row) + (_hi * (row - 1))
+  return x, y
+end
+
+--=======================================< Main Buttons >=======================================--
+function faction_ui:OnQuit()
+  if (not self.access) then
+    return
+  end
+
+  self.owner:ShowDialog(true)
+  self.owner:Show(true)
+  if (self:IsShown()) then
+    self:HideDialog()
+  end
+  self:Show(false)
+end
+
+function faction_ui:OnRandomize()
+  if (not self.access) then
+    return
+  end
+
+  -- Faction
+  self.selected_faction = self.table_faction[math.random(#self.table_faction)]
+
+  -- Name
+  local subset
+  if includes(self.selected_faction, "army", "vgr", "dolg") then
+    subset = random_choice("private", "sergeant", "senior_sergeant", "lieutenant", "captain")
+  else
+    subset = random_choice("stalker", "bandit", "science")
+  end
+  local name_cnt = ini:r_float_ex("stalker_names_" .. subset, "name_cnt")
+  local last_name_cnt = ini:r_float_ex("stalker_names_" .. subset, "last_name_cnt")
+  local first_name = gs(strformat("name_%s_%s", subset, math.random(0, name_cnt - 1)))
+  local last_name = gs(strformat("lname_%s_%s", subset, math.random(0, last_name_cnt - 1)))
+  self.character_name:SetText(first_name .. " " .. last_name)
+
+  ini_map = ini_file(string.format("plugins\\new_game_start_locations\\%s.ltx", self.selected_sector))
+
+  -- Everything else
+  self:UpdateAll(true, self.selected_faction)
+
+  -- Difficulty and Economy
+  self:LoadDifficulty(true)
+  --self:LoadEconomy(true)
+end
+
+function faction_ui:OnKeyboard(dik, keyboard_action)
+  if (not self.access) then
+    return
+  end
+
+  local res = CUIScriptWnd.OnKeyboard(self, dik, keyboard_action)
+  if (res == false) then
+    if keyboard_action == ui_events.WINDOW_KEY_PRESSED then
+      if dik == DIK_keys.DIK_ESCAPE then
+        self:OnQuit()
+      elseif (dik == DIK_keys.DIK_Z) then
+        self.selected_faction = "zombied"
+        self:UpdateAll(false, self.selected_faction)
+      elseif (dik == DIK_keys.DIK_S) then
+      end
+    end
+  end
+  return res
+end
+
+function faction_ui:OnStartGame()
+  if (not self.access) then
+    return
+  end
+
+  -- start game anyway if no config or axr_main script
+  if not axr_main or not axr_main.config then
+    self.owner:StartGame()
+    return
+  end
+
+  -- check name
+  local character_name = self.character_name:GetText()
+  if (character_name == "") then
+    -- Require a name to be entered.
+    return
+  end
+
+  -- check location
+  if (self.selected_map == nil or self.selected_map == "" or #self.table_map == 0) then
+    self:SetMsg(gs("ui_mm_fe_no_spawn_faction"), 3)
+    return
+  end
+
+  -- save modes
+  local hardcore_regen
+  if (self.selected_hardcore_regen[1]) and (type(self.selected_hardcore_regen[1]) == "number") then
+    hardcore_regen = self.selected_hardcore_regen[1]
+  end
+
+  local timer
+  if (self.selected_timer[1]) and (type(self.selected_timer[1]) == "number") then
+    timer = self.selected_timer[1]
+  end
+
+  -- prepare loadout
+  local inv_table_start = self.list_inv:GetItems()
+  local loadout_str = table.concat(inv_table_start, ",")
+
+  axr_main.config:w_value(
+    "character_creation",
+    "new_game_hardcore_mode",
+    self.ck_hardcore and self.ck_hardcore:GetCheck()
+  )
+  axr_main.config:w_value(
+    "character_creation",
+    "new_game_hardcore_mode_lives",
+    self.ck_hardcore and self.selected_hardcore_lives[1] or nil
+  )
+  axr_main.config:w_value(
+    "character_creation",
+    "new_game_hardcore_mode_regenerate",
+    self.ck_hardcore and hardcore_regen or nil
+  )
+  axr_main.config:w_value("character_creation", "new_game_azazel_mode", self.ck_azazel and self.ck_azazel:GetCheck())
+  axr_main.config:w_value(
+    "character_creation",
+    "new_game_campfire_mode",
+    self.ck_campfire and self.ck_campfire:GetCheck()
+  )
+  axr_main.config:w_value(
+    "character_creation",
+    "new_game_conditions_mode",
+    self.ck_conditions and self.ck_conditions:GetCheck()
+  )
+  axr_main.config:w_value("character_creation", "new_game_timer_mode", timer or nil)
+
+  axr_main.config:w_value("character_creation", "new_game_character_name", character_name:gsub(" ", "_"))
+  axr_main.config:w_value("character_creation", "new_game_faction", self.selected_faction or nil)
+  axr_main.config:w_value("character_creation", "new_game_icon", self.selected_icon or nil)
+  axr_main.config:w_value("character_creation", "new_game_loadout", loadout_str or nil)
+  axr_main.config:w_value("character_creation", "new_game_map", self.selected_map)
+  axr_main.config:w_value("character_creation", "new_game_money", self.selected_money or nil)
+  axr_main.config:w_value("character_creation", "new_game_sector", self.selected_sector)
+  axr_main.config:w_value("character_creation", "new_game_relations", self.selected_relations)
+  axr_main.config:w_value("character_creation", "new_game_rangs", self.selected_rangs)
+  axr_main.config:w_value("character_creation", "new_game_leader", self.selected_leader)
+
+  read_start_location_coords()
+
+  set_start_position_from_smart(start_smart)
+  -- set_start_position(start_pos[3])
+  -- set_start_game_vertex_id(start_pos[2])
+
+  util_relations.firstUpdate = true
+
+  axr_main.config:save() -- Store info in temp file
+  self.owner:StartGame() -- Start the game
+end

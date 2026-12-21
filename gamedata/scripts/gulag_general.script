@@ -1,0 +1,1982 @@
+--[[
+Dynamic Gulag
+Rewritten by Alundaio (original: ??? GSC)
+
+This script was re-written to overcome some serious performance issues caused by creating new ltx files
+on every load when most of the time this information goes unchanged. Remember, if you use this and you make
+a change to the gulag by adding new waypoints through all.spawn or LE then you need to delete the contents of configs\gulag
+
+Another reason this was re-written is because it alters the job tables used by smart_terrain.script. GSC made
+the job system very inefficient by putting tables inside of tables which required deep recursion to find a job
+when you can simply put them all in one table and sort by priority. Indexing the jobs like I do here also
+allows to step through the table once per update for NPCs who already have a job and are just scanning for a higher
+priority job to switch to; This improves performance substantially.
+--]]
+local ltx
+local beh_ini
+local ids = 0
+
+-- FIX 1: Add missing strformat function (used in original code)
+local function strformat(fmt, ...)
+  local args = {...}
+  local result =
+    fmt:gsub(
+    "%%(.-)%%",
+    function(match)
+      if match == "s" and #args > 0 then
+        return tostring(table.remove(args, 1))
+      elseif match == "d" and #args > 0 then
+        return tostring(table.remove(args, 1))
+      elseif match == "f" and #args > 0 then
+        return tostring(table.remove(args, 1))
+      end
+      return match
+    end
+  )
+  return result
+end
+
+local job_type_by_scheme = {
+  ["walker"] = "path_job",
+  ["camper"] = "path_job",
+  ["patrol"] = "path_job",
+  ["animpoint"] = "smartcover_job",
+  ["smartcover"] = "smartcover_job",
+  ["remark"] = "point_job",
+  ["cover"] = "point_job",
+  ["sleeper"] = "path_job",
+  ["mob_walker"] = "path_job",
+  ["mob_home"] = "path_job",
+  ["mob_jump"] = "point_job",
+  ["companion"] = "point_job",
+  ["beh"] = "point_job",
+  ["campfire_point"] = "point_job",
+  ["heli_move"] = "heli_path_job"
+}
+
+-- Helper function to build Ltx strings with table.concat
+local function build_ltx_string(parts)
+  return table.concat(parts)
+end
+
+local safe_job_in_restrictor_warned = false
+
+local function safe_job_in_restrictor(smart, restrictor, section_name)
+  if not xr_gulag or type(xr_gulag.job_in_restrictor_safe) ~= "function" then
+    if not safe_job_in_restrictor_warned then
+      safe_job_in_restrictor_warned = true
+      utils.debug("[gulag_general] safe_job_in_restrictor: xr_gulag.job_in_restrictor_safe unavailable")
+    end
+    return false
+  end
+  return xr_gulag.job_in_restrictor_safe(smart, restrictor, section_name)
+end
+
+function get_job_prior(job)
+  if job.exclusive then
+    return job.prior
+  end
+  return job_info_by_job_type_id[job.job_type_id].prior
+end
+
+function get_job_precondition(job)
+  if job.exclusive then
+    return job.precondition_function
+  end
+  return job_info_by_job_type_id[job.job_type_id].precondition_function
+end
+
+function get_job_type(job)
+  if job.exclusive then
+    return job.job_type
+  end
+  return job_info_by_job_type_id[job.job_type_id].job_type
+end
+
+function get_job_prefix_name(job)
+  if job.exclusive then
+    return job.prefix_name
+  end
+  return job_info_by_job_type_id[job.job_type_id].prefix_name
+end
+
+--------------------------------------------------------------------
+-- Job Preconditions (unchanged for compatibility)
+--------------------------------------------------------------------
+local function precond_exclusive(se_obj, smart, job)
+  local result = xr_logic.pick_section_from_condlist(db.actor, se_obj, job.precondition_params.condlist)
+  if result == "false" or result == nil then
+    return false
+  end
+  return true
+end
+
+local function precond_heli_hide(se_obj, smart, job)
+  return xr_conditions.surge_started() or not utils.is_day()
+end
+
+local function precond_heli(se_obj, smart, job)
+  return not xr_conditions.surge_started() and utils.is_day()
+end
+
+local function is_patrol_sheer_island(path_name, smart)
+  if not (smart and smart.is_on_actor_level) then
+    return false
+  end
+  if not (path_name and level and type(level.is_sheer_island) == "function" and type(patrol) == "function") then
+    return false
+  end
+  local ok, ptr = pcall(patrol, path_name)
+  if not (ok and ptr and type(ptr.level_vertex_id) == "function") then
+    return false
+  end
+  local ok2, lvid = pcall(ptr.level_vertex_id, ptr, 0)
+  if not (ok2 and type(lvid) == "number" and lvid < (MAX_U32_TYPE_SIZE or 4294967295)) then
+    return false
+  end
+  return level.is_sheer_island(lvid) == true
+end
+
+local function is_job_sheer_island_raw(job, smart)
+  if not (job and smart and smart.is_on_actor_level and level and type(level.is_sheer_island) == "function") then
+    return false
+  end
+  local task = job.alife_task
+  if task and type(task.level_vertex_id) == "function" then
+    local ok, lvid = pcall(task.level_vertex_id, task)
+    if ok and type(lvid) == "number" and lvid < (MAX_U32_TYPE_SIZE or 4294967295) then
+      return level.is_sheer_island(lvid) == true
+    end
+  end
+  if job.sheer_island ~= nil then
+    return job.sheer_island == true
+  end
+  if type(job.section) == "string" then
+    local pname = string.gsub(job.section, "^logic@follower_", "", 1)
+    if pname == job.section then
+      pname = string.gsub(job.section, "^logic@", "", 1)
+    end
+    if utils and type(utils.level_patrol_path_exists) == "function" and utils.level_patrol_path_exists(pname) then
+      return is_patrol_sheer_island(pname, smart)
+    end
+    local sc = se_smart_cover and se_smart_cover.registered_smartcovers and se_smart_cover.registered_smartcovers[pname]
+    if sc and (type(sc) == "table" or type(sc) == "userdata") then
+      local ok_sc, lvid = pcall(function() return sc.m_level_vertex_id end)
+      if ok_sc and type(lvid) == "number" and lvid < (MAX_U32_TYPE_SIZE or 4294967295) then
+        return level.is_sheer_island(lvid) == true
+      end
+    end
+  end
+  return false
+end
+
+local function is_job_sheer_island(job, smart)
+  if not (smart and smart.is_on_actor_level) then
+    return false
+  end
+  if not is_job_sheer_island_raw(job, smart) then
+    return false
+  end
+  if type(smart.stalker_jobs) == "table" and #smart.stalker_jobs > 0 then
+    for idx = 1, #smart.stalker_jobs do
+      local other = smart.stalker_jobs[idx]
+      if other and other ~= job and not is_job_sheer_island_raw(other, smart) then
+        return true
+      end
+    end
+    return false
+  end
+  return true
+end
+
+local function precond_surge(se_obj, smart, job)
+  if se_obj:community() == "zombied" or is_job_sheer_island(job, smart) then
+    return false
+  end
+  return xr_conditions.surge_started()
+end
+
+local function precond_safe_job_sleeper(se_obj, smart, job)
+  if se_obj:community() == "zombied" or is_job_sheer_island(job, smart) then
+    return false
+  end
+
+  if not in_time_interval(21, 7) then
+    return false
+  end
+
+  if smart.smart_alarm_time == nil then
+    return true
+  end
+
+  if smart.safe_restr == nil then
+    return true
+  end
+
+  if not job.precondition_params then
+    return true
+  end
+
+  if job.precondition_params.is_safe_job == nil then
+    job.precondition_params.is_safe_job =
+      safe_job_in_restrictor(smart, smart.safe_restr, string.gsub(job.section, "logic@", "", 1))
+  end
+
+  return job.precondition_params.is_safe_job ~= false
+end
+
+local function is_explorer_npc(se_obj)
+  if not se_obj then
+    return false
+  end
+  local st = db and db.storage and se_obj.id and db.storage[se_obj.id]
+  local npc = st and st.object or
+    (level and type(level.object_by_id) == "function" and se_obj.id and level.object_by_id(se_obj.id))
+  if npc and xr_conditions and type(xr_conditions.is_npc_explorer) == "function" then
+    local ok, res = pcall(xr_conditions.is_npc_explorer, nil, npc)
+    if ok and res then
+      return true
+    end
+  end
+  local sec = type(se_obj.section_name) == "function" and se_obj:section_name() or nil
+  if type(sec) == "string" and string.find(sec, "_explorer", 1, true) then
+    return true
+  end
+  local nm = type(se_obj.name) == "function" and se_obj:name() or nil
+  if type(nm) == "string" and string.find(nm, "_explorer", 1, true) then
+    return true
+  end
+  local squad = se_obj.group_id and SIMBOARD and SIMBOARD.squads and SIMBOARD.squads[se_obj.group_id]
+  local sq_sec = squad and type(squad.section_name) == "function" and squad:section_name() or nil
+  if type(sq_sec) == "string" and string.find(sq_sec, "_sim_squad_explorer", 1, true) then
+    return true
+  end
+  return false
+end
+
+local function precond_safe_job(se_obj, smart, job)
+  if is_explorer_npc(se_obj) or is_job_sheer_island(job, smart) then
+    return false
+  end
+
+  if smart.smart_alarm_time == nil then
+    return true
+  end
+
+  if smart.safe_restr == nil then
+    return true
+  end
+
+  if not job.precondition_params then
+    return true
+  end
+
+  if job.precondition_params.is_safe_job == nil then
+    job.precondition_params.is_safe_job =
+      safe_job_in_restrictor(smart, smart.safe_restr, string.gsub(job.section, "logic@", "", 1))
+  end
+
+  return job.precondition_params.is_safe_job ~= false
+end
+
+local function precond_safe_job_patrol(se_obj, smart, job)
+  if not se_obj.community then
+    return false
+  end
+
+  if se_obj:community() == "zombied" or is_explorer_npc(se_obj) or is_job_sheer_island(job, smart) then
+    return false
+  end
+
+  if smart.smart_alarm_time == nil then
+    return true
+  end
+
+  if smart.safe_restr == nil then
+    return true
+  end
+
+  if not job.precondition_params then
+    return true
+  end
+
+  if job.precondition_params.is_safe_job == nil then
+    job.precondition_params.is_safe_job =
+      safe_job_in_restrictor(smart, smart.safe_restr, string.gsub(job.section, "logic@", "", 1))
+  end
+
+  return job.precondition_params.is_safe_job ~= false
+end
+
+local function precond_collector(se_obj, smart, job)
+  if is_explorer_npc(se_obj) or is_job_sheer_island(job, smart) then
+    return false
+  end
+
+  local st = db.storage[se_obj.id]
+  local npc = st and st.object or level.object_by_id(se_obj.id)
+
+  if npc == nil then
+    return false
+  end
+
+  if se_obj:community() == "zombied" then
+    return false
+  end
+
+  local detectors = {"detector_simple", "detector_advanced", "detector_elite", "detector_scientific"}
+
+  for _, v in ipairs(detectors) do
+    if npc:object(v) ~= nil then
+      return true
+    end
+  end
+  return false
+end
+
+local function precond_animpoint(se_obj, smart, job)
+  if se_obj:community() == "zombied" or is_job_sheer_island(job, smart) then
+    return false
+  end
+  return true
+end
+
+local function precond_safe_job_guard(se_obj, smart, job)
+  if is_explorer_npc(se_obj) or is_job_sheer_island(job, smart) then
+    return false
+  end
+
+  if smart.smart_alarm_time == nil then
+    return true
+  end
+
+  if smart.safe_restr == nil then
+    return true
+  end
+
+  if not job.precondition_params then
+    return true
+  end
+
+  if job.precondition_params.is_safe_job == nil then
+    job.precondition_params.is_safe_job =
+      safe_job_in_restrictor(smart, smart.safe_restr, string.gsub(job.section, "logic@", "", 1))
+  end
+
+  return job.precondition_params.is_safe_job ~= false
+end
+
+local function precond_guard_follower(se_obj, smart, job, npc_info)
+  return npc_info.need_job == job.precondition_params.changing_job
+end
+
+local function precond_sniper(se_obj, smart, job)
+  if se_obj:community() == "zombied" or is_explorer_npc(se_obj) or is_job_sheer_island(job, smart) then
+    return false
+  end
+  local st = db and db.storage and se_obj.id and db.storage[se_obj.id]
+  local npc = st and st.object
+  if npc and type(npc.best_weapon) == "function" then
+    local w = (type(npc.active_item) == "function" and npc:active_item()) or npc:best_weapon()
+    if w and IsWeapon and not IsWeapon(w) then
+      w = npc:best_weapon()
+    end
+    if w then
+      if gw_squad_tactics and type(gw_squad_tactics.shoot_range) == "function" then
+        if gw_squad_tactics.shoot_range(w) < 75 then
+          return false
+        end
+      elseif (IsPistol and IsPistol(w)) or (IsShotgun and IsShotgun(w)) then
+        return false
+      end
+    end
+  end
+  if type(se_obj.rank) == "function" then
+    local rnk = se_obj:rank()
+    if type(rnk) == "number" then
+      if rnk < 1000 then
+        return false
+      end
+      if rnk < 3000 and smart and smart.npc_info then
+        for other_id, other_info in pairs(smart.npc_info) do
+          local other_se = other_info and other_info.se_obj
+          if other_se and other_id ~= se_obj.id and type(other_se.rank) == "function" and
+              other_se:rank() >= 3000 and
+              (type(other_se.community) ~= "function" or other_se:community() ~= "zombied") then
+            return false
+          end
+        end
+      end
+    end
+  end
+  return true
+end
+
+local function precond_camper(se_obj, smart, job)
+  if is_explorer_npc(se_obj) or is_job_sheer_island(job, smart) then
+    return false
+  end
+  return true
+end
+
+local function precond_trade_job(se_obj, smart, job)
+  if se_obj:community() == "zombied" then
+    return false
+  end
+
+  if xr_conditions.surge_started() then
+    return false
+  end
+
+  if job.idle and time_global() < job.idle then
+    return false
+  end
+
+  local st = db.storage[se_obj.id]
+  return st and st.has_items_to_sell or false
+end
+
+-- в выброс часовые уходят в укрытия (работы surge), после - возвращаются на посты
+local function precond_sentry(se_obj, smart, job)
+  if se_obj:community() == "zombied" or is_explorer_npc(se_obj) then
+    return false
+  end
+  return not xr_conditions.surge_started()
+end
+
+-- Job info lookup table
+job_info_by_job_type_id = {
+  [0] = {job_type = "point_job", prior = 3}, -- generic_point
+  [1] = {job_type = "point_job", prior = 10}, -- campfire_point
+  [2] = {job_type = "path_job", prior = 60, precondition_function = precond_surge}, -- surge
+  [3] = {job_type = "path_job", prior = 10, precondition_function = precond_safe_job_sleeper}, -- sleep
+  [4] = {job_type = "path_job", prior = 25, precondition_function = precond_collector}, -- collector
+  [5] = {job_type = "path_job", prior = 15, precondition_function = precond_safe_job}, -- walker
+  [6] = {job_type = "path_job", prior = 25, precondition_function = precond_safe_job_patrol}, -- patrol
+  [7] = {job_type = "smartcover_job", prior = 15, precondition_function = precond_animpoint}, -- animpoint
+  [8] = {job_type = "smartcover_job", prior = 60, precondition_function = precond_surge}, -- animpoint_surge
+  [9] = {job_type = "path_job", prior = 25, precondition_function = precond_safe_job_guard}, -- guard
+  [10] = {job_type = "path_job", prior = 14, precondition_function = precond_safe_job_guard}, -- follower
+  [11] = {job_type = "path_job", prior = 30, precondition_function = precond_sniper}, -- sniper
+  [12] = {job_type = "path_job", prior = 45, precondition_function = precond_camper}, -- camper
+  [13] = {job_type = "point_job", prior = 30}, -- beh
+  [14] = {job_type = "point_job", prior = 60, precondition_function = precond_surge}, -- beh_surge
+  [15] = {job_type = "point_job", prior = 59, precondition_function = precond_trade_job}, -- beh_trader
+  [16] = {job_type = "point_job", prior = 40}, -- mob home
+  [17] = {job_type = "heli_path_job", prior = 45}, -- heli_move
+  [18] = {job_type = "heli_hide_job", prior = 100, precondition_function = precond_heli_hide, prefix_name = ""}, -- heli_hide
+  [19] = {job_type = "point_job", prior = 3},
+  [20] = {job_type = "point_job", prior = 20, precondition_function = precond_sentry} -- sentry (gw_squad_combat)
+}
+
+------------------------------------------------------------------------------------
+-- Smart Job Automation functions
+------------------------------------------------------------------------------------
+local function init_campfire_point_jobs(smart, stalker_jobs, gname)
+  local name
+  -- FIX 3: Added nil check for smart.max_population
+  local max_jobs = smart.max_population and smart.max_population > 0 and smart.max_population * 3 or 1
+
+  for i = 1, max_jobs do
+    name = gname .. "_campfire_point_" .. i
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 0})
+
+    if ltx then
+      local parts = {
+        "\n[logic@",
+        name,
+        "]\n",
+        "active = campfire_point@",
+        name,
+        "\n\n",
+        "[campfire_point@",
+        name,
+        "]\n",
+        "smart = ",
+        gname,
+        "\n",
+        "meet = meet@generic_lager\n",
+        "sound_idle = state\n",
+        "use_camp = {!npc_community(zombied)} true, false\n",
+        "anim = {=npc_community(zombied)} guard, {=npc_community(monolith)} trans_0, {=npc_community(deathsquadron)} trans_0, sit_ass\n"
+      }
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      if smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone then
+        parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+        parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+        parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
+  end
+end
+
+local function init_generic_point_jobs(smart, stalker_jobs, gname)
+  local name
+  -- FIX 3: Added nil check for smart.max_population
+  local max_jobs = smart.max_population and smart.max_population > 0 and smart.max_population * 3 or 1
+
+  for i = 1, max_jobs do
+    name = gname .. "_point_" .. i
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 1})
+
+    if ltx then
+      local parts = {
+        "\n[logic@",
+        name,
+        "]\n",
+        "active = cover@",
+        name,
+        "\n\n",
+        "[cover@",
+        name,
+        "]\n",
+        "meet = meet@generic_lager\n",
+        "sound_idle = state\n",
+        "smart = ",
+        gname,
+        "\n",
+        "radius_min = 3\n",
+        "radius_max = 8\n",
+        "use_attack_direction = false\n",
+        "anim = {=npc_community(zombied)} guard, {=npc_community(monolith)} trans_0, {=npc_community(deathsquadron)} trans_0, sit_ass\n"
+      }
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      if smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone then
+        parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+        parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+        parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
+  end
+end
+
+local function init_surge_jobs(smart, stalker_jobs, gname)
+  local name
+  local i = 1
+
+  while utils.level_patrol_path_exists(gname .. "_surge_" .. i .. "_walk") do
+    name = gname .. "_surge_" .. i .. "_walk"
+    if #stalker_jobs == 0 or not is_patrol_sheer_island(name, smart) then
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 2})
+
+    if ltx then
+      local parts = {
+        "\n\n[logic@",
+        name,
+        "]\n",
+        "active = walker@",
+        name,
+        "\n\n",
+        "[walker@",
+        name,
+        "]\n",
+        "sound_idle = state\n",
+        "use_camp = true\n",
+        "meet = meet@generic_lager\n",
+        "path_walk = surge_",
+        tostring(i),
+        "_walk\n",
+        "def_state_standing = guard\n",
+        "def_state_moving = {=dist_to_job_point_ge(25)} sprint, {=dist_to_job_point_ge(5)} run, patrol\n"
+      }
+
+      if utils.level_patrol_path_exists(gname .. "_surge_" .. i .. "_look") then
+        parts[#parts + 1] = "path_look = surge_"
+        parts[#parts + 1] = tostring(i)
+        parts[#parts + 1] = "_look\n"
+      end
+
+      if smart.safe_restr and safe_job_in_restrictor(smart, smart.safe_restr, name) then
+        parts[#parts + 1] = "invulnerable = {=npc_in_zone("
+        parts[#parts + 1] = smart.safe_restr
+        parts[#parts + 1] = ")} true\n"
+      end
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      if
+        smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone and
+          safe_job_in_restrictor(smart, smart.base_on_actor_control.ignore_zone, name)
+       then
+        parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+        parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+        parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
+    end
+    i = i + 1
+  end
+end
+
+local function init_sleep_jobs(smart, stalker_jobs, gname)
+  local name
+  local i = 1
+
+  while utils.level_patrol_path_exists(gname .. "_sleep_" .. i) do
+    name = gname .. "_sleep_" .. i
+    if #stalker_jobs == 0 or not is_patrol_sheer_island(name, smart) then
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 3})
+
+    if ltx then
+      local parts = {
+        "\n\n[logic@",
+        name,
+        "]\n",
+        "active = sleeper@",
+        name,
+        "\n\n",
+        "[sleeper@",
+        name,
+        "]\n",
+        "path_main = sleep_",
+        tostring(i),
+        "\n"
+      }
+
+      if smart.safe_restr and safe_job_in_restrictor(smart, smart.safe_restr, name) then
+        parts[#parts + 1] = "invulnerable = {=npc_in_zone("
+        parts[#parts + 1] = smart.safe_restr
+        parts[#parts + 1] = ")} true\n"
+      end
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      if
+        smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone and
+          safe_job_in_restrictor(smart, smart.base_on_actor_control.ignore_zone, name)
+       then
+        parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+        parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+        parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
+    end
+    i = i + 1
+  end
+end
+
+local function init_collector_jobs(smart, stalker_jobs, gname)
+  local name
+  local i = 1
+
+  while utils.level_patrol_path_exists(gname .. "_collector_" .. i .. "_walk") do
+    name = gname .. "_collector_" .. i .. "_walk"
+    if #stalker_jobs == 0 or not is_patrol_sheer_island(name, smart) then
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 4})
+
+    if ltx then
+      local parts = {
+        "\n\n[logic@",
+        name,
+        "]\n",
+        "active = walker@",
+        name,
+        "\n\n",
+        "[walker@",
+        name,
+        "]\n",
+        "sound_idle = state\n",
+        "meet = meet@generic_lager\n",
+        "path_walk = collector_",
+        tostring(i),
+        "_walk\n",
+        "def_state_standing = guard\n",
+        "def_state_moving = patrol\n"
+      }
+
+      if utils.level_patrol_path_exists(gname .. "_collector_" .. i .. "_look") then
+        parts[#parts + 1] = "path_look = collector_"
+        parts[#parts + 1] = tostring(i)
+        parts[#parts + 1] = "_look\n"
+      end
+
+      if smart.safe_restr and safe_job_in_restrictor(smart, smart.safe_restr, name) then
+        parts[#parts + 1] = "invulnerable = {=npc_in_zone("
+        parts[#parts + 1] = smart.safe_restr
+        parts[#parts + 1] = ")} true\n"
+      end
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      if
+        smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone and
+          safe_job_in_restrictor(smart, smart.base_on_actor_control.ignore_zone, name)
+       then
+        parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+        parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+        parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
+    end
+    i = i + 1
+  end
+end
+
+local function init_walker_jobs(smart, stalker_jobs, gname)
+  local name
+  local i = 1
+
+  while utils.level_patrol_path_exists(gname .. "_walker_" .. i .. "_walk") do
+    name = gname .. "_walker_" .. i .. "_walk"
+    if #stalker_jobs == 0 or not is_patrol_sheer_island(name, smart) then
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 5})
+
+    if ltx then
+      local parts = {
+        "\n\n[logic@",
+        name,
+        "]\n",
+        "active = walker@",
+        name,
+        "\n\n",
+        "[walker@",
+        name,
+        "]\n",
+        "sound_idle = state\n",
+        "meet = meet@generic_lager\n",
+        "path_walk = walker_",
+        tostring(i),
+        "_walk\n",
+        "def_state_standing = guard\n",
+        "def_state_moving = patrol\n"
+      }
+
+      if utils.level_patrol_path_exists(gname .. "_walker_" .. i .. "_look") then
+        parts[#parts + 1] = "path_look = walker_"
+        parts[#parts + 1] = tostring(i)
+        parts[#parts + 1] = "_look\n"
+      end
+
+      if smart.safe_restr and safe_job_in_restrictor(smart, smart.safe_restr, name) then
+        parts[#parts + 1] = "invulnerable = {=npc_in_zone("
+        parts[#parts + 1] = smart.safe_restr
+        parts[#parts + 1] = ")} true\n"
+      end
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      if
+        smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone and
+          safe_job_in_restrictor(smart, smart.base_on_actor_control.ignore_zone, name)
+       then
+        parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+        parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+        parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
+    end
+    i = i + 1
+  end
+end
+
+local function init_patrol_jobs(smart, stalker_jobs, gname)
+  local name, ptr, wp_prop, job_count
+  local i = 1
+
+  while utils.level_patrol_path_exists(gname .. "_patrol_" .. i .. "_walk") do
+    name = gname .. "_patrol_" .. i .. "_walk"
+    ptr = patrol(name)
+    -- FIX 5: Added nil check for ptr
+    if ptr and (#stalker_jobs == 0 or not is_patrol_sheer_island(name, smart)) then
+      wp_prop = utils.parse_waypoint_data(name, ptr:flags(0), ptr:name(0))
+      job_count = wp_prop and wp_prop.count or 3
+
+      for n = 1, job_count do
+        rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 6})
+      end
+
+      if ltx then
+        local parts = {
+          "\n\n[logic@",
+          name,
+          "]\n",
+          "active = patrol@",
+          name,
+          "\n\n",
+          "[patrol@",
+          name,
+          "]\n",
+          "meet = meet@generic_lager\n",
+          "sound_idle = state\n",
+          "formation = back\n",
+          "path_walk = patrol_",
+          tostring(i),
+          "_walk\n"
+        }
+
+        if utils.level_patrol_path_exists(gname .. "_patrol_" .. i .. "_look") then
+          parts[#parts + 1] = "path_look = patrol_"
+          parts[#parts + 1] = tostring(i)
+          parts[#parts + 1] = "_look\n"
+        end
+
+        if smart.safe_restr and safe_job_in_restrictor(smart, smart.safe_restr, name) then
+          parts[#parts + 1] = "invulnerable = {=npc_in_zone("
+          parts[#parts + 1] = smart.safe_restr
+          parts[#parts + 1] = ")} true\n"
+        end
+
+        if smart.def_restr then
+          parts[#parts + 1] = "out_restr = "
+          parts[#parts + 1] = smart.def_restr
+          parts[#parts + 1] = "\n"
+        end
+
+        if
+          smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone and
+            safe_job_in_restrictor(smart, smart.base_on_actor_control.ignore_zone, name)
+         then
+          parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+          parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+          parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+        end
+
+        ltx = ltx .. build_ltx_string(parts)
+      end
+    end
+    i = i + 1
+  end
+end
+
+local function init_animpoint_jobs(smart, stalker_jobs, gname)
+  local name
+  local i = 1
+
+  -- FIX 6: Added nil check for se_smart_cover.registered_smartcovers
+  while se_smart_cover and se_smart_cover.registered_smartcovers and
+    se_smart_cover.registered_smartcovers[gname .. "_animpoint_" .. i] ~= nil do
+    name = gname .. "_animpoint_" .. i
+    local sc_obj = se_smart_cover.registered_smartcovers[name]
+    local sc_sheer = false
+    if #stalker_jobs > 0 and smart and smart.is_on_actor_level and level and
+        type(level.is_sheer_island) == "function" and
+        (type(sc_obj) == "table" or type(sc_obj) == "userdata") then
+      local ok_sc, sc_lv = pcall(function() return sc_obj.m_level_vertex_id end)
+      sc_sheer = ok_sc and type(sc_lv) == "number" and
+        sc_lv < (MAX_U32_TYPE_SIZE or 4294967295) and
+        level.is_sheer_island(sc_lv) == true
+    end
+    if not sc_sheer then
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 7})
+
+    if ltx then
+      local parts = {
+        "\n\n[logic@",
+        name,
+        "]\n",
+        "active = animpoint@",
+        name,
+        "\n\n",
+        "[animpoint@",
+        name,
+        "]\n",
+        "meet = meet@generic_animpoint\n",
+        "cover_name = ",
+        name,
+        "\n"
+      }
+
+      if smart.safe_restr and safe_job_in_restrictor(smart, smart.safe_restr, name) then
+        parts[#parts + 1] = "invulnerable = {=npc_in_zone("
+        parts[#parts + 1] = smart.safe_restr
+        parts[#parts + 1] = ")} true\n"
+      end
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      if
+        smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone and
+          safe_job_in_restrictor(smart, smart.base_on_actor_control.ignore_zone, name)
+       then
+        parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+        parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+        parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
+    end
+    i = i + 1
+  end
+
+  -- surge animpoints
+  i = 1
+  while se_smart_cover and se_smart_cover.registered_smartcovers and
+    se_smart_cover.registered_smartcovers[gname .. "_surge_animpoint_" .. i] ~= nil do
+    name = gname .. "_surge_animpoint_" .. i
+    local sc_obj = se_smart_cover.registered_smartcovers[name]
+    local sc_sheer = false
+    if #stalker_jobs > 0 and smart and smart.is_on_actor_level and level and
+        type(level.is_sheer_island) == "function" and
+        (type(sc_obj) == "table" or type(sc_obj) == "userdata") then
+      local ok_sc, sc_lv = pcall(function() return sc_obj.m_level_vertex_id end)
+      sc_sheer = ok_sc and type(sc_lv) == "number" and
+        sc_lv < (MAX_U32_TYPE_SIZE or 4294967295) and
+        level.is_sheer_island(sc_lv) == true
+    end
+    if not sc_sheer then
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 8})
+
+    if ltx then
+      local parts = {
+        "\n\n[logic@",
+        name,
+        "]\n",
+        "active = animpoint@",
+        name,
+        "\n\n",
+        "[animpoint@",
+        name,
+        "]\n",
+        "meet = meet@generic_animpoint\n",
+        "cover_name = ",
+        name,
+        "\n"
+      }
+
+      if smart.safe_restr and safe_job_in_restrictor(smart, smart.safe_restr, name) then
+        parts[#parts + 1] = "invulnerable = {=npc_in_zone("
+        parts[#parts + 1] = smart.safe_restr
+        parts[#parts + 1] = ")} true\n"
+      end
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      if
+        smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone and
+          safe_job_in_restrictor(smart, smart.base_on_actor_control.ignore_zone, name)
+       then
+        parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+        parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+        parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
+    end
+    i = i + 1
+  end
+end
+
+local function init_guard_jobs(smart, stalker_jobs, gname)
+  local g_tostring = tostring
+  local name
+  local i = 1
+
+  while utils.level_patrol_path_exists(gname .. "_guard_" .. i .. "_walk") do
+    name = gname .. "_guard_" .. i .. "_walk"
+    if #stalker_jobs == 0 or not is_patrol_sheer_island(name, smart) then
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 9})
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@follower_" .. name, job_type_id = 10})
+
+    if ltx then
+      local guard_timeout = math.random(20000, 21000)
+
+      -- Main guard job
+      local parts = {
+        "\n\n[logic@",
+        name,
+        "]\n",
+        "active = walker@",
+        name,
+        "\n\n",
+        "[walker@",
+        name,
+        "]\n",
+        "meet = meet@generic_lager\n",
+        "sound_idle = state\n",
+        "path_walk = guard_",
+        g_tostring(i),
+        "_walk\n"
+      }
+
+      if utils.level_patrol_path_exists(gname .. "_guard_" .. i .. "_look") then
+        parts[#parts + 1] = "path_look = guard_"
+        parts[#parts + 1] = g_tostring(i)
+        parts[#parts + 1] = "_look\n"
+      end
+
+      if smart.safe_restr and safe_job_in_restrictor(smart, smart.safe_restr, name) then
+        parts[#parts + 1] = "invulnerable = {=npc_in_zone("
+        parts[#parts + 1] = smart.safe_restr
+        parts[#parts + 1] = ")} true\n"
+      end
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      if
+        smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone and
+          safe_job_in_restrictor(smart, smart.base_on_actor_control.ignore_zone, name)
+       then
+        parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+        parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+        parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+
+      -- Walker1 section
+      parts = {
+        "\n\n[walker1@",
+        name,
+        "]\n",
+        "meet = meet@generic_lager\n",
+        "path_walk = guard_",
+        g_tostring(i),
+        "_walk\n",
+        "def_state_standing = wait_na\n"
+      }
+
+      if utils.level_patrol_path_exists(gname .. "_guard_" .. i .. "_look") then
+        parts[#parts + 1] = "path_look = guard_"
+        parts[#parts + 1] = g_tostring(i)
+        parts[#parts + 1] = "_look\n"
+      end
+
+      if smart.safe_restr and safe_job_in_restrictor(smart, smart.safe_restr, name) then
+        parts[#parts + 1] = "invulnerable = {=npc_in_zone("
+        parts[#parts + 1] = smart.safe_restr
+        parts[#parts + 1] = ")} true\n"
+      end
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      if
+        smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone and
+          safe_job_in_restrictor(smart, smart.base_on_actor_control.ignore_zone, name)
+       then
+        parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+        parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+        parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+
+      -- Remark section
+      parts = {
+        "\n\n[remark@",
+        name,
+        "]\n",
+        "anim = wait_na\n",
+        "target = job | logic@follower_",
+        name,
+        ", ",
+        gname,
+        "\n"
+      }
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+
+      -- Follower logic
+      parts = {
+        "\n\n[logic@follower_",
+        name,
+        "]\n",
+        "active = walker@follow_",
+        name,
+        "\n\n",
+        "[walker@follow_",
+        name,
+        "]\n",
+        "meet = meet@generic_lager\n",
+        "path_walk = guard_",
+        g_tostring(i),
+        "_walk\n",
+        "on_info = {=dist_to_obj_on_job_le(logic@",
+        name,
+        ":4)} remark@follower_",
+        name,
+        "\n"
+      }
+
+      if utils.level_patrol_path_exists(gname .. "_guard_" .. i .. "_look") then
+        parts[#parts + 1] = "path_look = guard_"
+        parts[#parts + 1] = g_tostring(i)
+        parts[#parts + 1] = "_look\n"
+      end
+
+      if smart.safe_restr and safe_job_in_restrictor(smart, smart.safe_restr, name) then
+        parts[#parts + 1] = "invulnerable = {=npc_in_zone("
+        parts[#parts + 1] = smart.safe_restr
+        parts[#parts + 1] = ")} true\n"
+      end
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+
+      -- Follower remark with FIXED timer line
+      parts = {
+        "\n\n[remark@follower_",
+        name,
+        "]\n",
+        "anim = wait_na\n",
+        "target = job | logic@",
+        name,
+        ", ",
+        gname,
+        "\n",
+        "on_timer = ",
+        g_tostring(guard_timeout),
+        " | %=switch_to_desired_job%\n",
+        "on_info = {!dist_to_obj_on_job_le(logic@",
+        name,
+        ":4)} walker@follow_",
+        name,
+        "\n"
+      }
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
+    end
+    i = i + 1
+  end
+end
+
+local function init_sniper_jobs(smart, stalker_jobs, gname)
+  local name, ptr, wp_prop, radius, state
+  local i = 1
+
+  while utils.level_patrol_path_exists(gname .. "_sniper_" .. i .. "_walk") do
+    name = gname .. "_sniper_" .. i .. "_walk"
+    if #stalker_jobs == 0 or not is_patrol_sheer_island(name, smart) then
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 11})
+
+    if ltx then
+      ptr = patrol(name)
+      -- FIX 5: Added nil check for ptr
+      if ptr then
+        wp_prop = utils.parse_waypoint_data(name, ptr:flags(0), ptr:name(0))
+        state = (wp_prop and wp_prop.state == "stand") and "threat" or "guard"
+        radius = (wp_prop and wp_prop.radius) or 10
+
+        local parts = {
+          "\n\n[logic@",
+          name,
+          "]\n",
+          "active = camper@",
+          name,
+          "\n\n",
+          "[camper@",
+          name,
+          "]\n",
+          "meet = meet@generic_lager\n",
+          "path_walk = sniper_",
+          tostring(i),
+          "_walk\n",
+          "sniper = true\n",
+          "radius = ",
+          tostring(radius),
+          "\n",
+          "def_state_campering = ",
+          state,
+          "\n",
+          "def_state_campering_fire = hide_fire\n",
+          -- без тревоги пост стоит спокойно и осматривает сектор, а не сидит наизготовку за укрытием
+          "scan_state = guard_na\n"
+        }
+
+        if utils.level_patrol_path_exists(gname .. "_sniper_" .. i .. "_look") then
+          parts[#parts + 1] = "path_look = sniper_"
+          parts[#parts + 1] = tostring(i)
+          parts[#parts + 1] = "_look\n"
+        end
+
+        if smart.safe_restr and safe_job_in_restrictor(smart, smart.safe_restr, name) then
+          parts[#parts + 1] = "invulnerable = {=npc_in_zone("
+          parts[#parts + 1] = smart.safe_restr
+          parts[#parts + 1] = ")} true\n"
+        end
+
+        if
+          smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone and
+            safe_job_in_restrictor(smart, smart.base_on_actor_control.ignore_zone, name)
+         then
+          parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+          parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+          parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+        end
+
+        ltx = ltx .. build_ltx_string(parts)
+      end
+    end
+    end
+    i = i + 1
+  end
+end
+
+local function init_camper_jobs(smart, stalker_jobs, gname)
+  local name, ptr, wp_prop, radius, state
+  local i = 1
+
+  while utils.level_patrol_path_exists(gname .. "_camper_" .. i .. "_walk") do
+    name = gname .. "_camper_" .. i .. "_walk"
+    if #stalker_jobs == 0 or not is_patrol_sheer_island(name, smart) then
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 12})
+
+    if ltx then
+      ptr = patrol(name)
+      -- FIX 5: Added nil check for ptr
+      if ptr then
+        wp_prop = utils.parse_waypoint_data(name, ptr:flags(0), ptr:name(0))
+        state = (wp_prop and wp_prop.state == "stand") and "threat" or "guard"
+        radius = (wp_prop and wp_prop.radius) or 10
+
+        local parts = {
+          "\n\n[logic@",
+          name,
+          "]\n",
+          "active = camper@",
+          name,
+          "\n\n",
+          "[camper@",
+          name,
+          "]\n",
+          "meet = meet@generic_lager\n",
+          "radius = ",
+          tostring(radius),
+          "\n",
+          "path_walk = camper_",
+          tostring(i),
+          "_walk\n",
+          "def_state_moving = rush\n",
+          "def_state_campering = ",
+          state,
+          "\n",
+          "def_state_campering_fire = hide_fire\n"
+        }
+
+        if utils.level_patrol_path_exists(gname .. "_camper_" .. i .. "_look") then
+          parts[#parts + 1] = "path_look = camper_"
+          parts[#parts + 1] = tostring(i)
+          parts[#parts + 1] = "_look\n"
+        end
+
+        if smart.safe_restr and safe_job_in_restrictor(smart, smart.safe_restr, name) then
+          parts[#parts + 1] = "invulnerable = {=npc_in_zone("
+          parts[#parts + 1] = smart.safe_restr
+          parts[#parts + 1] = ")} true\n"
+        end
+
+        if
+          smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone and
+            safe_job_in_restrictor(smart, smart.base_on_actor_control.ignore_zone, name)
+         then
+          parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+          parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+          parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+        end
+
+        ltx = ltx .. build_ltx_string(parts)
+      end
+    end
+    end
+    i = i + 1
+  end
+end
+
+local function init_beh_jobs(smart, stalker_jobs, gname)
+  if not beh_ini then
+    return
+  end
+
+  local name
+  local i = 1
+
+  while beh_ini:section_exist(gname .. "_beh_" .. i) do
+    name = gname .. "_beh_" .. i
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 13})
+
+    if ltx then
+      local parts = {
+        "\n\n[logic@",
+        name,
+        "]\n",
+        "active = beh@",
+        name,
+        "\n\n",
+        "[beh@",
+        name,
+        "]\n",
+        "meet = meet@generic_lager\n"
+      }
+
+      local _root = beh_ini:collect_section(name)
+      for key, val in pairs(_root) do
+        parts[#parts + 1] = key
+        parts[#parts + 1] = " = "
+        parts[#parts + 1] = val
+        parts[#parts + 1] = "\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
+    i = i + 1
+  end
+
+  -- Beh Surge
+  i = 1
+  while beh_ini:section_exist(gname .. "_beh_surge_" .. i) do
+    name = gname .. "_beh_surge_" .. i
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 14})
+
+    if ltx then
+      local parts = {
+        "\n\n[logic@",
+        name,
+        "]\n",
+        "active = beh@",
+        name,
+        "\n\n",
+        "[beh@",
+        name,
+        "]\n",
+        "meet = meet@generic_lager\n"
+      }
+
+      local _root = beh_ini:collect_section(name)
+      for key, val in pairs(_root) do
+        parts[#parts + 1] = key
+        parts[#parts + 1] = " = "
+        parts[#parts + 1] = val
+        parts[#parts + 1] = "\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
+    i = i + 1
+  end
+
+  -- Beh Trader
+  i = 1
+  while beh_ini:section_exist(gname .. "_beh_trade_" .. i) do
+    name = gname .. "_beh_trade_" .. i
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 15})
+
+    if ltx then
+      local parts = {
+        "\n\n[logic@",
+        name,
+        "]\n",
+        "active = beh@",
+        name,
+        "\n\n",
+        "[beh@",
+        name,
+        "]\n",
+        "meet = meet@generic_lager\n"
+      }
+
+      local _root = beh_ini:collect_section(name)
+      for key, val in pairs(_root) do
+        parts[#parts + 1] = key
+        parts[#parts + 1] = " = "
+        parts[#parts + 1] = val
+        parts[#parts + 1] = "\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
+    i = i + 1
+  end
+end
+
+-- Часовые (gw_squad_combat.sentry_settings): первые пришедшие на точку встают в круговое охранение - каждый в
+-- свой сектор вокруг центра, лицом наружу; остальные - к костру. Приоритет выше анимточек, брожения и костров,
+-- ниже снайперов, охраны и патрулей. Добавляются, только если своих караульных работ у точки меньше нужного
+local props_ini
+local WATCH_JOB_TYPES = {[6] = true, [9] = true, [11] = true, [12] = true} -- patrol, guard, sniper, camper
+
+local function init_sentry_jobs(smart, stalker_jobs, gname)
+  local cfg = gw_squad_combat.sentry_settings()
+  if not cfg then
+    return
+  end
+
+  props_ini = props_ini or ini_file("misc\\simulation_objects_props.ltx")
+  local is_base = props_ini:section_exist(gname) and (props_ini:r_float_ex(gname, "base") or 0) > 0
+  local count = is_base and cfg.base or cfg.point
+  if not is_base and smart.max_population and smart.max_population >= 3 then
+    count = count + 1
+  end
+  for i = 1, #stalker_jobs do
+    if WATCH_JOB_TYPES[stalker_jobs[i].job_type_id] then
+      count = count - 1
+    end
+  end
+  if smart.is_on_actor_level then
+    gw_squad_combat.log("smart %s: %s sentry jobs%s", gname, math.max(count, 0), is_base and " (base)" or "")
+  end
+
+  local name
+  for i = 1, count do
+    name = gname .. "_sentry_" .. i
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 20})
+
+    if ltx then
+      local parts = {
+        "\n[logic@",
+        name,
+        "]\n",
+        "active = cover@",
+        name,
+        "\n\n",
+        "[cover@",
+        name,
+        "]\n",
+        "meet = meet@generic_lager\n",
+        "sound_idle = state\n",
+        "smart = ",
+        gname,
+        "\n",
+        "radius_min = ",
+        tostring(cfg.radius_min),
+        "\n",
+        "radius_max = ",
+        tostring(cfg.radius_max),
+        "\n",
+        "sector = ",
+        tostring(i),
+        "\n",
+        "sectors = ",
+        tostring(count),
+        "\n",
+        "use_attack_direction = false\n",
+        "anim = guard_chasovoy\n"
+      }
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      if smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone then
+        parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+        parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+        parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
+  end
+end
+
+local function init_monster_jobs(smart, monster_jobs, gname)
+  local name
+  -- FIX 3: Added nil check for smart.max_population
+  local max_jobs = smart.max_population and smart.max_population > 0 and smart.max_population * 4 or 1
+
+  for i = 1, max_jobs do
+    name = gname .. "_home_" .. i
+    rawset(monster_jobs, #monster_jobs + 1, {section = "logic@" .. name, job_type_id = 16})
+
+    if ltx then
+      local parts = {
+        "\n\n[logic@",
+        name,
+        "]\n",
+        "active = mob_home@",
+        name,
+        "\n\n",
+        "[mob_home@",
+        name,
+        "]\n",
+        "gulag_point = true\n",
+        "home_min_radius = 10\n",
+        "home_mid_radius = 20\n",
+        "home_max_radius = 30\n"
+      }
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
+  end
+end
+
+local function init_heli_move_jobs(smart, heli_jobs, gname)
+  local name
+  local i = 1
+
+  while utils.level_patrol_path_exists(gname .. "_heli_" .. i .. "_fly") do
+    name = gname .. "_heli_" .. i .. "_fly"
+    rawset(heli_jobs, #heli_jobs + 1, {section = "logic@" .. name, job_type_id = 17})
+
+    if ltx then
+      local parts = {
+        "\n\n[logic@",
+        name,
+        "]\n",
+        "active = heli_move@",
+        name,
+        "\n\n",
+        "[heli_move@",
+        name,
+        "]\n",
+        "path_move         = heli_",
+        tostring(i),
+        "_fly\n",
+        "defend_job        = true\n",
+        "defend_job_radius = 50\n",
+        "engine_sound      = true\n",
+        "show_health       = false\n",
+        "fire_trail        = false\n",
+        "immortal          = false\n",
+        "mute              = false\n"
+      }
+
+      if utils.level_patrol_path_exists(gname .. "_heli_" .. i .. "_fly_look") then
+        parts[#parts + 1] = "path_look = heli_"
+        parts[#parts + 1] = tostring(i)
+        parts[#parts + 1] = "_fly_look\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
+    i = i + 1
+  end
+end
+
+local function init_heli_hide_jobs(smart, heli_jobs, gname)
+  local name
+  local gg = game_graph()
+  local sim = alife()
+  -- FIX 8: Added safety checks for level name
+  local level_name = "unknown"
+  if smart and smart.m_game_vertex_id then
+    local vertex = gg:vertex(smart.m_game_vertex_id)
+    if vertex then
+      level_name = sim:level_name(vertex:level_id()) or "unknown"
+    end
+  end
+
+  if ltx then
+    local parts = {
+      "\n\n[heli_move@hide]\n",
+      "path_move          = ",
+      level_name,
+      "_heli_hide\n",
+      "retreat_mode       = 2\n",
+      "max_velocity       = 60\n",
+      "max_mgun_dist      = 100\n",
+      "max_rocket_dist    = 100\n",
+      "min_mgun_dist      = 20\n",
+      "min_rocket_dist    = 50\n",
+      "use_rocket         = false\n",
+      "use_mgun           = false\n",
+      "engine_sound       = false\n",
+      "show_health        = false\n",
+      "fire_trail         = false\n",
+      "immortal           = true\n",
+      "mute               = true\n"
+    }
+
+    ltx = ltx .. build_ltx_string(parts)
+  end
+
+  -- Heli hide jobs (only one needed)
+  name = gname .. "_heli_1_hide"
+  rawset(heli_jobs, #heli_jobs + 1, {section = "logic@" .. name, job_type_id = 18})
+
+  if ltx then
+    local parts = {
+      "\n\n[logic@",
+      name,
+      "]\n",
+      "active = heli_move@",
+      name,
+      "\n\n",
+      "[heli_move@",
+      name,
+      "]\n",
+      "path_move          = ",
+      level_name,
+      "_goto_hide\n",
+      "retreat_mode       = 1\n",
+      "max_velocity       = 60\n",
+      "max_mgun_dist      = 100\n",
+      "max_rocket_dist    = 100\n",
+      "min_mgun_dist      = 20\n",
+      "min_rocket_dist    = 50\n",
+      "use_rocket         = true\n",
+      "use_mgun           = true\n",
+      "engine_sound       = true\n",
+      "show_health        = false\n",
+      "fire_trail         = false\n",
+      "on_info            = {=heli_dist_to_max_bounding_le(3)} heli_move@hide\n"
+    }
+
+    ltx = ltx .. build_ltx_string(parts)
+  end
+end
+
+local function init_heli_move_point_jobs(smart, heli_jobs, gname)
+  local name = gname .. "_heli_1_point"
+
+  if not utils.level_patrol_path_exists(name) then
+    return
+  end
+
+  rawset(heli_jobs, #heli_jobs + 1, {section = "logic@" .. name, job_type_id = 19})
+
+  if ltx then
+    local parts = {
+      "\n\n[logic@",
+      name,
+      "]\n",
+      "active = heli_move@",
+      name,
+      "\n\n",
+      "[heli_move@",
+      name,
+      "]\n",
+      "path_move          = heli_1_point\n",
+      "max_velocity       = 60\n",
+      "max_mgun_dist      = 100\n",
+      "max_rocket_dist    = 100\n",
+      "min_mgun_dist      = 20\n",
+      "min_rocket_dist    = 50\n",
+      "use_rocket         = true\n",
+      "use_mgun           = true\n",
+      "engine_sound       = true\n",
+      "show_health        = false\n",
+      "fire_trail         = false\n",
+      "immortal           = false\n",
+      "mute               = false\n"
+    }
+
+    if utils.level_patrol_path_exists(gname .. "_heli_1_point_look") then
+      parts[#parts + 1] = "path_look = heli_1_point_look\n"
+    end
+
+    if smart.safe_restr and safe_job_in_restrictor(smart, smart.safe_restr, name) then
+      parts[#parts + 1] = "invulnerable = {=npc_in_zone("
+      parts[#parts + 1] = smart.safe_restr
+      parts[#parts + 1] = ")} true\n"
+    end
+
+    if
+      smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone and
+        safe_job_in_restrictor(smart, smart.base_on_actor_control.ignore_zone, name)
+     then
+      parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+      parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+      parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+    end
+
+    ltx = ltx .. build_ltx_string(parts)
+  end
+end
+
+local function add_exclusive_job(smart, sect, work_field, smart_ini, job_table)
+  local g_rawset = rawset
+  -- FIX 7: Added nil check for smart_ini
+  if not smart_ini then
+    return
+  end
+
+  local work = smart_ini:r_string_ex(sect, work_field)
+  if not work then
+    return
+  end
+
+  local ini_path = "scripts\\" .. work
+  local fs = getFS()
+  if fs:exist("$game_config$", ini_path) == nil then
+    printf("there is no configuration file [%s]", ini_path)
+    return
+  end
+
+  local job_ini_file = ini_file(ini_path)
+  local lsec = "logic@" .. work_field
+
+  local new_prior = job_ini_file:r_float_ex(lsec, "prior") or 100
+  local job_suitable = job_ini_file:r_string_ex(lsec, "suitable") or "true"
+  local is_monster = job_ini_file:r_bool_ex(lsec, "monster_job", false)
+  local is_heli = job_ini_file:r_bool_ex(lsec, "heli_job", false)
+  local prefix = job_ini_file:r_string_ex(lsec, "prefix_name")
+  local active_section = job_ini_file:r_string_ex(lsec, "active") or "nil"
+  local scheme = utils.get_scheme_by_section(active_section)
+  local job_type = job_type_by_scheme[scheme]
+
+  if not job_type then
+    utils.warn(
+      "gulag_general.add_exclusive_job(): Invalid job_type! smart=%s job_type = %s scheme = %s active_section=[%s] job=%s sect=%s lsec=[%s] ini_path=[%s]",
+      smart:name(),
+      job_type,
+      scheme,
+      active_section,
+      work,
+      sect,
+      lsec,
+      ini_path
+    )
+    return
+  end
+
+  if scheme == "mob_home" then
+    if job_ini_file:r_bool_ex(active_section, "gulag_point", false) then
+      job_type = "point_job"
+    end
+  end
+
+  -- Места отдыха точки (анимточки у костра, prior 45 почти у всех точек) - для любого, без условия suitable:
+  -- после постов (снайперы, кемперы, патрули, охрана, часовые), иначе пришедшие первыми садились к костру.
+  -- Работы для определённых NPC (suitable) и особые (prior выше 100) - как были
+  local has_suitable = job_ini_file:line_exist(lsec, "suitable")
+  local rest_prior = scheme == "animpoint" and gw_squad_combat.rest_prior()
+  if rest_prior and new_prior > rest_prior and new_prior <= 100 and not has_suitable then
+    new_prior = rest_prior
+  end
+
+  if not job_suitable then
+    local new_job = {
+      section = lsec,
+      ini_path = ini_path,
+      ltx = job_ini_file,
+      job_type = job_type,
+      prior = new_prior,
+      prefix_name = prefix,
+      exclusive = true,
+      has_suitable = has_suitable,
+      scheme = scheme
+    }
+    if is_monster then
+      g_rawset(smart.monster_jobs, #smart.monster_jobs + 1, new_job)
+    elseif is_heli then
+      g_rawset(smart.heli_jobs, #smart.heli_jobs + 1, new_job)
+    else
+      g_rawset(smart.stalker_jobs, #smart.stalker_jobs + 1, new_job)
+    end
+    return
+  end
+
+  local condlist = xr_logic.parse_condlist(smart, lsec, "suitable", job_suitable)
+
+  local new_job = {
+    section = lsec,
+    ini_path = ini_path,
+    ltx = job_ini_file,
+    job_type = job_type,
+    prior = new_prior,
+    precondition_params = {condlist = condlist},
+    precondition_function = precond_exclusive,
+    prefix_name = prefix,
+    exclusive = true,
+    has_suitable = has_suitable,
+    scheme = scheme
+  }
+  if is_monster then
+    g_rawset(smart.monster_jobs, #smart.monster_jobs + 1, new_job)
+  elseif is_heli then
+    g_rawset(smart.heli_jobs, #smart.heli_jobs + 1, new_job)
+  else
+    g_rawset(smart.stalker_jobs, #smart.stalker_jobs + 1, new_job)
+  end
+end
+
+---------------------------------------------------------------------------------------
+-- LOAD SMART JOBS
+-- called in smart_terrain.script
+---------------------------------------------------------------------------------------
+function load_job(smart)
+  ids = 0
+
+  if not beh_ini then
+    beh_ini = ini_file_ex("beh_gulag_jobs.ltx")
+  end
+
+  local gname = smart:name()
+
+  local header_parts = {
+    "[meet@generic_lager]\n",
+    "close_distance                 = {=is_wounded} 0, {!is_squad_commander} 0, {!after_first_meet !actor_friend =actor_has_weapon} 3, 3\n",
+    "close_anim                     = {=is_wounded} nil, {!is_squad_commander} nil, {=actor_has_weapon} nil, talk_default\n",
+    "close_snd_hello                = {=is_wounded} nil, {!is_squad_commander} nil, {=actor_enemy} nil, {!after_first_meet !actor_friend =actor_has_weapon} meet_stop, meet_hello\n",
+    "close_snd_bye                  = nil\n",
+    "close_victim                   = {=is_wounded} nil, {!is_squad_commander} nil, actor\n",
+    "far_distance                   = {=is_wounded} 0, {!is_squad_commander} 0, {!after_first_meet !actor_friend =actor_has_weapon} 10, 5\n",
+    "far_anim                       = {=is_wounded} nil, {!is_squad_commander} nil, {!after_first_meet !actor_friend =actor_has_weapon} threat_na, nil\n",
+    "far_snd                        = {=is_wounded} nil, {!is_squad_commander} nil, {=actor_enemy} nil, {!after_first_meet !actor_friend =actor_has_weapon} meet_hide_weapon, meet_wait\n",
+    "far_victim                     = {=is_wounded} nil, {!is_squad_commander} nil, actor\n",
+    "use                            = {=is_wounded} false, {=npc_same_community_as_actor =dist_to_actor_le(3)} true, {=actor_enemy} false, {=dist_to_actor_le(3)} true, false\n",
+    "snd_on_use                     = {=is_wounded} nil, {=actor_enemy} nil, {!is_squad_commander} meet_use_no_talk_leader,  {=has_enemy} meet_use_no_fight, {=dist_to_actor_le(3)} meet_use_no_default, nil\n",
+    "meet_dialog                    = nil\n",
+    "abuse                          = {=has_enemy} false, true\n",
+    "trade_enable                   = {!is_factions_enemies} true, {=actor_enemy} false, true\n",
+    "allow_break                    = true\n",
+    "use_text                       = nil\n\n",
+    "[meet@generic_animpoint]\n",
+    "close_distance                 = 0\n",
+    "close_anim                     = {!is_squad_commander} nil, nil\n",
+    "close_snd_hello                = {!is_squad_commander} nil, nil\n",
+    "close_snd_bye                  = {!is_squad_commander} nil, nil\n",
+    "close_victim                   = {!is_squad_commander} nil, nil\n",
+    "far_distance                   = 0\n",
+    "far_anim                       = nil\n",
+    "far_snd                        = nil\n",
+    "far_victim                     = nil\n",
+    "use                            = {=is_wounded} false, {=npc_same_community_as_actor =dist_to_actor_le(3)} true, {=actor_enemy} false, {=dist_to_actor_le(3)} true, false\n",
+    "snd_on_use                     = {=is_wounded} nil, {=actor_enemy} nil, {!is_squad_commander} meet_use_no_talk_leader,  {=has_enemy} meet_use_no_fight, {=dist_to_actor_le(3)} meet_use_no_default, nil\n",
+    "meet_dialog                    = nil\n",
+    "abuse                          = {=has_enemy} false, true\n",
+    "trade_enable                   = true\n",
+    "allow_break                    = true\n",
+    "meet_on_talking                = true\n",
+    "use_text                       = nil\n"
+  }
+
+  ltx = build_ltx_string(header_parts)
+
+  local stalker_jobs = {}
+  local monster_jobs = {}
+  local heli_jobs = {}
+
+  init_heli_move_jobs(smart, heli_jobs, gname)
+  init_heli_move_point_jobs(smart, heli_jobs, gname)
+  init_heli_hide_jobs(smart, heli_jobs, gname)
+
+  init_campfire_point_jobs(smart, stalker_jobs, gname)
+  init_generic_point_jobs(smart, stalker_jobs, gname)
+  init_surge_jobs(smart, stalker_jobs, gname)
+  init_sleep_jobs(smart, stalker_jobs, gname)
+  init_collector_jobs(smart, stalker_jobs, gname)
+  init_walker_jobs(smart, stalker_jobs, gname)
+  init_patrol_jobs(smart, stalker_jobs, gname)
+  init_animpoint_jobs(smart, stalker_jobs, gname)
+  init_guard_jobs(smart, stalker_jobs, gname)
+  init_sniper_jobs(smart, stalker_jobs, gname)
+  init_camper_jobs(smart, stalker_jobs, gname)
+  init_beh_jobs(smart, stalker_jobs, gname)
+  init_sentry_jobs(smart, stalker_jobs, gname)
+
+  init_monster_jobs(smart, monster_jobs, gname)
+
+  smart.stalker_jobs = stalker_jobs
+  smart.monster_jobs = monster_jobs
+  smart.heli_jobs = heli_jobs
+
+  local smart_ini = smart.ini
+  -- FIX 7: Added nil check for smart_ini
+  if smart_ini and smart_ini:section_exist("smart_terrain") then
+    if smart_ini:section_exist("exclusive") then
+      local n = smart_ini:line_count("exclusive")
+      for i = 0, n - 1 do
+        local result, id, value = smart_ini:r_line("exclusive", i, "", "")
+        add_exclusive_job(smart, "exclusive", id, smart_ini, {})
+      end
+    else
+      local num = 1
+      while smart_ini:line_exist("smart_terrain", "work" .. num) do
+        add_exclusive_job(smart, "smart_terrain", "work" .. num, smart_ini, {})
+        num = num + 1
+      end
+    end
+  end
+
+  table.sort(
+    smart.stalker_jobs,
+    function(a, b)
+      return get_job_prior(a) > get_job_prior(b)
+    end
+  )
+  table.sort(
+    smart.monster_jobs,
+    function(a, b)
+      return get_job_prior(a) > get_job_prior(b)
+    end
+  )
+  table.sort(
+    smart.heli_jobs,
+    function(a, b)
+      return get_job_prior(a) > get_job_prior(b)
+    end
+  )
+
+  if ltx then
+    -- FIX 4: Initialize db.dynamic_ltx table if it doesn't exist
+    if not db.dynamic_ltx then
+      db.dynamic_ltx = {}
+    end
+    db.dynamic_ltx[gname] = create_ini_file(ltx)
+    smart.ltx = db.dynamic_ltx[gname]
+    smart.ltx_name = "*" .. gname
+  end
+end

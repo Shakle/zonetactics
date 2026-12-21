@@ -1,0 +1,226 @@
+-- Пополнение отрядов на своих точках. Рядовой отряд, который стоит на точке своей
+-- группировки и минуту не воюет (CALM_MS), добирает бойцов до
+-- штатного состава (sim_squad_scripted:full_size). Бой отряда или враги, идущие на точку, сбрасывают отсчёт. Только на уровне игрока; новые бойцы не появляются у него на глазах.
+-- 2026-11-14: "стоит на точке" больше не значит "прибыл" (командир в 26 м от центра, arrive_dist). Отряд, привязанный
+-- к своей точке (она его smart_id и он не уходит с неё), пополняется и не дойдя до центра - не дальше NEAR от него:
+-- после боя отряды оставались в 30-60 м от центра, и пополнение ждало, пока командир случайно зайдёт в круг
+-- (журнал 13 ноября: два отряда на "Заводе" простояли без боя 182 с вместо 60). Новички появляются у самого отряда
+-- (spawn_place, 2026-11-15); игрок рядом пополнению не мешает.
+-- Заодно отряд, который числит погибшего своим бойцом, отпускает его: ПДА показывал 4 бойца при одном живом
+-- (штатно погибшего убирает se_stalker:on_death; такой случай пишется в лог, чтобы найти причину).
+
+local CALM_MS = 60000
+local CHECK_MS = 5000
+local NEAR_SQR = 150 ^ 2
+local VERTEX_DISTANCE_SQR = 4 ^ 2
+local FALLBACK_DISTANCE_SQR = 20 ^ 2
+
+-- squad id -> {point_id, size, calm_since, fighting}
+local progress = {}
+local next_check = {}
+
+local function regular(squad)
+  if IsUniqSquad(squad) or IsLeaderSquad(squad) then return false end
+  local faction = squad:get_squad_community()
+  if not faction or faction == "zombied" or faction == "monster" or (is_squad_monster and is_squad_monster[squad.player_id]) then
+    return false
+  end
+  local section = squad:section_name()
+  return type(section) == "string" and section:find(faction .. "_sim_squad_", 1, true) == 1
+end
+
+local function live_commander(squad)
+  local id = squad.online and type(squad.commander_id) == "function" and squad:commander_id()
+  local store = id and db.storage[id]
+  local npc = store and store.object
+  return npc and npc:alive() and npc or nil
+end
+
+-- Точка своей группировки, к которой отряд привязан: стоит на ней или идёт именно к ней и уже рядом, а не уходит
+local function own_point(squad)
+  if not squad.smart_id then return nil end
+  local target = squad.assigned_target_id
+  if target and target ~= squad.smart_id and target ~= MAX_COUNT_ID_SIZE then return nil end
+  local smart = alife_object(squad.smart_id)
+  if not (IsSmart(smart) and smart.owning_faction == squad:get_squad_community()) then return nil end
+  if squad.current_action ~= 1 then
+    local commander = live_commander(squad)
+    local pos = commander and commander:position() or (not squad.online and squad.position)
+    if not (pos and smart.position and pos:distance_to_sqr(smart.position) <= NEAR_SQR) then return nil end
+  end
+  return smart
+end
+
+-- Непрерывный бой или угроза точке. Короткие контакты между проверками учитываются отдельно по времени события.
+local function fighting(squad, smart)
+  if (squad.sim_combat_manager and not squad.sim_combat_manager.disbanded) or squad.meta_combat_smart_id ~= nil then
+    return true
+  end
+  for k in squad:squad_members() do
+    local st = db.storage[k.id]
+    local npc = st and st.object
+    if npc and npc:alive() then
+      local enemy = npc:best_enemy()
+      if enemy and enemy:alive() and (IsStalker(enemy) or IsMonster(enemy) or enemy:id() == 0) and
+          not gw_squad_combat.enemy_forgotten(npc, enemy) then return true end
+      if gw_squad_combat.fighting_now(npc) and gw_squad_combat.get_role(k.id) ~= "sweep" then return true end
+    end
+  end
+  local board = SIMBOARD and SIMBOARD.smarts and SIMBOARD.smarts[smart.id]
+  local faction = squad:get_squad_community()
+  local gg = game_graph()
+  local smart_level = smart.m_game_vertex_id and gg:valid_vertex_id(smart.m_game_vertex_id) and
+    gg:vertex(smart.m_game_vertex_id):level_id() or alife():level_id()
+  for id in pairs(board and board.squads or {}) do
+    local other = id ~= squad.id and alife_object(id)
+    if IsSquad(other) and not other.__gw_released and
+        game_relations.is_factions_enemies(other:get_squad_community(), faction) and
+        gw_squad_roster.count(other) > 0 then
+      local same_lvl = not (other.m_game_vertex_id and gg:valid_vertex_id(other.m_game_vertex_id)) or
+        gg:vertex(other.m_game_vertex_id):level_id() == smart_level
+      local near = not (other.position and smart.position) or
+        other.position:distance_to_sqr(smart.position) <= NEAR_SQR
+      if same_lvl and near then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+-- Погибший, которого отряд всё ещё числит своим бойцом, уходит из отряда тем же путём, что при смерти
+local function release_dead_members(squad)
+  local dead = {}
+  for k in squad:squad_members() do
+    local st = db.storage[k.id]
+    local npc = st and st.object
+    local se = alife_object(k.id)
+    if (npc and not npc:alive()) or (se and type(se.alive) == "function" and not se:alive()) then
+      dead[#dead + 1] = se or {id = k.id}
+    end
+  end
+  for i = 1, #dead do
+    printf("[squad_check] squad %s: dead member %s was still listed, removed", squad:name(), dead[i].id)
+    squad:on_npc_death(dead[i], nil)
+  end
+end
+
+local function spawn_location(pos, lvid, gvid)
+  local graph = game_graph()
+  if not (pos and lvid and gvid and graph:valid_vertex_id(gvid) and
+      graph:vertex(gvid):level_id() == alife():level_id() and level.valid_vertex(lvid) and
+      pos:distance_to_sqr(level.vertex_position(lvid)) <= VERTEX_DISTANCE_SQR) then
+    return nil
+  end
+  return {pos = pos, lvid = lvid, gvid = gvid}
+end
+
+local function spawn_place(squad, smart)
+  if squad.online then
+    -- Серверный объект может хранить координаты прежнего лагеря, пока боец идёт на уровне.
+    -- Место и обе вершины берём у одного живого игрового объекта.
+    local npc = live_commander(squad)
+    if not npc then return nil end
+    local pos = npc:position()
+    if pos:distance_to_sqr(smart.position) > NEAR_SQR then return nil end
+    return spawn_location(pos, npc:level_vertex_id(), npc:game_vertex_id())
+  end
+
+  local commander = type(squad.commander_id) == "function" and alife_object(squad:commander_id())
+  if commander and commander.position and commander.position:distance_to_sqr(smart.position) <= NEAR_SQR then
+    local place = spawn_location(commander.position, commander.m_level_vertex_id, commander.m_game_vertex_id)
+    if place then return place end
+  end
+  if squad.position and squad.position:distance_to_sqr(smart.position) <= FALLBACK_DISTANCE_SQR then
+    return spawn_location(smart.position, smart.m_level_vertex_id, smart.m_game_vertex_id)
+  end
+end
+
+local function remaining_ms(squad, state, tg)
+  local calm_since = math.max(state.calm_since, gw_squad_combat.last_combat_at(squad))
+  return math.max(0, calm_since + CALM_MS - tg)
+end
+
+-- The PDA reads the same deadline as the simulation, without updating or spawning anything.
+function status(squad, living)
+  local state = progress[squad.id]
+  if not state or living <= 0 or living >= state.size or squad:get_squad_community() ~= sim_brain.actor_faction then
+    return nil
+  end
+  local smart = own_point(squad)
+  if not smart or smart.id ~= state.point_id then return nil end
+  if state.fighting then return GetString("st_sim_squad_refill_combat") end
+  local seconds = math.ceil(remaining_ms(squad, state, time_global()) / 1000)
+  if seconds > 0 then
+    return string.format(GetString("st_sim_squad_refill_timer"), math.floor(seconds / 60), seconds % 60)
+  end
+  return GetString("st_sim_squad_refill_waiting")
+end
+
+local function refill(squad, smart, size, place)
+  local before = squad:npc_count()
+  local ok, added = pcall(squad.reinforce_at_smart, squad, smart, size, place)
+  if not ok then
+    printf("[squad_refill] squad %s failed: %s", squad:name(), tostring(added))
+  elseif (added or 0) > 0 and squad:get_squad_community() == sim_brain.actor_faction then
+    printf("[squad_refill] squad %s at %s: %s -> %s after %s s without a fight", squad:name(), smart:name(), before,
+      squad:npc_count(), CALM_MS / 1000)
+  end
+end
+
+local function squad_on_update(squad)
+  if not (IsSquad(squad) and not squad.__gw_released) then return end
+  local tg = time_global()
+  if tg < (next_check[squad.id] or 0) then return end
+  next_check[squad.id] = tg + CHECK_MS
+  if not regular(squad) then
+    progress[squad.id] = nil
+    return
+  end
+  if squad.online then release_dead_members(squad) end
+  if squad.__gw_released then return end
+  local gg = game_graph()
+  if not (gg:valid_vertex_id(squad.m_game_vertex_id) and gg:vertex(squad.m_game_vertex_id):level_id() == alife():level_id()) then
+    progress[squad.id] = nil
+    return
+  end
+  local smart = own_point(squad)
+  local size = smart and squad:full_size()
+  local count = size and squad:npc_count()
+  if not size or count <= 0 or count >= size then
+    progress[squad.id] = nil
+    return
+  end
+  local state = progress[squad.id]
+  if not state or state.point_id ~= smart.id then
+    state = {point_id = smart.id, calm_since = tg}
+    progress[squad.id] = state
+  end
+  state.size = size
+  if fighting(squad, smart) then
+    state.fighting = true
+    return
+  end
+  if state.fighting then
+    state.fighting, state.calm_since = nil, tg
+  end
+  if remaining_ms(squad, state, tg) == 0 then
+    local place = spawn_place(squad, smart)
+    if not place then return end
+    refill(squad, smart, size, place)
+    if squad:npc_count() >= size then progress[squad.id] = nil end
+  end
+end
+
+local function squad_on_remove(squad)
+  if squad and squad.id then
+    progress[squad.id], next_check[squad.id] = nil, nil
+  end
+end
+
+function on_game_start()
+  progress, next_check = {}, {}
+  RegisterScriptCallback("squad_on_update", squad_on_update)
+  RegisterScriptCallback("squad_on_remove", squad_on_remove)
+  RegisterScriptCallback("squad_on_unregister", squad_on_remove)
+end

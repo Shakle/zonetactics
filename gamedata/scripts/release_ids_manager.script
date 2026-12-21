@@ -1,0 +1,280 @@
+local timer = nil
+local releaser_timefactor = 600
+local max_safe_release_per_tick = 32
+local max_squad_remove_per_tick = 8
+local max_meta_remove_per_tick = 24
+local pending_squad_removals = {}
+local pending_squad_removal_lookup = {}
+-- Sarcophagus (24), Monolith Control (25), Warlab (26) stay in sim_tables.labs for
+-- Campfire Save Mode and underground forced-online, but their defenders must never be wiped.
+local protected_lab_levels = {
+  [24] = true,
+  [25] = true,
+  [26] = true
+}
+
+local function queue_squad_removal(squad)
+  if not IsSquad(squad) or IsUniqSquad(squad) then
+    return
+  end
+
+  local squad_id = squad.id
+  if squad_id == nil or pending_squad_removal_lookup[squad_id] then
+    return
+  end
+
+  pending_squad_removal_lookup[squad_id] = true
+  pending_squad_removals[#pending_squad_removals + 1] = squad_id
+end
+
+local function process_pending_squad_removals(max_per_tick)
+  local budget = max_per_tick or max_squad_remove_per_tick
+  local processed = 0
+
+  while processed < budget and #pending_squad_removals > 0 do
+    local squad_id = table.remove(pending_squad_removals)
+    pending_squad_removal_lookup[squad_id] = nil
+
+    local squad = alife_object(squad_id)
+    if IsSquad(squad) and not IsUniqSquad(squad) then
+      sim_squad.remove_squad(squad)
+    end
+
+    processed = processed + 1
+  end
+
+  return #pending_squad_removals > 0
+end
+
+local function remove_meta_entries_from_smart(smart, limit)
+  if
+    not IsSmart(smart) or not sim_garrison_pack or not sim_garrison_pack.get_meta_entries or
+      not sim_garrison_pack.remove_meta_entry
+   then
+    return 0
+  end
+
+  local removed = 0
+  local meta = sim_garrison_pack.get_meta_entries(smart.id)
+
+  for i = #meta, 1, -1 do
+    if removed >= limit then
+      break
+    end
+
+    local entry = meta[i]
+    if not sim_garrison_pack.is_combat_meta_entry or sim_garrison_pack.is_combat_meta_entry(entry) then
+      if sim_garrison_pack.remove_meta_entry(smart, i) then
+        removed = removed + 1
+      end
+    end
+  end
+
+  if removed < limit then
+    meta = sim_garrison_pack.get_meta_entries(smart.id)
+    for i = #meta, 1, -1 do
+      if removed >= limit then
+        break
+      end
+
+      if sim_garrison_pack.remove_meta_entry(smart, i) then
+        removed = removed + 1
+      end
+    end
+  end
+
+  return removed
+end
+
+local function hard_delete_meta_on_labs(limit)
+  local actor_level = alife():level_id()
+  local removed = 0
+
+  for i = 1, #sim_tables.labs do
+    local lvl = sim_tables.labs[i]
+
+    if lvl ~= actor_level and not protected_lab_levels[lvl] then
+      for smart_id, _ in pairs(SIMBOARD.smarts) do
+        if removed >= limit then
+          return removed
+        end
+
+        local smart = alife_object(smart_id)
+        if IsSmart(smart) then
+          local smart_level = game_graph():vertex(smart.m_game_vertex_id):level_id()
+          if smart_level == lvl then
+            removed = removed + remove_meta_entries_from_smart(smart, limit - removed)
+          end
+        end
+      end
+    end
+  end
+
+  return removed
+end
+
+local function removeLabsDefenceSquads()
+  for i = 1, #sim_tables.labs do
+    local lvl = sim_tables.labs[i]
+
+    if not protected_lab_levels[lvl] then
+      for s, _ in pairs(sim_offline_control.squads_by_level[lvl] or {}) do
+        local squad = alife_object(s)
+
+        if IsSquad(squad) and not IsUniqSquad(squad) and squad.current_action == 1 then
+          queue_squad_removal(squad)
+        end
+      end
+    end
+  end
+end
+
+local function removeDefenceSquadsOnActiveLevels()
+  for id = 0, 65534 do
+    local obj = alife_object(id)
+
+    if obj ~= nil and IsSquad(obj) and not IsUniqSquad(obj) and obj.current_action == 1 then
+      -- local ase_target = squad.current_target_id and alife_object(squad.current_target_id)
+      queue_squad_removal(obj)
+    end
+  end
+end
+
+local function pack_non_actor_levels()
+  if not sim_garrison_pack or not sim_garrison_pack.pack_level then
+    return 0
+  end
+
+  local actor_level = alife():level_id()
+  local levels = {}
+  local packed = 0
+
+  for smart_id, board_smart in pairs(SIMBOARD.smarts or {}) do
+    local smart = board_smart and board_smart.smrt or alife_object(smart_id)
+    if IsSmart(smart) then
+      local lvl = game_graph():vertex(smart.m_game_vertex_id):level_id()
+      if lvl ~= actor_level then
+        levels[lvl] = true
+      end
+    end
+  end
+
+  for lvl, _ in pairs(levels) do
+    packed = packed + (sim_garrison_pack.pack_level(lvl) or 0)
+  end
+
+  return packed
+end
+
+local function removeFactionLairDefenceSquads(faction)
+  local removed_meta = 0
+
+  for smartId, _ in pairs(SIMBOARD.smarts) do
+    local smart = alife_object(smartId)
+
+    if IsSmart(smart) and smart.owning_faction == faction and sim_smart.isLair(smart) then
+      local board_squads = SIMBOARD.smarts[smartId].squads
+      for squad_id, _ in pairs(board_squads) do
+        local squad = utils.resolve_board_squad(board_squads, squad_id, "release_ids_manager.removeFactionLairDefenceSquads")
+        -- only resting defence squads: squads travelling to the lair (current_action == 0) are not garrison
+        if squad and squad.current_action == 1 and not IsUniqSquad(squad) then
+          queue_squad_removal(squad)
+        end
+      end
+
+      if not alife():has_enough_ids(100) then
+        removed_meta = removed_meta + remove_meta_entries_from_smart(smart, max_meta_remove_per_tick - removed_meta)
+        if removed_meta >= max_meta_remove_per_tick then
+          break
+        end
+      end
+    end
+  end
+
+  return removed_meta
+end
+
+---------------------------------------------------------------
+function execute_destroy_callback()
+  -- releaser_timefactor = axr_main.config:r_value("mm_options", "releaser_timefactor", 2, releaser_timefactor)
+  if process_pending_squad_removals(max_squad_remove_per_tick) then
+    return false
+  end
+
+  if timer and timer:diffSec(game.get_game_time()) > -releaser_timefactor then
+    return false
+  end
+
+  timer = game.get_game_time()
+
+  -- getEmptyEngineIdCount перебирает все 65535 id (~95 мс): только при включённой отладке. Раньше считалось дважды
+  -- на каждом проходе (раз в 600 игровых секунд, 30 с реальных) ради строки, которая не печатается: рывок ~190 мс
+  -- в каждые 30 с игры (2026-11-04)
+  local id_debug = DEV_DEBUG or DEV_DEBUG_DEV
+  if id_debug then
+    utils.debug("RUN release IDs, free ids: %s", utils.getEmptyEngineIdCount())
+  end
+
+  local has_2000_ids = alife():has_enough_ids(2000)
+
+  if not has_2000_ids then
+    local packed = pack_non_actor_levels()
+    if packed > 0 then
+      utils.debug("release_ids_manager: packed squads on foreign levels = %s", packed)
+    end
+  end
+
+  if not has_2000_ids then
+    safe_release_manager.run_releaser(max_safe_release_per_tick)
+  end
+
+  local has_1500_ids = alife():has_enough_ids(1500)
+  if not has_1500_ids then
+    removeLabsDefenceSquads()
+  end
+
+  if not alife():has_enough_ids(100) then
+    local removed_labs_meta = hard_delete_meta_on_labs(max_meta_remove_per_tick)
+    if removed_labs_meta > 0 then
+      utils.debug("release_ids_manager: hard-deleted lab meta entries = %s", removed_labs_meta)
+    end
+  end
+
+  if not has_1500_ids then
+    for i = 1, #sim_tables.factions do
+      local faction = sim_tables.factions[i]
+
+      if
+        faction ~= "monster" and sim_factions.faction_information[faction] and
+          sim_factions.faction_information[faction].passive_npc > 2000
+       then
+        local removed_meta = removeFactionLairDefenceSquads(faction)
+        if removed_meta > 0 then
+          utils.debug("release_ids_manager: hard-deleted lair meta entries (%s) = %s", faction, removed_meta)
+        end
+      end
+    end
+  end
+
+  -- local has_1000_ids = alife():has_enough_ids(1000)
+  -- if not has_1000_ids then
+  --   removeDefenceSquadsOnActiveLevels()
+  -- end
+
+  if id_debug then
+    utils.debug("FINISH release IDs, free after release ids: %s", utils.getEmptyEngineIdCount())
+  end
+  return false
+end
+---------------------------------------------------------------
+local function actor_on_reinit(binder)
+  -- Нельзя закомментировать! Иначе вылет по id'шникам не заставит долго ждать
+  AddUniqueCall(execute_destroy_callback)
+end
+
+----------------------------------------------------------------
+-- ON_GAME_START
+----------------------------------------------------------------
+function on_game_start()
+  RegisterScriptCallback("actor_on_reinit", actor_on_reinit)
+end

@@ -1,0 +1,743 @@
+--[[
+	scheme_type: generic
+	author: Alundaio
+	modified_by:
+--]]
+evaid = 188112
+actid = 188112
+----------------------------------------------------------------------------------------------------------------------
+hostage_list = {}
+local ini = ini_file("ai_tweaks\\xrs_kill_wounded.ltx")
+local Enable = ini:r_bool_ex("settings", "enable", false)
+local ActorKillWoundedChance = ini:r_float_ex("settings", "actor_cause_surrender_chance") or 0.25
+local ActorKillWoundedMaxDist = ini:r_float_ex("settings", "actor_cause_surrender_max_dist") or 7
+local MinDistanceRunState = ini:r_float_ex("settings", "state_run_min_distance") or 8
+local MinDistance = ini:r_float_ex("settings", "min_distance") or 3
+local MaxDistance = ini:r_float_ex("settings", "max_distance") or 5
+local MinVectorRotateY = ini:r_float_ex("settings", "min_vector_rotate_y") or 1
+local MaxVectorRotateY = ini:r_float_ex("settings", "max_vector_rotate_y") or 95
+local MinTriggerTimer = ini:r_float_ex("settings", "min_timer", "float") or 3000
+local MaxTriggerTimer = ini:r_float_ex("settings", "max_timer", "float") or 5000
+local SurrenderMinTriggerTimer = ini:r_float_ex("settings", "surrender_min_timer") or 5000
+local SurrenderMaxTriggerTimer = ini:r_float_ex("settings", "surrender_max_timer") or 5000
+local KillWoundedSoundChance = ini:r_float_ex("settings", "chance_to_play_sound") or 0.25
+local SurrenderChance = ini:r_float_ex("settings", "chance_to_play_surrender") or 0.25
+local CauseSurrenderCommunities = alun_utils.parse_list(ini, "settings", "cause_surrender_communities", true)
+ini = nil
+
+----------------------------
+local level = level
+local alife = alife
+----------------------------
+
+------------------------------------------
+-- Localized Functions
+------------------------------------------
+local function npc_on_update(npc, st)
+  if not (npc) then
+    return
+  end
+
+  if not IsWounded(npc) then
+    if st.actor_surrender_attempted then
+      st.actor_surrender_attempted = nil
+      if st.victim_surrender == 0 or st.victim_surrender == MAX_COUNT_ID_SIZE then
+        st.victim_surrender = nil
+      end
+    end
+    return
+  end
+
+  if not st.actor_surrender_attempted and
+      (st.victim_surrender == nil or st.victim_surrender == MAX_COUNT_ID_SIZE) then -- override NPC roll
+    if not (db.actor) then
+      return
+    end
+    local active_item = db.actor:active_item()
+    if not (active_item and IsWeapon(active_item)) then
+      return
+    end
+
+    -- TODO: Временный костыль. Убрать character_community(npc) == sim_brain.actor_faction
+    -- когда диалог сдачу в плен будет изменяться динамически при смене отношений
+    if
+      (npc:character_community() == "zombied" or character_community(npc) == "monolith" or
+        character_community(npc) == sim_brain.actor_faction)
+     then
+      return
+    end
+
+    if (npc:relation(db.actor) < game_object.enemy) then
+      return
+    end
+
+    if (npc:position():distance_to(db.actor:position()) > ActorKillWoundedMaxDist) then
+      --if (alun_utils.angle_diff(db.actor:direction(), db.actor:position():sub(npc:position())) < 90 or npc:position():distance_to(db.actor:position()) >  7) then
+      return
+    end
+
+    st.actor_surrender_attempted = true
+    if math.random(1, 100) / 100 > ActorKillWoundedChance then
+      st.victim_surrender = MAX_COUNT_ID_SIZE
+      return
+    end
+
+    st.victim_surrender = db.actor:id()
+    xr_statistic.inc_counter("enemies_surrendered")
+  end
+end
+
+--------------------------------
+-- Register Callbacks
+--------------------------------
+function on_game_start()
+  if not (Enable) then
+    return
+  end
+  RegisterScriptCallback("npc_on_update", npc_on_update)
+end
+
+local function get_rand_vertex(npc, vo)
+  local dir = vector():sub(npc:position(), vo:position())
+  dir = vector_rotate_y(dir, math.random(MinVectorRotateY, MaxVectorRotateY))
+  return vo:vertex_in_direction(vo:level_vertex_id(), dir, math.random(MinDistance + 1, MaxDistance))
+end
+
+local function is_wounded(npc)
+  if (hostage_list[npc:id()]) then
+    local squad = get_object_squad(npc)
+    if (squad and squad:commander_id() == npc:id()) then
+      return true
+    end
+  end
+
+  if (npc:id() ~= 0 and IsStalker(npc) and npc:wounded()) then
+    return true
+  end
+
+  return false
+end
+
+local function get_hostage(npc)
+  local squad = get_object_squad(npc)
+  if (squad and squad:commander_id() == npc:id()) then
+    for id, v in pairs(hostage_list) do
+      local vo = db.storage[id] and db.storage[id].object or level.object_by_id(id)
+      if (vo and npc:position():distance_to_sqr(vo:position()) <= 900 and npc:relation(vo) >= game_object.enemy) then
+        return vo
+      end
+    end
+  end
+end
+
+local function validate(npc, vid)
+  if (vid and vid < MAX_U32_TYPE_SIZE and npc:accessible(vid) and vid ~= npc:level_vertex_id()) then
+    return db.used_level_vertex_ids[vid] == nil or db.used_level_vertex_ids[vid] == npc:id()
+  end
+  return false
+end
+
+-- Проверяем, не закреплена ли уже эта раненая цель за добивающим из gw_squad_combat
+local function is_finish_claimed(npc, vo)
+  return vo ~= nil and gw_squad_combat ~= nil and type(gw_squad_combat.finish_claimed) == "function" and
+    gw_squad_combat.finish_claimed(vo:id(), npc:id()) == true
+end
+
+local function is_actor_prisoner(vo)
+  local vid = vo and vo:id()
+  local vst = vid and db.storage and db.storage[vid]
+  return vst ~= nil and (vst.victim_surrender == 0 or (vst.pstor ~= nil and vst.pstor.victim_surrender == true))
+end
+
+wounded_claimers = {}
+
+function has_active_executor(victim_id, tg)
+  local c = victim_id and wounded_claimers[victim_id]
+  if not c then
+    return false, nil
+  end
+  tg = tg or time_global()
+  if tg >= (c.until_at or 0) then
+    wounded_claimers[victim_id] = nil
+    return false, nil
+  end
+  local kst = db.storage and db.storage[c.id]
+  local killer = kst and kst.object or (level and type(level.object_by_id) == "function" and level.object_by_id(c.id))
+  if not (killer and IsStalker(killer) and killer:alive() and not is_wounded(killer)) or
+      not (kst and kst.kill_wounded and kst.kill_wounded.selected_id == victim_id) then
+    wounded_claimers[victim_id] = nil
+    return false, nil
+  end
+  return true, c
+end
+
+function claimed_by_other(victim_id, npc_id, npc_dist, tg)
+  local active, c = has_active_executor(victim_id, tg)
+  if not active or not c or c.id == npc_id then
+    return false
+  end
+  if npc_dist ~= nil and c.dist ~= nil and npc_dist + 4.5 < c.dist then
+    return false
+  end
+  return true
+end
+
+local function closer_squadmate_can_execute(npc, vo, my_d)
+  if not (my_d and my_d > 5 and type(get_object_squad) == "function") then
+    return false
+  end
+  local squad = get_object_squad(npc)
+  if not (squad and type(squad.squad_members) == "function") then
+    return false
+  end
+  local vpos = vo:position()
+  local nid = npc:id()
+  local story_fn = type(get_object_story_id) == "function" and get_object_story_id or nil
+  for m in squad:squad_members() do
+    local mid = m and m.id
+    if mid and mid ~= nid then
+      local mst = db.storage and db.storage[mid]
+      local mate = mst and mst.object
+      if mate and IsStalker(mate) and mate:alive() and not is_wounded(mate) and
+          type(mate.active_item) == "function" and mate:active_item() and
+          not (story_fn and story_fn(mid)) and
+          not (mst.rx_dont_shoot or mst.active_scheme == "camper" or
+            (mst.help_wounded and mst.help_wounded.selected_id ~= nil)) then
+        local mbe = type(mate.best_enemy) == "function" and mate:best_enemy()
+        local has_live = mbe and IsStalker(mbe) and mbe:alive() and not is_wounded(mbe)
+        if not has_live and mate:position():distance_to(vpos) + 3.5 < my_d then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+local function is_zombied_target(vo)
+  if not vo then return false end
+  if gw_zombied and type(gw_zombied.is_rising) == "function" and gw_zombied.is_rising(vo) == true then
+    return true
+  end
+  return type(vo.character_community) == "function" and vo:character_community() == "zombied"
+end
+
+local function has_standing_enemy_threat(npc)
+  if not (npc and npc:alive()) then return false end
+  local be = type(npc.best_enemy) == "function" and npc:best_enemy() or nil
+  if be and be:alive() and not is_wounded(be) and
+      (type(npc.relation) ~= "function" or not game_object or npc:relation(be) >= game_object.enemy) then
+    return true
+  end
+  if type(npc.memory_visible_objects) == "function" then
+    for m in npc:memory_visible_objects() do
+      local o = m and m:object()
+      if o and (IsStalker(o) or IsMonster(o)) and o:alive() and not is_wounded(o) and
+          (type(npc.relation) ~= "function" or not game_object or npc:relation(o) >= game_object.enemy) and
+          type(npc.see) == "function" and npc:see(o) and
+          (not xr_combat_ignore or type(xr_combat_ignore.is_enemy) ~= "function" or xr_combat_ignore.is_enemy(npc, o, true)) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+local function stay_at_current_vertex(npc)
+  local lvid = npc and type(npc.level_vertex_id) == "function" and npc:level_vertex_id()
+  local max_u32 = MAX_U32_TYPE_SIZE or 4294967295
+  if lvid and type(lvid) == "number" and lvid < max_u32 and
+      type(npc.accessible) == "function" and npc:accessible(lvid) then
+    if type(npc.set_dest_level_vertex_id) == "function" then
+      npc:set_dest_level_vertex_id(lvid)
+    end
+    return lvid
+  end
+  return utils.send_to_nearest_accessible_vertex(npc, lvid, "kill_wounded")
+end
+-----------------------------------------------
+class "eva_kill_wounded"(property_evaluator)
+function eva_kill_wounded:__init(name, storage)
+  super(nil, name)
+  self.st = storage
+  self.st.force_false = 0
+end
+
+function eva_kill_wounded:reset_target()
+  local sel = self.st.selected_id
+  if sel and wounded_claimers[sel] and self.object and wounded_claimers[sel].id == self.object:id() then
+    wounded_claimers[sel] = nil
+  end
+  self.st.selected_id = nil
+  self.st.vertex_id = nil
+  self.st.vertex_position = nil
+  self.st.timer = nil
+  self.st.target_valid_until = nil
+end
+
+function eva_kill_wounded:get_cached_target(tg)
+  local selected_id = self.st.selected_id
+  if not (selected_id and self.st.target_valid_until and tg < self.st.target_valid_until) then
+    return nil
+  end
+  if has_standing_enemy_threat(self.object) then
+    self:reset_target()
+    return nil
+  end
+
+  local vo = db.storage[selected_id] and db.storage[selected_id].object or
+    (level and type(level.object_by_id) == "function" and level.object_by_id(selected_id))
+  local my_d = vo and self.object:position():distance_to(vo:position())
+  if (vo and IsStalker(vo) and vo:alive() and is_wounded(vo) and
+      (hostage_list[selected_id] or not is_actor_prisoner(vo)) and
+      not claimed_by_other(selected_id, self.object:id(), my_d, tg) and
+      not closer_squadmate_can_execute(self.object, vo, my_d) and
+      not is_finish_claimed(self.object, vo) and
+      gw_squad_combat.wounded_movement_allowed(self.object, vo)) then
+    return vo
+  end
+
+  self:reset_target()
+  return nil
+end
+
+function eva_kill_wounded:find_target(tg)
+  local npc = self.object
+  if has_standing_enemy_threat(npc) then
+    self:reset_target()
+    return false
+  end
+  local cached = self:get_cached_target(tg)
+  if cached then
+    return true
+  end
+
+  local be = npc:best_enemy() or get_hostage(npc)
+  local my_d = be and npc:position():distance_to(be:position())
+
+  if (be and IsStalker(be) and be:alive() and is_wounded(be) and
+      (hostage_list[be:id()] or not is_actor_prisoner(be)) and
+      not claimed_by_other(be:id(), npc:id(), my_d, tg) and
+      not closer_squadmate_can_execute(npc, be, my_d) and
+      not is_finish_claimed(npc, be) and
+      gw_squad_combat.wounded_movement_allowed(npc, be)) then
+    if (self.st.selected_id == nil or self.st.selected_id ~= be:id()) then
+      self.st.selected_id = be:id()
+      self.st.vertex_id = nil
+      self.st.vertex_position = nil
+      self.st.timer = nil
+      local active_item = npc:active_item()
+      local bw = active_item and npc:best_weapon()
+      if (bw and active_item and active_item:id() == bw:id()) then
+        npc:set_item(object.idle, bw)
+      end
+    end
+
+    if not hostage_list[be:id()] then
+      wounded_claimers[be:id()] = {id = npc:id(), dist = my_d, until_at = tg + 2200}
+    end
+    self.st.target_valid_until = tg + 100
+    return true
+  end
+
+  self:reset_target()
+  return false
+end
+
+function eva_kill_wounded:evaluate()
+  --alun_utils.debug_write("eva_kill_wounded")
+  local npc = self.object
+  local tg = time_global()
+
+  -- A target may have left the garrison's sector during the 100 ms evaluator cache.
+  local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+  if lad_fn and lad_fn(npc) ~= nil then
+    self:reset_target()
+    self.st.eval_cache_result, self.st.eval_cache_until = false, nil
+    return false
+  end
+  local selected = self.st.selected_id and db.storage[self.st.selected_id]
+  local selected_object = selected and selected.object or self.st.selected_id and
+    type(level.object_by_id) == "function" and level.object_by_id(self.st.selected_id)
+  if selected_object and not gw_squad_combat.wounded_movement_allowed(npc, selected_object) then
+    local vid = self.st.vertex_id
+    if vid and db.used_level_vertex_ids[vid] == npc:id() then db.used_level_vertex_ids[vid] = nil end
+    if vid then npc:set_dest_level_vertex_id(npc:level_vertex_id()) end
+    self:reset_target()
+    self.st.eval_cache_result, self.st.eval_cache_until = false, tg + 100
+    return false
+  end
+  if (self.st.eval_cache_until and tg < self.st.eval_cache_until) then
+    if self.st.eval_cache_result and has_standing_enemy_threat(npc) then
+      self:reset_target()
+      self.st.eval_cache_result = false
+      self.st.eval_cache_until = tg + 100
+      return false
+    end
+    return self.st.eval_cache_result or false
+  end
+
+  if not (npc:alive()) then
+    self.st.eval_cache_result = false
+    self.st.eval_cache_until = tg + 100
+    return false
+  end
+
+  if (is_wounded(npc)) then
+    self.st.eval_cache_result = false
+    self.st.eval_cache_until = tg + 100
+    return false
+  end
+
+  -- 2026-11-14: раненого уже добивает схема отряда (gw_squad_combat); активный боец отряда не должен
+  -- бросать живых врагов ради добивания через стороннюю схему (исключение только роль free / вне боя)
+  local gw_role = gw_squad_combat and gw_squad_combat.get_role and gw_squad_combat.get_role(npc:id())
+  if (gw_role and gw_role ~= "free" and gw_role ~= "watch") then
+    self:reset_target()
+    self.st.eval_cache_result = false
+    self.st.eval_cache_until = tg + 100
+    return false
+  end
+
+  if (xr_danger.has_danger(npc)) then
+    local bd = type(npc.best_danger) == "function" and npc:best_danger() or nil
+    if (bd and danger_object and bd:type() == danger_object.grenade) or
+        (gw_squad_combat and gw_squad_combat.fighting_now and gw_squad_combat.fighting_now(npc)) then
+      self.st.eval_cache_result = false
+      self.st.eval_cache_until = tg + 100
+      return false
+    end
+  end
+
+  if not (npc:active_item()) then
+    self.st.eval_cache_result = false
+    self.st.eval_cache_until = tg + 100
+    return false
+  end
+
+  local st = db.storage[npc:id()]
+  if (st) and (st.active_scheme == "camper" or st.rx_dont_shoot or
+      (st.help_wounded and st.help_wounded.selected_id ~= nil)) then
+    self:reset_target()
+    self.st.eval_cache_result = false
+    self.st.eval_cache_until = tg + 100
+    return false
+  end
+
+  local mgr = type(npc.motivation_action_manager) == "function" and npc:motivation_action_manager() or nil
+  if mgr and mgr:initialized() and not mgr:evaluator(stalker_ids.property_enemy):evaluate() then
+    self:reset_target()
+    self.st.eval_cache_result = false
+    self.st.eval_cache_until = tg + 100
+    return false
+  end
+
+  local result = self:find_target(tg)
+  self.st.eval_cache_result = result and true or false
+  self.st.eval_cache_until = tg + 100
+  return self.st.eval_cache_result
+end
+
+--------------------------------------------------------------------------------------------------------------
+-- Action Kill Wounded
+
+class "act_kill_wounded"(action_base)
+function act_kill_wounded:__init(name, storage)
+  super(nil, name)
+  self.st = storage
+end
+
+function act_kill_wounded:initialize()
+  --alun_utils.debug_write("act_kill_wounded:initialize")
+  action_base.initialize(self)
+
+  local npc = self.object
+  local st = self.st
+
+  if st.__timer_target ~= st.selected_id then
+    st.timer = nil
+    st.__timer_target = st.selected_id
+  end
+  st.__chase_since = st.__chase_since or time_global()
+
+  npc:inactualize_patrol_path()
+  npc:set_path_type(game_object.level_path)
+end
+
+function act_kill_wounded:reset()
+  self.st.timer = nil
+  self.st.__timer_target = nil
+  self.st.__chase_since = nil
+  if (self.st.vertex_id) then
+    db.used_level_vertex_ids[self.st.vertex_id] = nil
+  end
+  self.st.vertex_id = nil
+  self.st.vertex_position = nil
+end
+
+function act_kill_wounded:execute()
+  --alun_utils.debug_write("act_kill_wounded:execute start")
+  action_base.execute(self)
+  local npc = self.object
+  local st = self.st
+
+  local vo = st.selected_id and db.storage[st.selected_id] and db.storage[st.selected_id].object
+  if not (vo and IsStalker(vo) and vo:alive() and is_wounded(vo)) then
+    st.selected_id = nil
+    return
+  end
+  local tg = time_global()
+  local dist = npc:position():distance_to(vo:position())
+  if has_standing_enemy_threat(npc) or
+      (not hostage_list[vo:id()] and is_actor_prisoner(vo)) or
+      claimed_by_other(vo:id(), npc:id(), dist, tg) or
+      is_finish_claimed(npc, vo) or
+      not gw_squad_combat.wounded_movement_allowed(npc, vo) then
+    if st.vertex_id and db.used_level_vertex_ids[st.vertex_id] == npc:id() then
+      db.used_level_vertex_ids[st.vertex_id] = nil
+    end
+    if wounded_claimers[vo:id()] and wounded_claimers[vo:id()].id == npc:id() then
+      wounded_claimers[vo:id()] = nil
+    end
+    st.selected_id, st.vertex_id, st.vertex_position, st.timer = nil, nil, nil, nil
+    npc:set_dest_level_vertex_id(npc:level_vertex_id())
+    return
+  end
+
+  if not hostage_list[vo:id()] then
+    wounded_claimers[vo:id()] = {id = npc:id(), dist = dist, until_at = tg + 2200}
+  end
+
+  -- ensure and enforce path type
+  if (npc:path_type() ~= game_object.level_path) then
+    npc:set_path_type(game_object.level_path)
+  end
+
+  local zomb_target = is_zombied_target(vo)
+  if (dist < MinDistance and not (zomb_target and npc:see(vo) and dist >= 1.0)) then
+    --self:reset()
+    state_mgr.set_state(npc, "raid", nil, nil, {look_object = vo})
+    alun_utils.try_go_backward(npc, 6)
+    return
+  end
+
+  st.__chase_since = st.__chase_since or tg
+
+  local dst = db.storage[npc:id()]
+  if (dst and dst.rx_dont_shoot) then
+    local wpn = type(npc.active_item) == "function" and npc:active_item() or nil
+    if wpn and IsWeapon(wpn) and object and object.idle ~= nil and type(npc.set_item) == "function" then
+      npc:set_item(object.idle, wpn)
+    end
+    st.__chase_since = tg
+    state_mgr.set_state(npc, "raid", nil, nil, {look_object = vo}, {fast_set = true})
+    st.vertex_id = stay_at_current_vertex(npc)
+    return
+  end
+
+  local safe_zomb_shot = zomb_target and npc:see(vo) and dist <= 22 and
+    (not gw_squad_tactics or type(gw_squad_tactics.safe_lane) ~= "function" or
+      gw_squad_tactics.safe_lane(npc, vo:position(), tg, nil, nil, true))
+
+  if not (st.vertex_id) then
+    if safe_zomb_shot then
+      st.vertex_id = npc:level_vertex_id()
+      st.vertex_position = utils.level_vertex_position(st.vertex_id)
+    else
+      local vid = get_rand_vertex(npc, vo)
+      if (validate(npc, vid) and utils.level_vertex_position(vid):distance_to_sqr(vo:position()) >= MinDistance) then
+        st.vertex_id = vid
+        st.vertex_position = utils.level_vertex_position(st.vertex_id)
+      elseif npc:see(vo) and dist <= 15 and tg - st.__chase_since >= 2500 then
+        st.vertex_id = npc:level_vertex_id()
+        st.vertex_position = utils.level_vertex_position(st.vertex_id)
+      end
+    end
+  end
+
+  local dir = vector():sub(vo:bone_position("bip01_spine"), npc:bone_position("bip01_r_finger02"))
+
+  if (st.timer and tg > st.timer) then
+    if not (hostage_list[vo:id()] or is_actor_prisoner(vo)) then
+      if (npc:see(vo)) then
+        state_mgr.set_state(npc, "threat_sniper_fire", nil, nil, {look_object = vo, look_dir = dir})
+      end
+    end
+    --alun_utils.debug_write("act_kill_wounded:execute end 2")
+    return
+  end
+
+  if (st.vertex_id) then
+    local ready_pos = safe_zomb_shot or npc:level_vertex_id() == st.vertex_id or dist <= MinDistance + 1 or
+      (npc:see(vo) and dist <= 15 and tg - st.__chase_since >= 2500)
+    if ready_pos then
+      state_mgr.set_state(npc, "threat", nil, nil, {look_dir = dir})
+      if (db.used_level_vertex_ids[st.vertex_id]) then
+        db.used_level_vertex_ids[st.vertex_id] = nil
+      end
+      st.vertex_id = stay_at_current_vertex(npc)
+      db.used_level_vertex_ids[st.vertex_id] = npc:id()
+      self:begin_kill_wounded(vo)
+    else
+      state_mgr.set_state(npc, "assault", nil, nil, {look_position = vo:position()}, {fast_set = true})
+      if (db.used_level_vertex_ids[st.vertex_id]) then
+        db.used_level_vertex_ids[st.vertex_id] = nil
+      end
+      st.vertex_id = utils.send_to_nearest_accessible_vertex(npc, st.vertex_id, "kill_wounded")
+      db.used_level_vertex_ids[st.vertex_id] = npc:id()
+    end
+  end
+
+  --alun_utils.debug_write("act_kill_wounded:execute end 3")
+end
+
+function act_kill_wounded:begin_kill_wounded(vo)
+  local math_random = math.random
+  local vst = db.storage[vo:id()]
+  if not (vst) then
+    return
+  end
+
+  if not (vst.victim_surrender) then
+    if (character_community(vo) ~= "monolith" and character_community(vo) ~= "zombied") then
+      if
+        (CauseSurrenderCommunities[character_community(self.object)] and SurrenderChance >= (math_random(1, 100) / 100))
+       then
+        vst.victim_surrender = self.object:id()
+        printf("victim surrender to %s", vst.victim_surrender)
+      else
+        vst.victim_surrender = MAX_COUNT_ID_SIZE
+      end
+    end
+  end
+  if (hostage_list[vo:id()]) then
+    -- force squad enemy to actor because they have a hostage
+    local squad = get_object_squad(self.object)
+    if (squad) then
+      squad:set_squad_relation("enemy")
+    end
+    return -- WE DONT WANT TO KILL THE HOSTAGE FAKE!
+  end
+  if not (self.st.timer) then
+    local tg = time_global()
+
+    if ((math_random(1, 100) / 100) < KillWoundedSoundChance) then
+      xr_sound.set_sound_play(self.object:id(), "kill_wounded")
+    end
+
+    self.st.__timer_target = vo:id()
+    if (vst.victim_surrender and vst.victim_surrender ~= MAX_COUNT_ID_SIZE) then
+      --printf("%s--%s",vo:name(),vo:get_visual_name())
+      self.st.timer = tg + math_random(SurrenderMinTriggerTimer, SurrenderMaxTriggerTimer)
+    elseif is_zombied_target(vo) then
+      self.st.timer = tg + 150
+    else
+      local lo = math.min(MinTriggerTimer, 1500)
+      local hi = math.max(lo, math.min(MaxTriggerTimer, 2500))
+      self.st.timer = tg + math_random(lo, hi)
+    end
+
+    if not (self.st.news_triggered) then
+      if (hostage_list[vo:id()]) then
+        if (dynamic_news_manager and axr_main.config:r_value("mm_options", "enable_dynamic_news", 1)) then
+          dynamic_news_manager.get_dynamic_news():KillWounded(self.object, vo, true)
+        end
+      else
+        if (dynamic_news_manager and axr_main.config:r_value("mm_options", "enable_dynamic_news", 1)) then
+          dynamic_news_manager.get_dynamic_news():KillWounded(self.object, vo)
+        end
+      end
+      self.st.news_triggered = true
+    end
+  end
+end
+
+function act_kill_wounded:finalize()
+  action_base.finalize(self)
+  self:reset()
+  local bw = self.object:best_weapon()
+  if (bw and IsWeapon(bw) and (bw:get_state() == 5 or bw:get_state() == 6)) then
+    self.object:set_item(object.idle, bw)
+  end
+  self.object:set_desired_position()
+  self.object:set_desired_direction()
+end
+
+--------------------------------------------------------------------------------------------------------------
+------------------ binder
+function setup_generic_scheme(npc, ini, scheme, section, stype, temp)
+  local st = xr_logic.assign_storage_and_bind(npc, ini, "kill_wounded", section, temp)
+end
+
+function add_to_binder(npc, ini, scheme, section, st, temp)
+  local manager = npc:motivation_action_manager()
+
+  if
+    (not npc:alive()) or
+      (Enable ~= true or npc:character_community() == "zombied" or npc:section() == "actor_visual_stalker")
+   then
+    --temp.needs_configured = false
+    manager:add_evaluator(evaid, property_evaluator_const(false))
+  else
+    manager:add_evaluator(evaid, eva_kill_wounded("eva_kill_wounded", st))
+  end
+
+  temp.action = act_kill_wounded("act_kill_wounded", st)
+
+  local wp = world_property
+  temp.action:add_precondition(wp(evaid, true))
+  temp.action:add_precondition(wp(stalker_ids.property_alive, true))
+  temp.action:add_precondition(wp(stalker_ids.property_enemy, true))
+  temp.action:add_precondition(wp(stalker_ids.property_anomaly, false))
+  temp.action:add_effect(wp(evaid, false))
+  temp.action:add_effect(wp(stalker_ids.property_enemy, false))
+
+  manager:add_action(actid, temp.action)
+end
+
+function configure_actions(npc, ini, scheme, section, stype, temp)
+  local wp = world_property
+
+  --temp.action:add_precondition(wp(xr_evaluators_id.state_mgr + 2,true))
+
+  temp.action:add_precondition(wp(xr_evaluators_id.sidor_wounded_base, false))
+  temp.action:add_precondition(wp(xr_evaluators_id.wounded_exist, false))
+
+  --[[
+	if (_G.schemes["rx_ff"]) then
+		temp.action:add_precondition(wp(rx_ff.evaid,false))
+	end
+	--]]
+  local manager = npc:motivation_action_manager()
+  local action
+
+  local p = {
+    --xr_danger.actid,
+    stalker_ids.action_combat_planner,
+    --	stalker_ids.action_danger_planner,
+    xr_actions_id.stohe_meet_base + 1,
+    xr_actions_id.state_mgr + 2,
+    xr_actions_id.alife
+  }
+  for i = 1, #p do
+    action = manager:action(p[i])
+    action:add_precondition(wp(evaid, false))
+  end
+end
+
+-- function add_common_precondition(action)
+-- action:add_precondition(world_property(evaid,false))
+-- end
+
+function is_under_kill_wounded(npc)
+  local st = npc and db.storage and db.storage[npc:id()]
+  if st and st.kill_wounded and st.kill_wounded.selected_id ~= nil then
+    return true
+  end
+  local mgr = npc and type(npc.motivation_action_manager) == "function" and npc:motivation_action_manager() or nil
+  if not (mgr and mgr:initialized()) then
+    return false
+  end
+  local current_action_id = mgr:current_action_id()
+  return current_action_id == actid
+end

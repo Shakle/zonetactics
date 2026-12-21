@@ -1,0 +1,220 @@
+-- Смертельное попадание в тело: точный урон движка; для старого движка - измеренная потеря HP.
+-- Движок применяет накопленную дельту здоровья позже: несколько попаданий до UpdateCondition — одна выборка.
+local pending, ratios, attempted = {}, {}, {}
+local chance, threshold, debug = 0, 30, false
+local states, diagnostic, report_at = {}, {hits = 0, ready = 0, samples = 0, intercepted = 0}, 0
+local function log(fmt, ...)
+  if debug then printf("[gw_squad_combat] " .. fmt, ...) end
+end
+
+function configure(c, hp, dbg)
+  chance, threshold, debug = c or 0, hp or 30, dbg == true
+end
+
+function reset()
+  pending, ratios, attempted = {}, {}, {}
+  states, diagnostic, report_at = {}, {hits = 0, ready = 0, samples = 0, intercepted = 0}, 0
+end
+
+function forget(id)
+  pending[id], ratios[id], attempted[id], states[id] = nil, nil, nil, nil
+end
+
+-- Неизвестный стрелок или смена оружия/патрона не наследуют чужую калибровку.
+local function key_of(who, bone, kind)
+  if not (who and (type(IsStalker) ~= "function" or IsStalker(who)) and who:alive() and type(who.active_item) == "function") then return nil end
+  local w = who:active_item()
+  if not (w and IsWeapon(w) and type(w.id) == "function" and type(w.get_ammo_type) == "function") then return nil end
+  return tostring(kind) .. ":" .. tostring(bone) .. ":" .. tostring(who:id()) .. ":" .. tostring(w:id()) .. ":" .. tostring(w:get_ammo_type())
+end
+
+-- Нулевую дельту до применения ConditionHit не принимаем за нулевую пробиваемость.
+function sample(npc, tg)
+  local id = npc:id()
+  if debug and npc:alive() then
+    -- Короткое падение движка и лежащий с малым HP - разные состояния; раньше их не различал журнал.
+    local state = npc.health * 100 <= threshold and "low HP" or
+      (xr_wounded.is_wounded(npc) and "wounded scheme" or
+        (type(npc.critically_wounded) == "function" and npc:critically_wounded() and "critical animation" or nil))
+    local old = states[id]
+    if state and (not old or old.kind ~= state) then
+      local keep_at = old and ((old.kind == "low HP" and state == "wounded scheme") or
+        (old.kind == "wounded scheme" and state == "low HP"))
+      states[id] = {kind = state, at = keep_at and old.at or tg}
+      log("%s: wounded observation %s, health %s", npc:name(), state, math.floor(npc.health * 100))
+    elseif not state and old then
+      log("%s: wounded observation ended after %s ms, health %s", npc:name(), tg - old.at, math.floor(npc.health * 100))
+      states[id] = nil
+    end
+  end
+  local p = pending[id]
+  if not p then return end
+  if not npc:alive() then pending[id] = nil; return end
+  local health = npc.health
+  local loss = p.health - health
+  if loss > 0.001 then
+    pending[id] = nil
+    -- Не учим броню по смеси костей/источников, незавершённым коллбекам, смерти или долгому кровотечению.
+    if p.key and not p.mixed and p.power > 0 and p.confirmed >= p.power - 0.00001 and
+        tg - p.time <= 1500 and health > 0 and loss < p.health then
+      local ratio = loss / p.power
+      if debug then diagnostic.samples = diagnostic.samples + 1 end
+      ratios[id] = ratios[id] or {}
+      local prev = ratios[id][p.key]
+      local consistent = prev and tg - prev.at < 30000 and math.abs(prev.value - ratio) <= prev.value * 0.15
+      ratios[id][p.key] = {value = consistent and math.min(prev.value, ratio) or ratio,
+        samples = consistent and prev.samples + 1 or 1, at = tg}
+    end
+    if p.rescue then
+      log("%s: hit interception result, health %s, below wounded threshold %s",
+        npc:name(), math.floor(health * 100), health * 100 <= threshold)
+    end
+  elseif loss < -0.001 or tg - p.time > 1500 then
+    -- Лечение и поздние изменения состояния нельзя приписать одному попаданию.
+    pending[id] = nil
+  end
+end
+
+function on_hit(npc)
+  local p = pending[npc:id()]
+  if p and p.last_power then
+    p.confirmed = p.confirmed + p.last_power
+    p.last_power = nil
+  end
+end
+
+-- Современный движок передаёт уже рассчитанную потерю HP, включая броню и предыдущие хиты кадра.
+-- Старый before_hit остаётся только запасным путём: два перехвата одного попадания недопустимы.
+function hit_event(bus)
+  if type(bus.schema) == "function" and bus.schema("npc_on_before_health_damage") == "oNNo?II" then
+    log("wound interception: exact post-armor health damage")
+    return "npc_on_before_health_damage", before_health_damage
+  end
+  log("wound interception: legacy measured damage fallback")
+  return "npc_on_before_hit", before_hit
+end
+
+local function wound_enabled(id)
+  local storage = db and db.storage and db.storage[id]
+  return not (storage and storage.wounded and storage.wounded.wounded_set == false)
+end
+
+local HEAD_BONES = {
+  "bip01_head",
+  "eyelid_1",
+  "eye_left",
+  "eye_right",
+  "jaw_1",
+}
+
+local function is_head_bone(npc, bone)
+  if not (npc and bone) or bone < 0 or type(npc.get_bone_id) ~= "function" then
+    return false
+  end
+  for i = 1, #HEAD_BONES do
+    local bid = npc:get_bone_id(HEAD_BONES[i])
+    if bid and bid >= 0 and bid == bone then
+      return true
+    end
+  end
+  return false
+end
+
+local function rescue_params(npc, id)
+  if type(npc.character_community) == "function" and npc:character_community() == "zombied" then
+    if utils and type(utils.load_var) == "function" and utils.load_var(npc, "gw_zombie_sw_done") == true then
+      return false, 0, 0, true
+    end
+    return true, 35, 25, true
+  end
+  return wound_enabled(id), chance, threshold, false
+end
+
+function before_health_damage(npc, available, damage, who, bone, kind, flags)
+  if not (npc and IsStalker(npc) and npc:id() ~= 0 and npc:alive() and
+      type(available) == "number" and available > 0 and available < math.huge and
+      type(damage) == "number" and damage > 0 and damage < math.huge) then return end
+  if kind ~= 5 and kind ~= 6 and kind ~= 9 then return end
+  local id, tg = npc:id(), time_global()
+  sample(npc, tg)
+  if debug then
+    diagnostic.hits, diagnostic.ready = diagnostic.hits + 1, diagnostic.ready + 1
+    if tg >= report_at then
+      log("wound exact damage: %s bullet/knife hits, %s interceptions",
+        diagnostic.hits, diagnostic.intercepted)
+      diagnostic, report_at = {hits = 0, ready = 0, samples = 0, intercepted = 0}, tg + 10000
+    end
+  end
+  local old_attempt = attempted[id]
+  if old_attempt and tg - old_attempt > 60000 and npc.health >= 0.9 then attempted[id] = nil end
+  local enabled, eff_chance, eff_thr, is_zomb = rescue_params(npc, id)
+  if not enabled then return end
+  if eff_chance <= 0 or attempted[id] or npc.health * 100 <= eff_thr or xr_wounded.is_wounded(npc) or
+      type(flags) ~= "table" or not bone or bone < 0 or is_head_bone(npc, bone) or
+      available - damage > 0 or math.random(100) > eff_chance then return end
+  local left = is_zomb and (math.random(14, 24) / 100) or (math.random(5, math.max(5, math.min(15, eff_thr - 5))) / 100)
+  local reduced = available - left
+  if reduced <= 0 or reduced >= damage then return end
+  flags.ret_value, attempted[id] = reduced, tg
+  if debug then diagnostic.intercepted = diagnostic.intercepted + 1 end
+  log("%s: intercepts exact lethal body hit, available HP %s, damage %s, wounded HP %s",
+    npc:name(), available, damage, left)
+end
+
+function before_hit(npc, power, dir, who, bone, kind, impulse, flags)
+  if not (npc and IsStalker(npc) and npc:alive() and power and power > 0) then return end
+  local id, tg = npc:id(), time_global()
+  sample(npc, tg)
+  local p = pending[id]
+  local bullet = kind == 5 or kind == 6 or kind == 9
+  if not bullet then
+    if p then p.mixed = true
+    else pending[id] = {health = npc.health, power = 0, confirmed = 0, time = tg, mixed = true} end
+    return
+  end
+  local health, key = npc.health, key_of(who, bone, kind)
+  local r = key and ratios[id] and ratios[id][key]
+  local ratio = r and r.samples >= 2 and tg - r.at < 30000 and r.value or nil
+  local old_attempt = attempted[id]
+  if old_attempt and tg - old_attempt > 60000 and health >= 0.9 then attempted[id] = nil end
+  local effective = power
+  local rescue = false
+  if debug then
+    diagnostic.hits = diagnostic.hits + 1
+    if ratio then diagnostic.ready = diagnostic.ready + 1 end
+    if tg >= report_at then
+      log("wound calibration: %s bullet/knife hits, %s with measured damage, %s HP samples, %s interceptions",
+        diagnostic.hits, diagnostic.ready, diagnostic.samples, diagnostic.intercepted)
+      diagnostic, report_at = {hits = 0, ready = 0, samples = 0, intercepted = 0}, tg + 10000
+    end
+  end
+  -- Нельзя оценивать ещё не применённый урон от другой кости/стрелка по текущей калибровке.
+  local compatible = not p or (not p.mixed and p.key == key and p.last_power == nil)
+  local reserved_loss = p and ratio and p.power * ratio or 0
+  local available = health - reserved_loss
+  local enabled, eff_chance, eff_thr, is_zomb = rescue_params(npc, id)
+  if eff_chance > 0 and ratio and ratio > 0 and compatible and not attempted[id] and
+      health * 100 > eff_thr and enabled and not xr_wounded.is_wounded(npc) and
+      bone and bone >= 0 and not is_head_bone(npc, bone) and available > 0 and
+      available - power * ratio <= 0.01 and type(flags) == "table" and
+      math.random(100) <= eff_chance then
+    local left = is_zomb and (math.random(14, 24) / 100) or (math.random(5, math.max(5, math.min(15, eff_thr - 5))) / 100)
+    local reduced = (available - left) / ratio
+    if reduced > 0 and reduced < power then
+      flags.ret_value, effective, rescue = reduced, reduced, true
+      attempted[id] = tg
+      if debug then diagnostic.intercepted = diagnostic.intercepted + 1 end
+      log("%s: intercepts estimated lethal hit, health before %s", npc:name(), math.floor(health * 100))
+    end
+  end
+  if not p then
+    p = {health = health, power = 0, confirmed = 0, key = key, time = tg}
+    pending[id] = p
+  elseif p.key ~= key or p.last_power then
+    p.mixed = true
+  end
+  p.power = p.power + effective
+  p.last_power = effective
+  p.rescue = p.rescue or rescue
+end
+

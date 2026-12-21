@@ -1,0 +1,318 @@
+; Squad combat from fire positions (scripts\gw_squad_combat.script)
+; Distances in meters, times in milliseconds, "a, b" = random between a and b.
+
+[settings]
+enabled                  = true   ; master switch
+alert_enabled            = true   ; a fighter who knows where the enemy is shows it to his squad and to the garrison of his smart
+roles_enabled            = true   ; squad roles and the fire position scheme (squad_combat); false = engine combat as before
+reveal_attacker_on_hit   = true   ; an NPC hit by a hostile NPC (not the actor) learns where the shooter is
+debug                    = true   ; role changes, positions, stages and alerts to the log (enabled at runtime by QA scripts)
+
+; --- alert ---
+alert_cooldown_ms        = 3000   ; one alert per reporter per this time
+alert_known_ms           = 5000   ; the reporter must have seen or heard the enemy this recently
+alert_squad_radius       = 120    ; own squad members within this distance of the reporter
+alert_base_radius        = 90     ; garrison members within this distance of the enemy
+alert_friends_radius     = 80     ; friendly NPCs of other squads within this distance of the reporter join (0 = off)
+alert_monster_radius     = 40     ; these radii when the enemy is a mutant
+hit_reveal_radius        = 175    ; reveal_attacker_on_hit only for shooters closer than this
+
+; --- roles ---
+update_interval_ms       = 1500   ; how often a squad in a fight reassigns roles
+role_ttl_ms              = 6000   ; a role not refreshed for this time is dropped (back to engine combat)
+min_members_for_roles    = 1      ; fewer fighters with human enemies - engine combat
+close_combat_dist        = 10     ; closer to the enemy - engine combat
+
+; Known hostile squads around a captured/held point are checked as a group using their PDA marker.
+; No marker means no search. A real visual contact switches to normal combat.
+secure_known_area        = true
+secure_area_radius       = 90     ; local point/buildings/bushes; never a map-wide pursuit
+secure_area_ms           = 60000  ; one bounded attempt, then 30 s retry delay if unreachable
+secure_any_point         = true   ; 2026-11-14: the place where the enemy was last seen is checked at any hostile point the squad marches on, not only at a base or settlement
+secure_point_dist        = 45     ; 2026-11-15: ...but at a point that is not a base or settlement only when the squad has come this close to it (or stands at it); farther away the attack goes on as an attack
+secure_garrison          = true   ; 2026-11-15: a squad that has come to take a point knows that its garrison is still there even without a map marker or a recent sighting, and checks the place of that squad
+secure_run_dist          = 20     ; 2026-11-15: fighters run to a place they check while it is farther than this, then walk with the weapon ready
+
+defense_line             = true   ; a defender who sees nobody (and has no seeing friend to join) takes real cover with a line to the enemy on the threatened side of the point
+defense_patience_ms      = 1500   ; ...after looking for a line near his own place for this long
+defense_line_radius      = 32     ; ...at most this far from the center of the point, toward the threat (then 24 and 16 m)
+defense_line_spacing     = 7      ; lateral spacing of these posts
+defense_line_engage      = 90     ; only while the nearest known enemy is this close
+defense_post_ms          = 45000  ; a post is kept this long while the threat comes from the same side, then another place is tried
+defense_retry_ms         = 60000  ; when every place has been tried without success, the search starts over after this long
+defense_rear_guard       = true   ; fighters on the far side of the point keep watching their side instead of gathering on the threatened one
+defense_rear_deg         = 100    ; far side = farther than this from the direction to the enemy (seen from the center), not closer than 12 m to the center
+defense_rear_release     = 25     ; until an enemy is this close to the fighter; at most a third of a squad of four or more
+defense_support_dist     = 18     ; blind defenders farther from a firing buddy move closer inside the point
+; defense: working shooters hold; the rest deploy toward their engaged buddies
+hold_max_dist            = 65     ; legacy reference; weapon firing ranges below drive deployment
+hold_shift               = 20     ; by at most this much; also how far a holder may go to see the enemy
+counterattack_ratio      = 0      ; defenders hold the point instead of pursuing enemies (0 = never); enemies are
+                                  ; counted by their squads, not only the ones seen: the first three seen are seldom all
+counterattack_leash      = 60     ; but not farther than this from their smart
+defense_leash            = 32     ; garrison defenders at normal points stay within this radius of smart center
+defense_base_leash       = 55     ; garrison defenders at bases/settlements stay within this radius of smart center
+defense_perimeter        = 22     ; defensive firing perimeter at normal points
+defense_base_perimeter   = 40     ; defensive firing perimeter at bases/settlements
+duty_zone                = 100    ; a garrison fights enemies this close to the center of its point; farther fights are not its business
+garrison_engage_dist     = 90     ; 2026-11-15: ...and of those only the ones this close to the fighter himself (0 = the whole zone, as before)
+garrison_core_dist       = 45     ; 2026-11-15: ...or this close to the center of the point: an enemy inside the point is everybody's business
+self_defense_dist        = 40     ; unless the enemy is this close to the fighter himself
+march_engage_dist        = 50     ; a squad on its way fights enemies this close to it or in the area of its destination, not side fights
+march_join_own_fight     = true   ; 2026-11-15: ...but an enemy that a fighter of the same squad is fighting right now (sees him or has just fired) is the business of the whole squad
+contact_dist             = 70     ; ...and enemies in the area of its destination only from this distance, once it is inside that area itself
+aimed_fire_dist          = 80     ; a burst fired in a fighter's direction counts as fire at him only this close (a near impact counts at any range)
+fired_at_ms              = 8000   ; whoever fired at a fighter this recently stays his enemy anywhere (a hit on the garrison of a point: battle_hot_ms)
+wounded_claim_ms         = 5000   ; a wounded or surrendered enemy is finished by one squad: the first to take him, while it keeps him in view this recently
+wounded_steal_dist       = 10     ; another squad takes him over only when it is this much closer; a squad on its way leaves him unless he lies at its destination
+finish_wounded           = true   ; 2026-11-14: a lying wounded enemy is finished (he heals in 90 s and stands up behind the attack): shot from the position by a fighter who sees him and no living enemy...
+finish_fire_dist         = 30     ; ...from this far
+finish_walk_dist         = 60     ; with no living enemy left one fighter per wounded enemy walks to him from this far and finishes him; the others keep watching the sector
+finish_fight_dist        = 15     ; the same while the squad still fights (a fighter who has no target of his own)
+finish_march_dist        = 25     ; a wounded enemy beside the road of a squad on its way, outside the area of its destination
+finish_blind_dist        = 6      ; this close the fighter fires at the place where the wounded man lies without seeing him (bushes)
+finish_timeout_ms        = 45000  ; then the fighter leaves this wounded enemy to somebody else
+finish_own_fight         = true   ; 2026-11-15: a wounded enemy from the squad's own fight (seen by its fighters within the last 2 min) is finished wherever he lies; before, a squad on its way left the men it had shot when the fight was farther than duty_zone from its destination
+
+; assault: fire teams bound in turn; a three-man squad sends two while one covers, rotating the cover man
+; estimated enemy squad strength is used for advancing too; reinforcements stop an unsafe attack immediately
+assault_ratio            = 0.8    ; advance when nearby combat power >= estimated enemy power * this
+assault_min_share        = 0.5    ; below this surviving share, regroup for reorganize_ms before resuming a balanced attack
+crush_ratio              = 2      ; friendly power >= enemy power * this, with enough numbers: the main body bounds at once (0 = never)
+crush_cover_share        = 0.34   ; ...while this share of the squad (at least one) keeps covering fire
+move_fire_dist           = 36     ; fighters fire on the move up to this distance (closer to enemy)
+known_enemy_ms           = 15000  ; enemies seen by the group this recently count as known
+assault_line_dist        = 22     ; first the squad bounds up to this distance from the enemy
+bound_dist               = 14     ; length of a bound there
+bound_min_step           = 6      ; shorter bounds are not worth it: the npc is on the line
+close_line_dist          = 12     ; then short bounds up to this distance
+close_bound_dist         = 10
+close_min_step           = 5
+storm                    = true   ; then the moving team finishes the enemy with engine combat, the rest cover
+bound_spread_deg         = 12     ; random side angle of a bound, so the squad does not walk in a line
+phase_timeout_ms         = 8000   ; the teams swap at the latest after this
+phase_settle_ms          = 1200   ; or when every mover has been in his position this long
+; 2026-11-05 rolling bounds: the same number of fighters on the move, but no common phase. A mover who reached
+; his cover covers at once and the rearmost rested fighter goes next; squads do not wait for each other's wave.
+rolling_bounds           = true   ; false = old synchronous phases and battle_turns waves
+bound_rest_ms            = 4500   ; a fighter fires at least this long from his new cover before his next bound
+cover_max_lag            = 15     ; covering fighters farther behind the movers than this move up
+cohesion_lag             = 18     ; attack: a fighter with a working firing line does not stay farther than this behind the settled front of his squad (a sniper 2.5 times farther); 0 = off
+cohesion_dist            = 30     ; a covering fighter farther than this from the group (and not ahead of it) rejoins it
+decision_hold_ms         = 6000   ; pause before resuming after a hold; unsafe attacks and crush stop immediately
+support_radius           = 55     ; only friends this close count as support, not the whole battle chain
+joint_attack_weight      = 0.7    ; allies attacking the same point from another side (75+ degrees around it) count in
+                                  ; the advance/hold decision with this weight even beyond support_radius (0 = off)
+support_wait_ms          = 1000   ; give covering friends time to open fire before a bound; no endless waiting without sight
+reorganize_ms            = 8000   ; after losing most of the squad, reorganize before resuming a balanced attack
+stuck_ms                 = 4000   ; no movement progress this long: choose another position and release the group
+local_combat_ms          = 15000  ; keep ordinary looting paused briefly after this NPC last had a combat contact
+contact_memory_ms        = 60000  ; an attacking squad that lost sight of an enemy keeps closing in on him this long
+reengage_radius          = 150    ; if he is still within this distance
+alert_after_contact_ms   = 120000 ; after a fight the squad walks on with weapons ready this long
+
+; approach to a point held by the enemy (xr_reach_task)
+assault_gather           = true   ; the squad gathers before attacking a point with enemies, then attacks in a line
+gather_start_dist        = 110    ; gather this far from the point
+gather_min_dist          = 45     ; closer - attack at once, no gathering
+gather_radius            = 15     ; gathered = everybody within this of the gathering place (stragglers beyond 200 m are not awaited)
+order_gather_ms          = 12000  ; 2026-12-04: wait long enough for squadmates before releasing player-ordered gather
+order_wait_near_dist     = 150
+gather_timeout_ms        = 45000  ; attack after this even if not everybody came; friendly squads gathering nearby for the same point start together
+line_spacing             = 5      ; distance between fighters in the line
+gather_allies_wait_ms    = 150000 ; friendly squads on their way to the same point (or a weak squad alone) are awaited this long;
+                                  ; after the timeout do not charge if clearly outnumbered; friends already attacking - join at once
+                                  ; the gathering place is chosen out of the point's sight
+gather_allies_dist       = 400    ; friendly squads with the same target closer than this to it are "on their way"
+gather_force_ratio       = 1.5    ; no waiting once the gathered friends outnumber the garrison of the point this much
+approach_crouch_dist     = 60     ; the last meters to the point the squad advances crouching
+
+; sentries at points (gulag_general sentry jobs, xr_cover): the first NPCs at a point stand guard around it,
+; each in his own sector facing outward, the rest rest at the campfire; jobs are built when a save is loaded
+smart_sentries           = true   ; false = no sentry jobs
+rest_after_posts         = true   ; the campfire places of a point (exclusive animpoint jobs for anybody, prior 45) come after the
+                                  ; posts (snipers, campers, patrols, guards, sentries): prior 15 like other rest places
+sentries_base            = 4      ; at bases
+sentries_point           = 2      ; at other points (one more at points for 3+ squads); own patrol, guard, sniper and camper jobs of a point count
+sentry_radius            = 12, 20 ; distance of the posts from the center of the point
+sentry_stay_ms           = 60000, 150000 ; then the sentry walks to another post in his sector
+
+; wounded (xr_wounded, engine event npc_on_before_hit)
+wounded_health           = 30     ; below this health (%) a stalker lies wounded (was 20)
+wound_instead_of_death   = 50     ; chance (%) that a lethal hit not in the head leaves him lying wounded (0 = off)
+
+; the player as a target
+actor_low_priority       = false  ; while an NPC has other enemies (humans within 100 m, mutants within 50 m) the player is not its target
+actor_priority_dist      = 15     ; unless the player is this close
+actor_priority_hit_ms    = 8000   ; or hit this NPC this recently
+
+; several friendly squads in one fight
+battle_link_dist         = 80     ; squads in combat this close (or shooting at the same enemies within twice this) are one battle
+battle_turns             = true   ; only with rolling_bounds = false: 2+ attacking squads bound in two waves, one covers the other
+flank_angle_deg          = 50     ; attacking squads after the first one swing to their side by this angle (0 = straight)
+pair_wait_ms             = 18000  ; maximum time an arriving pair/multi-squad flank waits before advancing alongside allies
+
+; --- at the fire position ---
+; positions are rated by line of fire (a ray against walls and terrain): "window" (hidden crouching, sees the
+; enemy standing) is best, then "corner" (sees him after a side step), then "open"; "blind" (no sight) is worst
+hold_hide_ms             = 950, 1550    ; defense: hidden; friends alternate so the whole team does not hide at once
+hold_peek_ms             = 4200, 6800  ; defense: looking out and shooting
+cover_hide_ms            = 700, 1150    ; assault: covering fire, hides briefly
+cover_peek_ms            = 4800, 7500  ; longer active fire windows from cover, more guns firing at once
+hit_hide_ms              = 2000, 4000  ; hidden after being hit; this safety pause overrides the duty to cover
+stay_ms                  = 45000, 90000 ; reconsider idle positions; keep working fire positions
+blind_ms                 = 4000   ; the enemy cannot be seen from the position this long - move closer to him
+unseen_position_ms       = 5000   ; an attacker who has not actually seen the enemy from his position this long moves closer
+                                  ; (rays treat reeds and bushes as walls); defenders at their windows wait
+reposition_shift         = 10     ; by this much
+unseen_ms                = 10000  ; the enemy not seen for this long...
+unseen_hide_factor       = 1      ; ...multiply hide time (1 = do not become passive after losing sight)
+suppress_memory_ms       = 8000   ; defenders and cover men suppress this recently seen place if the line of fire is clear
+suppress_max_dist        = 70
+cover_check_ms           = 2000   ; how often the npc checks that his position still covers him
+
+; --- shared tactical decisions and active firing lines ---
+fire_position_spacing   = 4      ; prefer this spacing between friendly firing positions; narrow cover remains usable
+fire_line_dist          = 65     ; shared rifle range for deployment and advance decisions
+sniper_fire_range       = 90
+pistol_fire_range       = 35
+shotgun_fire_range      = 40
+fire_deploy_step        = 10     ; short local deployment step; without proven cover deep bounds are limited
+support_shot_ms         = 1400   ; support requires a real ammo decrease in the same weapon this recently, plus a valid sector/line
+target_hold_ms          = 3000   ; keep assigned targets this long unless a closer immediate threat needs attention
+pressure_decay_ms       = 2200   ; decay of hostile incoming-fire evidence; isolated distant shots do not pin the squad
+pressure_threshold      = 1.8    ; several near hostile impacts or sustained relevant fire trigger a brief reaction
+pressure_hide_ms        = 1200   ; brief cover under dense fire; no organized retreat
+pressure_cooldown_ms    = 5000   ; minimum interval between reactions to fire intensity
+opportunity_ms          = 3500   ; exploit a recently visible enemy reload/suppression, retaining group cover and wave order
+unknown_enemy_weight    = 0.55   ; distant unseen reserves remain uncertain; no reading of hidden health/weapons
+
+; Recover a ready shooter only after missing real ammo samples; native weapon safety remains active.
+fire_stall_ms           = 2500   ; eligible no-shot time, pauses excluded; snipers get at least 6000
+fire_recovery_ms        = 4000   ; minimum interval between aim/posture/short side-step attempts
+posture_probe_ms        = 1000   ; wait for actual standing posture and a fresh native visibility result
+
+; Keep the last genuine threat sector covered after the last enemy disappears.
+sector_watch            = true
+sector_watch_hold_ms    = 18000  ; guard from nearby cover before checking the sector
+sector_watch_check_ms   = 12000  ; quiet scan phase, then release to normal duties
+sector_watch_shift      = 8      ; maximum local movement from the position at contact loss
+; 2026-11-03: fight against a window. A fighter whose engine lost its target stays in his squad's fight;
+; the shooter who hits a fighter is answered; only the fighter's own sight makes a firing line.
+battle_hot_ms           = 12000  ; a squad hit by a hostile NPC this recently is still in a fight (no quiet sector watch)
+join_squad_fight        = true   ; members without an engine target fight on with the squad's targets while it fights
+join_fight_radius       = 90     ; a fighter without a target joins the fight of a friendly fighter this close
+shooter_priority_ms     = 6000   ; the enemy who hit a fighter (or a buddy within buddy_react_radius) is his target this long
+buddy_react_radius      = 20     ; unless the fighter sees his own target closer than the shooter
+near_threat_dist        = 20     ; a visible enemy this close beats the assigned sector
+own_sight_ms            = 4000   ; own recent sight keeps a firing line; a friend's glimpse does not
+far_bound_dist          = 50     ; farther from the enemy the squad closes in straight, with long bounds and no waiting
+far_bound_step          = 20
+far_march               = true   ; a squad far from the enemy that neither sees him nor is under fire closes in all together
+far_march_dist          = 50     ; 2026-11-15: ...until the nearest known enemy is this close (not farther than contact_dist)
+route_bounds            = true   ; a bound blocked in a straight line (house, fence, passage) follows the engine path toward the enemy instead
+route_stall_ms          = 5500   ; a fighter who is given bounds but gets no closer to his target for this long is in a dead end...
+route_mode_ms           = 120000 ; ...and follows the engine path until he sees the target or gets clearly closer to it than the dead end was; this long at most
+passage_half_width      = 2.5    ; a narrow passage toward the enemy: walls on both sides not farther apart than twice this, running along the way, with a way through (a corridor, a lane between walls; a room with a door or a window is not one). An attacker does not take a position there, stop there for a shot or end a bound there, and one who stands there runs out of it at once, out of turn (0 = off)
+passage_penalty         = 8      ; how much a position in a passage loses in the choice of cover (a window is 10)
+passage_extra           = 15     ; a bound along the route that would end inside a passage goes on up to this much farther
+breach_groups           = true   ; two or more such fighters of a squad go along the route as one group, not one by one (a gate, a road along a wall)
+breach_step             = 20     ; length of the group's bound
+ladder_rise             = 1.0    ; a ladder of the AI map: a link between neighbouring cells that climbs more than this (a ladder, a ship stair, a ledge). Nobody takes a position on such a cell or stops there - for a shot, under fire or at the end of a bound - and a fighter there is not handed to the engine's close combat until he is off it (0 = off)
+ladder_one_at_a_time    = true   ; one fighter on a ladder at a time: the others wait at its end while a friend is on it...
+ladder_wait_ms          = 12000  ; ...this long at most
+narrow_stair_rise       = 1.2    ; 2026-11-14: a staircase one nav cell wide (no cells beside it) that climbs at least this much is treated like a ladder: no post on it, nobody stops on it; fighters follow each other. 2026-11-16: was 1.5; measured with the foot and the landing, and the flat one-cell landing between two flights belongs to the staircase (the stairwell of the bandit base in Dark Valley: flights of four cells, 1.3-1.8 m each)
+narrow_stair_slope      = 0.2    ; 2026-11-16: ...and at least this much per cell on average (a gentle narrow path is not a staircase)
+narrow_stair_cells      = 4      ; ...and is at least this many cells long
+route_quiet_step_k      = 2      ; 2026-11-14: while nobody fires at the squad a leg of the level route (route_step, breach_step) is this many times longer before the fighter stops at cover (1 = as before)
+storey_gap              = 2.5    ; an enemy this much higher or lower whom the fighter does not see is on another storey: the distance to him is the way there, not the straight line through the floor, and the fighter follows the engine path to him at once (0 = off)
+storey_walk             = 3      ; every metre of that height counts as this many metres of the way
+ladder_cover_fire       = true   ; a fighter waiting at a taken ladder fires at its other end while he sees that end, the enemy is known near it and no friend is in the lane
+defense_hold_ladders    = true   ; a defender with no line of fire to an enemy on another storey takes a post 5-12 m from the end of the ladder that leads to him, in cover, with a clear line to that end, and watches it
+defense_ladder_men      = 2      ; ...this many fighters of a squad per ladder at most
+route_step              = 14     ; length of such a bound along the path, then the nearest cover
+far_march_step          = 30     ; ...and while nobody in the squad sees an enemy and nobody is under fire, everybody moves at once by this much
+floor_near_dist         = 20     ; positions on another floor are refused only this close to the target (a house, a staircase)...
+floor_slack             = 0.2    ; ...farther away the allowed height difference grows by this much per metre (relief, the way out of a basement)
+assault_sectors         = true   ; squads attacking one objective (or neighbouring points of one owner) from the same side take separate approach sectors
+complex_radius          = 60     ; hostile points of one owner this close to the target are one objective: common gathering, garrison count and allies
+sector_step_deg         = 60     ; a squad whose direction is more crowded than a flank gathers this far around the objective, on the emptier side; reinforcements to a running attack walk in from there too
+sector_steps            = 2      ; 1 = front, left and right; 2 = also twice as far around (a long walk past the point)
+sector_crowd_deg        = 14     ; every further squad of the same flank sector gathers this much farther around
+sector_gap_deg          = 45     ; directions closer than this are the same side
+sector_travel_ms        = 80000  ; at most this long is allowed for the walk to a flank gathering place before the gathering timers start
+assault_wave_wait_ms    = 40000  ; a squad arriving at a running attack that is too weak even with it waits this long for the next friendly squad on its way, then they go in together (0 = off)
+assault_help_friends    = true   ; 2026-11-14: a squad whose friends already fight at its objective goes to their fight at a run (not to the point by its own lane); a reinforcement takes a flank only when two or more friendly squads attack already
+sector_walk_stall_ms    = 7500   ; a commander who does not move this long on his way to a flank place gives the detour up (no path there)
+sector_clear_dist       = 60     ; a flank gathering place is not taken this close to another hostile point
+approach_lane_gap       = 30     ; friendly squads attacking one point gather and run in lanes this far apart
+approach_lane_max       = 40     ; lateral offset of a lane at the point
+approach_lane_release   = 40     ; this close to the point the lanes end
+; 2026-11-03, review: careful minority, stale contact, covering fire, experience by rank
+cautious_ratio          = 0.45   ; below assault_ratio but above this the squad advances carefully: cover to cover, no bounds under fire; below it holds
+advance_hysteresis      = 0.85   ; an advancing squad stops only when its power falls below assault_ratio * this
+stale_contact_ms        = 20000  ; no real sign of the enemy (seen, shot, hit) this long: search carefully
+forget_contact_ms       = 45000  ; this long: forget him and go on with the task; a new sign makes him an enemy again
+cover_suppress_ms       = 15000  ; while friends bound, coverers suppress the last real enemy position this long
+assault_watch_hold_ms   = 6000   ; squads attacking a point only glance at the last threat sector, then go on
+assault_watch_check_ms  = 4000
+resume_attack_ms        = 300000 ; a squad that already attacked a point resumes the attack without gathering again
+shooter_react_ms        = 800    ; a novice turns to a new shooter after this, a master at once (scaled by rank)
+skill_rank_min          = 1000   ; rank of skill 0 (novice) ...
+skill_rank_max          = 12000  ; ... and of skill 1 (master); accuracy by rank is set in creatures/game_relations.ltx
+flank_skill             = 0.45   ; a lone squad of at least this skill does not walk straight at an enemy it cannot see
+wide_search_skill       = 0.5    ; fighters of at least this skill search for firing positions in a wider radius
+
+; Animated native cover on every gameplay level, including maps without authored combat covers.
+; Native map/story covers remain intact. Geometry, model and weapon checks apply on every level.
+animated_covers = true
+animated_covers_dynamic = true
+animated_covers_blind_fire = true
+animated_cover_radius = 5
+animated_cover_pool = 48          ; independent limit on each level
+smart_cover_assault_dwell_ms = 6000 ; maximum idle assault cover hold time before pushing forward
+smart_cover_assault_fire_dwell_ms = 16000 ; extended assault cover dwell while actively firing from smart cover
+animated_cover_entry_ms = 6500
+animated_seat_reach = 3           ; 2026-11-14: when the post itself does not fit an animated pose, a seat is looked for near it: at a blocker up to this far ahead and on the neighbouring cells (0 = off)
+animated_cover_stall_ms = 8000
+animated_cover_fire_min_ms = 4200 ; minimum real firing window after the first round in each peek phase
+animated_cover_peek_ms = 6800, 9200 ; fire phase span in animated smart cover (absorbs rise/aim transitions)
+animated_cover_hide_ms = 450, 800  ; compact hide pause in animated smart cover
+; Fire/duck rhythm reuses hold_* and cover_* peek/hide ranges above; the duck adds the time of the hide animation.
+animated_cover_duck_extra_ms = 250  ; added to hide_ms so the fighter is visibly behind the wall between bursts
+animated_cover_seen_hold_ms = 2000  ; a target that ducked this recently keeps the fire pose (no bobbing)
+; Corners use the CoP stand_front_left/right clips: seat at the wall edge, face to the wall, enemy at 40-70 deg.
+
+; 2026-11-14: garrisons above the squad limit of their point (gw_garrison_balance.script; limits: base 5, camp 4, resource 3, territory and point 2, lair 1)
+garrison_balance         = true   ; on the player's level a regular squad standing above the limit of its point leaves for the nearest own point of the level with room; on a level without the player (and when he leaves it) the surplus is moved as a record or disappears
+garrison_surplus_grace_ms = 300000 ; on the player's level a surplus squad stays this long first (a strike group can be gathered and sent on)
+garrison_check_ms        = 20000  ; every point is looked at this often; one squad leaves a point per check
+
+
+; 2026-11-15: remnants at a point (gw_squad_hunt.script). A squad that came to a hostile point took jobs there (guard, patrol) while the surviving defenders sat on their posts 40-80 m away; the player had to order "attack the enemy" by hand
+hunt_remnants            = true   ; near its point, after a quiet spell, the squad itself targets the living hostile squad (the same order as the player's "attack"), then returns to the point with its previous order
+hunt_start_dist          = 60     ; the squad (its commander) is this close to the point
+hunt_quiet_ms            = 10000  ; no fight for this long
+hunt_far_dist            = 150    ; the garrison of the point is hunted this far from its centre...
+hunt_near_dist           = 45     ; ...any other hostile squad only this close to it
+hunt_timeout_ms          = 120000 ; no contact for this long (and no fight right now): back to the point, the same enemy squad is left alone for hunt_retry_ms
+hunt_retry_ms            = 60000
+hunt_garrison_dist       = 35     ; a squad standing on its own point goes out only for remnants this close to the centre...
+hunt_garrison_max_enemies = 1     ; ...of at most this many fighters, and only when another own squad stays on the point
+post_fight_joins_squad   = true   ; 2026-11-15: an enemy fought by a squad member on a sentry or sniper post (camper job, outside squad roles) is a target of the whole squad; before, the squad counted as out of combat and the others stood by
+
+; --- anti-zombied spacing and bounded tactical fallback ---
+zombied_keep_distance    = true   ; living stalkers hold rifle standoff vs visible zombied and fall back to rear cover when rushed
+zombied_standoff_rifle   = 26     ; assault standoff distance vs visible zombied (rifles/LMGs; snipers add +6 m)
+zombied_standoff_close   = 15     ; assault standoff distance vs visible zombied (shotguns/SMGs/pistols)
+zombied_fallback_rifle   = 16     ; pull back when a visible/fresh zombied closes inside this (rifles/LMGs; snipers add +2 m)
+zombied_fallback_close   = 11     ; ...for shotguns/SMGs/pistols
+zombied_fallback_min     = 7.5    ; closer than this: too late to turn away, fight at close range
+zombied_fallback_step    = 12     ; preferred pullback distance in meters
+zombied_fallback_cd_ms   = 12000  ; per-fighter cooldown between fallbacks (prevents infinite kiting)
+zombied_fallback_hold_ms = 5500   ; max duration of one fallback sprint before settling
+zombied_rising_finish_dist = 17   ; max distance at which a nearby fighter prioritizes finishing a lying/rising zombied (strictly only when no standing enemy takes priority)
+
+; --- script-based NPC medkit guarantee (compatible with vanilla and custom armament/*.ltx) ---
+ensure_npc_medkits       = true   ; guarantee at least ensure_npc_medkits_min medkits on spawned living stalkers
+ensure_npc_medkits_min   = 1      ; minimum medkits carried by non-zombied, non-trader stalkers

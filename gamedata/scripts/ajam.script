@@ -1,0 +1,234 @@
+-- SadBlackFox
+
+local tg_temp
+local who2 = nil
+local actor2 = nil
+local impulse = nil
+local power = nil
+local hit_type = nil
+
+sounds_hit = {}
+local mask_list = {
+  --Список шлемов и костюмов без шлема
+  helm_respirator = true,
+  helm_protective = true,
+  helm_tactic = true,
+  helm_battle = true,
+  helm_m40 = true,
+  helm_respirator_2 = true,
+  helm_facemask = true,
+  helm_respirator_gp5 = true,
+  helm_respirator_half = true,
+  helm_tactic_2 = true,
+  scientific_outfit = true,
+  monolith_scientific_outfit = true,
+  dolg_scientific_outfit = true,
+  merc_scientific_outfit = true,
+  svoboda_scientific_outfit = true,
+  cs_scientific_outfit = true,
+  isg_scientific_outfit = true,
+  scientific_heavy_outfit = true,
+  nbc_outfit = true,
+  cs_nbc_outfit = true,
+  monolith_nbc_outfit = true,
+  radiation_outfit = true,
+  dolg_radiation_outfit = true,
+  svoboda_radiation_outfit = true,
+  merc_radiation_outfit = true,
+  monolith_radiation_outfit = true,
+  ecolog_outfit_orange = true,
+  ecolog_outfit_green = true,
+  ecolog_outfit_white = true,
+  ecolog_outfit_blue = true,
+  ecolog_ssp11a_outfit = true,
+  exo_outfit = true,
+  exo_proto_outfit = true,
+  svoboda_exo_outfit = true,
+  bandit_exo_outfit = true,
+  merc_exo_outfit = true,
+  monolith_exo_outfit = true,
+  dolg_exo_outfit = true,
+  cs_exo_outfit = true,
+  military_exo_outfit = true
+}
+
+function on_game_start()
+  RegisterScriptCallback("actor_on_before_hit", actor_on_before_hit)
+  RegisterScriptCallback("actor_on_hit_callback", actor_on_hit_callback)
+  caching("sounds_hit")
+end
+
+function actor_on_before_hit(shit, bone_id, flags)
+  who2 = shit.draftsman
+  impulse = shit.impulse
+  power = shit.power
+  hit_type = shit.type
+end
+
+function actor_on_hit_callback(obj, amount, local_direction, who, bone_index)
+  local enable_actor_sounds = axr_main.config:r_value("mm_options", "enable_actor_sounds", 1, true)
+
+  if not enable_actor_sounds then
+    return
+  end
+
+  local hit_to_section = {
+    [hit.light_burn] = "light_burn", -- хз
+    [hit.burn] = "burn", -- хз
+    [hit.strike] = "strike", -- хз
+    [hit.shock] = "shock", -- от електрика
+    [hit.wound] = "wound", -- от хз
+    [hit.radiation] = "radiation", -- от радиацыЯ
+    [hit.telepatic] = "telepatic", -- от пси
+    [hit.chemical_burn] = "chemical_burn", -- от хз
+    [hit.explosion] = "explosion", -- от взрыв
+    [hit.fire_wound] = "fire_wound" -- от оружые
+  }
+
+  if (who2 ~= nil and power ~= nil and hit_type ~= nil) then
+    utils.debug(
+      "actor_on_hit_callback, obj=%s, who=%s, type=%s (%s)",
+      obj:name(),
+      who2:name(),
+      hit_to_section[hit_type],
+      hit_type
+    )
+
+    if (hit_to_section[hit_type] == "explosion") then -- не кричим от взрыва
+      return
+    end
+
+    if (hit_to_section[hit_type] == "telepatic") then -- не кричим от пси урон
+      return
+    end
+
+    if (hit_to_section[hit_type] == "radiation") then -- не кричим от радиацыЯ
+      return
+    end
+
+    if (hit_to_section[hit_type] == "burn") then
+      return
+    end
+    if (hit_to_section[hit_type] == "light_burn") then
+      return
+    end
+
+    who2 = nil
+    impulse = nil
+    power = nil
+    hit_type = nil
+  end
+
+  local mode = "sounds_hit"
+
+  local tg = time_global()
+  if tg_temp and tg_temp > tg then
+    return
+  end
+  if math.random(100) < 10 then
+    return
+  end
+  tg_temp = tg + 2000
+  local commStr = ui_mm_faction_editor.GetActorHit(sim_brain.actor_faction)
+  local comm = commStr
+  if string.find(commStr, ",") then
+    local tbl = alun_utils.split(commStr, ",")
+    comm = tbl[math.random(#tbl)]
+  end
+  local helmet = db.actor:item_in_slot(12) or db.actor:item_in_slot(7)
+  local is_mask = helmet and mask_list[helmet:section()] and "_mask" or ""
+  local sound_file_path =
+    string.format("%s\\%s\\%s%s", mode, comm, this[mode][comm][math.random(#this[mode][comm])], is_mask)
+  utils.debug("actor_on_hit_callback   obj  %s  who %s sond %s ", obj:name(), who:name(), sound_file_path)
+
+  local file_exist = getFS():exist("$game_sounds$", strformat("%s.ogg", sound_file_path))
+
+  utils.debug("actor_on_hit_callback   file_exist %s sound_file_path: %s", file_exist, sound_file_path)
+
+  if file_exist then
+    local snd = sound_object(sound_file_path)
+    snd:play(db.actor, 0, sound_object.s2d)
+    if xr_sound and type(xr_sound.retain_sound) == "function" then
+      xr_sound.retain_sound(snd)
+    end
+  end
+end
+
+function caching(mode)
+  local temp = {}
+  local function func2(node, file_name, fullpath, folder_name)
+    local name = trim_ext(file_name)
+    if name:sub(#name - 4, #name) == "_mask" then
+      name = name:sub(1, #name - 5)
+    end
+    if not temp[folder_name][name] then
+      temp[folder_name][name] = true
+    end
+  end
+  local function func1(node, folder_name)
+    temp[folder_name] = {}
+    file_for_each(node .. SEP .. folder_name, {"ogg"}, func2, true, folder_name)
+  end
+  directory_for_each(getFS():update_path("$game_sounds$", "") .. SEP .. mode, func1)
+  for folder_name, tbl in pairs(temp) do
+    this[mode][folder_name] = {}
+    for name, _ in pairs(tbl) do
+      this[mode][folder_name][#this[mode][folder_name] + 1] = name
+    end
+  end
+end
+
+-- Подгрузка lfs
+-- require("lua_extensions")
+local lfs = require("lfs")
+function trim_ext(str)
+  local a = string.find(str, "%.")
+  return a and trim(string.sub(str, 1, a - 1)) or str
+end
+function trim(s)
+  return s and (string.gsub(s, "^%s*(.-)%s*$", "%1"))
+end
+function get_ext(s)
+  return string.gsub(s, "(.*)%.", "")
+end
+lfs_ignore_exact_ext_match = false
+function file_for_each(node, ext, func, nonrecursive, ...)
+  local stack = {}
+  while true do
+    if (node) then
+      for file in lfs.dir(node) do
+        if (file ~= ".." and file ~= ".") then
+          local fullpath = node .. SEP .. file
+          local mode = lfs.attributes(fullpath, "mode")
+          if (mode == "file") then
+            for i = 1, #ext do
+              if (lfs_ignore_exact_ext_match and string.find(get_ext(file), ext[i]) or get_ext(file) == ext[i]) then
+                func(node, file, fullpath, ...)
+              end
+            end
+          elseif (mode == "directory" and nonrecursive ~= true) then
+            stack[#stack+1] = fullpath
+          end
+        end
+      end
+    end
+    if (#stack > 0) then
+      node = stack[#stack]
+      stack[#stack] = nil
+    else
+      break
+    end
+  end
+  if lfs_ignore_exact_ext_match then
+    lfs_ignore_exact_ext_match = false
+  end
+end
+function directory_for_each(node, func, ...)
+  for l in lfs.dir(node) do
+    if (l ~= ".." and l ~= ".") then
+      if lfs.attributes(node .. SEP .. l, "mode") == "directory" then
+        func(node, l, ...)
+      end
+    end
+  end
+end

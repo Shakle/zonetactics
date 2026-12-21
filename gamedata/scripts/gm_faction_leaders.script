@@ -1,0 +1,485 @@
+local gs = GetString
+
+local INTEL_SPOT = "ui_pda2_leader_location"
+
+-- Подробный лог в консоль/лог по метке [leader_intel] (отключить: false).
+local INTEL_SPOT_DEBUG_LOG = false
+
+local function intel_spot_log(fmt, ...)
+  if not INTEL_SPOT_DEBUG_LOG then
+    return
+  end
+  if select("#", ...) > 0 then
+    printf("[leader_intel] " .. fmt, ...)
+  else
+    printf("[leader_intel] %s", tostring(fmt))
+  end
+end
+
+local intel_spot_squads = {}
+
+local function leader_tab()
+  if ui_pda_factions_tab and ui_pda_factions_tab.leaders then
+    return ui_pda_factions_tab.leaders
+  end
+  return leaders
+end
+
+local function is_leader_faction_dead(faction)
+  local tab = leader_tab()
+  return tab and tab[faction] and tab[faction].dead == true
+end
+
+local function clear_enemy_leader_intel_spots()
+  for squad_id, _ in pairs(intel_spot_squads) do
+    if level.map_has_object_spot(squad_id, INTEL_SPOT) ~= 0 then
+      level.map_remove_object_spot(squad_id, INTEL_SPOT)
+    end
+    intel_spot_squads[squad_id] = nil
+  end
+end
+
+local function normalize_faction_community(community)
+  if not community or community == "none" then
+    return "none"
+  end
+  if string.sub(community, 1, 7) == "actor_" then
+    return string.sub(community, 8)
+  end
+  return community
+end
+
+local function factions_equivalent(a, b)
+  return normalize_faction_community(a) == normalize_faction_community(b)
+end
+
+-- alife_object() даёт cse_*: section_name(), community(). Клиентский объект — section(), character_community().
+local function object_spawn_section(obj)
+  if not obj then
+    return nil
+  end
+  if type(obj.section_name) == "function" then
+    return obj:section_name()
+  end
+  if type(obj.section) == "function" then
+    return obj:section()
+  end
+  return nil
+end
+
+local function object_character_community(obj)
+  if not obj then
+    return nil
+  end
+  if type(obj.character_community) == "function" then
+    return obj:character_community()
+  end
+  if type(obj.community) == "function" then
+    return obj:community()
+  end
+  return nil
+end
+
+local function object_character_name(obj)
+  if not obj then
+    return nil
+  end
+  if type(obj.character_name) == "function" then
+    return obj:character_name()
+  end
+  return nil
+end
+
+-- Online: sim_combat_manager is cleared for online squads; detect combat via AI best_enemy / actor fight flags.
+local function leader_intel_same_level_as_actor(se)
+  local gg = game_graph()
+  if not (se and se.m_game_vertex_id and gg) then
+    return true
+  end
+  local act = alife():actor()
+  if not (act and act.m_game_vertex_id) then
+    return true
+  end
+  local ok, sl, al = pcall(function()
+    return gg:vertex(se.m_game_vertex_id):level_id(), gg:vertex(act.m_game_vertex_id):level_id()
+  end)
+  if not ok or sl == nil or al == nil then
+    return true
+  end
+  return sl == al
+end
+
+local function leader_engaged_with_actor_faction_online(se, actor_faction)
+  if not se.online then
+    return false
+  end
+  if not leader_intel_same_level_as_actor(se) then
+    return false
+  end
+  if not (db and db.actor and db.actor:alive()) then
+    return false
+  end
+
+  if xr_combat_ignore and xr_combat_ignore.fighting_with_actor_npcs and se.squad_members then
+    for k in se:squad_members() do
+      if k and k.id and xr_combat_ignore.fighting_with_actor_npcs[k.id] then
+        intel_spot_log("squad=%s online fight: fighting_with_actor npc=%s", tostring(se.id), tostring(k.id))
+        return true
+      end
+    end
+  end
+
+  if not se.squad_members then
+    return false
+  end
+
+  for k in se:squad_members() do
+    if k and k.id then
+      local st = db.storage[k.id]
+      local obj = st and st.object
+      if obj and IsStalker(obj) and obj:alive() then
+        local ok_e, ene = pcall(function()
+          return obj:best_enemy()
+        end)
+        if ok_e and ene and ene:alive() and IsStalker(ene) then
+          if db.actor and ene:id() == db.actor:id() then
+            intel_spot_log("squad=%s online fight: member=%s best_enemy=actor", tostring(se.id), tostring(k.id))
+            return true
+          end
+          local ok_c, ec = pcall(function()
+            return ene:character_community()
+          end)
+          if ok_c and ec and factions_equivalent(ec, actor_faction) then
+            intel_spot_log(
+              "squad=%s online fight: member=%s best_enemy faction=%s",
+              tostring(se.id),
+              tostring(k.id),
+              tostring(ec)
+            )
+            return true
+          end
+        end
+      end
+    end
+  end
+
+  return false
+end
+
+-- Offline squad vs squad combat: sim_offline_control + sim_combat_manager (both squads offline).
+local function leader_intel_remove_tracked_spot(squad_id)
+  if not intel_spot_squads[squad_id] then
+    return
+  end
+  if level.map_has_object_spot(squad_id, INTEL_SPOT) ~= 0 then
+    level.map_remove_object_spot(squad_id, INTEL_SPOT)
+  end
+  intel_spot_squads[squad_id] = nil
+end
+
+local function squad_leader_intel_on_update(squad)
+  if not squad then
+    return
+  end
+
+  -- squad_on_update passes `self`; under heavy ALife load the wrapper can lag the registry.
+  -- Resolve by id and only touch the fresh alife_object (avoids section_name on stale CSE).
+  local ok_id, squad_id =
+    pcall(
+    function()
+      return squad.id
+    end
+  )
+  if not ok_id or squad_id == nil or squad_id == 0 or squad_id == MAX_COUNT_ID_SIZE then
+    return
+  end
+
+  local se = alife_object(squad_id)
+  if not se or not IsSquad(se) or not IsLeaderSquad(se) then
+    return
+  end
+
+  if not sim_brain or not sim_brain.initialized then
+    return
+  end
+
+  local leader_faction = se:get_squad_community()
+  if not leader_faction or leader_faction == "none" or leader_faction == "trader" then
+    leader_intel_remove_tracked_spot(squad_id)
+    return
+  end
+
+  local actor_faction = sim_brain.actor_faction or utils.actor_base_faction()
+  if not actor_faction or actor_faction == "none" then
+    leader_intel_remove_tracked_spot(squad_id)
+    return
+  end
+
+  if not game_relations.is_factions_enemies(actor_faction, leader_faction) or is_leader_faction_dead(leader_faction) then
+    leader_intel_remove_tracked_spot(squad_id)
+    return
+  end
+
+  local show_intel = false
+  local intel_reason = nil
+
+  local mgr = se.sim_combat_manager
+  if mgr and not mgr.disbanded then
+    local opp_id = se.assigned_target_id
+    if opp_id and opp_id ~= 0 and opp_id ~= MAX_COUNT_ID_SIZE then
+      local opp = alife_object(opp_id)
+      if opp and IsSquad(opp) then
+        local opp_faction = opp:get_squad_community()
+        if opp_faction and factions_equivalent(opp_faction, actor_faction) then
+          show_intel = true
+          intel_reason = "offline_sim_combat"
+        end
+      end
+    end
+  end
+
+  if not show_intel and leader_engaged_with_actor_faction_online(se, actor_faction) then
+    show_intel = true
+    intel_reason = "online_engagement"
+  end
+
+  if show_intel then
+    intel_spot_log(
+      "squad=%s leader_faction=%s show_intel (%s)",
+      tostring(squad_id),
+      tostring(leader_faction),
+      tostring(intel_reason)
+    )
+    if level.map_has_object_spot(squad_id, INTEL_SPOT) == 0 then
+      level.map_add_object_spot(squad_id, INTEL_SPOT, strformat(GetString("st_ui_pda_legend_leader"), ui_mm_faction_editor.GetName(leader_faction)))
+    end
+    intel_spot_squads[squad_id] = true
+  else
+    leader_intel_remove_tracked_spot(squad_id)
+    intel_spot_log(
+      "squad=%s no_intel (offline_mgr=%s online=%s)",
+      tostring(squad_id),
+      tostring(mgr ~= nil),
+      tostring(se.online)
+    )
+  end
+end
+
+local function on_level_changing_intel()
+  clear_enemy_leader_intel_spots()
+end
+
+local function npc_on_death(npc, who)
+  local section = object_spawn_section(npc)
+  local faction = object_character_community(npc)
+  local npcName = object_character_name(npc)
+
+  if not section or not string.find(section, "_leader") then
+    return
+  end
+
+  local leaderName = ui_mm_faction_editor.GetLeaderName(faction)
+
+  if not npcName or npcName ~= leaderName then
+    return
+  end
+
+  gm_faction_leaders_events_after_dead.startEvent(npc, who)
+
+  local npc_name = object_character_name(npc) or npcName
+
+  if npc:id() == 0 then
+    npc_name = db.actor_binder.actor_name
+    faction = utils.actor_base_faction()
+  end
+
+  if npc_name ~= leaderName then
+    return
+  end
+
+  local IsActorKiller = (type(who.id) == "function" and who:id() or who.id) == 0
+
+  if IsActorKiller then
+    xr_statistic.inc_killed_leaders()
+  end
+
+  if ui_pda_factions_tab.leaders[faction] then
+    ui_pda_factions_tab.leaders[faction].dead = true
+  end
+
+  local clear_ids = {}
+  for sid, _ in pairs(intel_spot_squads) do
+    clear_ids[#clear_ids + 1] = sid
+  end
+  for _, sid in ipairs(clear_ids) do
+    local sq = alife_object(sid)
+    if sq and IsSquad(sq) and sq:get_squad_community() == faction then
+      if level.map_has_object_spot(sid, INTEL_SPOT) ~= 0 then
+        level.map_remove_object_spot(sid, INTEL_SPOT)
+      end
+      intel_spot_squads[sid] = nil
+    end
+  end
+end
+
+local function actor_on_before_death(whoID, flags)
+  local actor_name = db.actor_binder.actor_name
+  local name = ui_mm_faction_editor.GetLeaderName(utils.actor_base_faction())
+
+  if actor_name ~= name then
+    return
+  end
+
+  local npc = alife_object(whoID)
+
+  npc_on_death(db.actor, npc)
+end
+
+function renameLeader(faction, new_name)
+  for i = 1, #db.actor_binder.leaders_tbl do
+    local item = db.actor_binder.leaders_tbl[i]
+    if item.faction == faction then
+      db.actor_binder.leaders_tbl[i].leader_name = new_name
+
+      return
+    end
+  end
+
+  db.actor_binder.leaders_tbl[#db.actor_binder.leaders_tbl + 1] = {
+    faction = faction,
+    leader_name = new_name
+  }
+end
+function getLeaderName(faction)
+  for i = 1, #db.actor_binder.leaders_tbl do
+    local item = db.actor_binder.leaders_tbl[i]
+    if item.faction == faction then
+      return db.actor_binder.leaders_tbl[i].leader_name
+    end
+  end
+
+  return ui_mm_faction_editor.GetLeaderName(faction)
+end
+
+local function leader_intel_clear_for_faction(faction)
+  local clear_ids = {}
+  for sid, _ in pairs(intel_spot_squads) do
+    clear_ids[#clear_ids + 1] = sid
+  end
+  for _, sid in ipairs(clear_ids) do
+    local sq = alife_object(sid)
+    if sq and IsSquad(sq) and sq:get_squad_community() == faction then
+      if level.map_has_object_spot(sid, INTEL_SPOT) ~= 0 then
+        level.map_remove_object_spot(sid, INTEL_SPOT)
+      end
+      intel_spot_squads[sid] = nil
+    end
+  end
+end
+
+local function make_offline_leader_stub(faction)
+  local lname = getLeaderName(faction)
+  return {
+    id = function()
+      return 65534
+    end,
+    name = function()
+      return "offline_leader_stub"
+    end,
+    character_community = function()
+      return faction
+    end,
+    community = function()
+      return faction
+    end,
+    character_name = function()
+      return lname
+    end,
+    section_name = function()
+      return "offline_leader_stub_" .. faction .. "_leader"
+    end,
+    section = function()
+      return "offline_leader_stub_" .. faction .. "_leader"
+    end
+  }
+end
+
+function notify_leader_death_offline_combat(victim_se_npc, killer_squad)
+  if not victim_se_npc then
+    return
+  end
+  local section = object_spawn_section(victim_se_npc)
+  if not section or not string.find(section, "_leader") then
+    return
+  end
+  local faction = object_character_community(victim_se_npc)
+  local leaderName = ui_mm_faction_editor.GetLeaderName(faction)
+  local vname = object_character_name(victim_se_npc)
+  if not vname or vname ~= leaderName then
+    return
+  end
+
+  local killer_se = nil
+  if killer_squad and IsSquad(killer_squad) then
+    local cid = killer_squad:commander_id()
+    if cid and cid ~= MAX_COUNT_ID_SIZE then
+      killer_se = alife_object(cid)
+    end
+  end
+
+  SendScriptCallback("npc_on_death_callback", victim_se_npc, killer_se)
+
+  local kf =
+    killer_squad and IsSquad(killer_squad) and normalize_faction_community(killer_squad:get_squad_community()) or "none"
+  utils.news(
+    gs("st_leader_dead_caption"),
+    strformat(gs("st_leader_offline_sim_attribution_msg"), ui_mm_faction_editor.GetName(faction), leaderName:gsub("_", " "), ui_mm_faction_editor.GetName(kf))
+  )
+end
+
+function notify_leader_dead_offline_empty_squad(dead_squad, killer_squad, packed_killer_faction)
+  if not dead_squad or not IsSquad(dead_squad) or not IsLeaderSquad(dead_squad) then
+    return
+  end
+  local faction = dead_squad:get_squad_community()
+  if not faction or faction == "none" then
+    return
+  end
+
+  local killer_se = nil
+  if killer_squad and IsSquad(killer_squad) then
+    local cid = killer_squad:commander_id()
+    if cid and cid ~= MAX_COUNT_ID_SIZE then
+      killer_se = alife_object(cid)
+    end
+  end
+
+  gm_faction_leaders_events_after_dead.startEvent(make_offline_leader_stub(faction), killer_se)
+
+  if ui_pda_factions_tab and ui_pda_factions_tab.leaders and ui_pda_factions_tab.leaders[faction] then
+    if ui_pda_factions_tab.leaders[faction] then
+    ui_pda_factions_tab.leaders[faction].dead = true
+  end
+  end
+  leader_intel_clear_for_faction(faction)
+
+  local kf =
+    killer_squad and IsSquad(killer_squad) and normalize_faction_community(killer_squad:get_squad_community()) or
+    normalize_faction_community(packed_killer_faction or "none")
+  utils.news(
+    gs("st_leader_dead_caption"),
+    strformat(
+      gs("st_leader_offline_sim_attribution_msg"),
+      ui_mm_faction_editor.GetName(faction),
+      ui_mm_faction_editor.GetLeaderName(faction):gsub("_", " "),
+      ui_mm_faction_editor.GetName(kf)
+    )
+  )
+end
+
+function on_game_start()
+  RegisterScriptCallback("npc_on_death_callback", npc_on_death)
+  RegisterScriptCallback("actor_on_before_death", actor_on_before_death)
+  RegisterScriptCallback("squad_on_update", squad_leader_intel_on_update)
+  RegisterScriptCallback("on_level_changing", on_level_changing_intel)
+end

@@ -1,0 +1,1118 @@
+local gs = GetString
+
+selectedTargets = {}
+local monsters_squads = {}
+local items_table = {}
+local popup = nil
+local popup_opened_at = nil
+local order_snd = nil
+
+local function set_target(squad, targetId, action)
+  if not sim_squad.set_target(squad, targetId, true, action and ("pda:" .. action) or "pda") then return false end
+  sim_squad.squad_on_update(squad)
+  return true
+end
+
+local function add_item(str_id, func)
+  items_table[#items_table + 1] = {
+    str_id = str_id,
+    func = func
+  }
+end
+
+local function unselectAll()
+  for _, id in pairs(selectedTargets) do
+    level.map_remove_object_spot(id, "selected_target_second")
+  end
+
+  selectedTargets = {}
+end
+
+local function selectOne(id)
+  if not utils.table_has_item(selectedTargets, id) then
+    selectedTargets[#selectedTargets + 1] = id
+    level.map_add_object_spot(id, "selected_target_second", "ui_st_flagger_selected")
+  end
+end
+
+local function unselectOne(id)
+  utils.table_remove_item_by_value(selectedTargets, id)
+  level.map_remove_object_spot(id, "selected_target_second")
+end
+
+local function dispatchable_squad(squad)
+  return IsSquad(squad) and not squad.__gw_released and not IsUniqSquad(squad) and not IsLeaderSquad(squad) and
+    not sim_tables.ignore[squad:section_name()] and gw_squad_roster.count(squad) > 0
+end
+
+local function selectable_squad(squad)
+  return dispatchable_squad(squad) and (utils.isSameFactionSquad(squad) or utils.canControlMonsters(squad) or IS_SPAWNER_ENABLED)
+end
+
+local function target_owner_faction(obj)
+  if IsSquad(obj) then
+    return obj:get_squad_community()
+  end
+  if IsSmart(obj) then
+    if obj.owning_faction and obj.owning_faction ~= "none" then
+      return obj.owning_faction
+    end
+    local board = SIMBOARD and SIMBOARD.smarts and SIMBOARD.smarts[obj.id]
+    for squadId in pairs(board and board.squads or {}) do
+      local squad = utils.resolve_board_squad(board.squads, squadId, "pda_pda_flagger.target_owner_faction")
+      if dispatchable_squad(squad) then
+        return squad:get_squad_community()
+      end
+    end
+  end
+  return nil
+end
+
+local function relation_for_selection(target_faction, source_ids, exclude_id)
+  if not target_faction or target_faction == "none" then
+    return nil
+  end
+  local min_rel, found, has_unknown
+  for _, id in pairs(source_ids or selectedTargets) do
+    if id ~= exclude_id then
+      local obj = alife_object(id)
+      local src = obj and target_owner_faction(obj)
+      if src and src ~= "none" then
+        found = true
+        local rel = (src == target_faction) and 4000 or game_relations.get_factions_community(src, target_faction)
+        if rel == nil then
+          has_unknown = true
+        elseif not min_rel or rel < min_rel then
+          min_rel = rel
+        end
+      end
+    end
+  end
+  if found then
+    if min_rel and min_rel < 0 then
+      return min_rel
+    end
+    if has_unknown then
+      return nil
+    end
+    return min_rel
+  end
+  if sim_brain.actor_faction == target_faction then
+    return 4000
+  end
+  return game_relations.get_factions_community(sim_brain.actor_faction, target_faction)
+end
+
+local function action_for_smart_target(target_smart, source_ids)
+  if not target_smart or not target_smart.owning_faction or target_smart.owning_faction == "none" then
+    return "capture"
+  end
+  local rel = relation_for_selection(target_smart.owning_faction, source_ids)
+  if rel == nil or rel < 0 then
+    return "attack"
+  end
+  return "defence"
+end
+
+local function hasOtherSelectedSquad(exclude_id)
+  for _, object_id in pairs(selectedTargets) do
+    if object_id ~= exclude_id then
+      local object = alife_object(object_id)
+      if object and IsSquad(object) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+local function dispatch_faction_for_smart(smart)
+  if (IS_SPAWNER_ENABLED or DEV_DEBUG) and smart and smart.owning_faction and smart.owning_faction ~= "none" then
+    return smart.owning_faction
+  end
+  return sim_brain.actor_faction
+end
+
+local function play_order_sound()
+  if not (db and db.actor and sound_object) then
+    return
+  end
+  local theme = sound_theme and sound_theme.theme and sound_theme.theme["pda_tips"]
+  if theme and theme.snd_obj and type(theme.snd_obj.playing) == "function" and theme.snd_obj:playing() then
+    theme.snd_obj:stop()
+  end
+  if order_snd and type(order_snd.playing) == "function" and order_snd:playing() then
+    order_snd:stop()
+  end
+  local s2d = (type(sound_object) ~= "function" and sound_object.s2d) or 0
+  order_snd = sound_object([[device\pda\pda_tip]])
+  if order_snd then
+    order_snd:play_at_pos(db.actor, vector():set(0, 0, 0), 0, s2d)
+    order_snd.volume = 0.8
+  end
+end
+
+local function send_order_news(caption, msg)
+  local theme = sound_theme and sound_theme.theme and sound_theme.theme["pda_tips"]
+  local prev_snd = theme and theme.snd_obj
+  utils.news(caption, msg)
+  local cur_snd = theme and theme.snd_obj
+  if not (cur_snd and cur_snd ~= prev_snd) then
+    play_order_sound()
+  end
+end
+
+local function prune_selected_targets()
+  for i = #selectedTargets, 1, -1 do
+    local id = selectedTargets[i]
+    local obj = alife_object(id)
+    if not obj or (not IsSmart(obj) and not selectable_squad(obj)) then
+      unselectOne(id)
+    end
+  end
+end
+
+local function follow_to_target(se_obj)
+  if IsSquad(se_obj) then
+    local sent = false
+    for _, object_id in pairs(selectedTargets) do
+      local object = alife_object(object_id)
+
+      if selectable_squad(object) and set_target(object, se_obj.id, "follow") then
+        sent = true
+      end
+    end
+
+    if sent then
+      play_order_sound()
+    end
+
+    unselectAll()
+
+    return
+  end
+end
+
+local function remove_squads(se_obj)
+  if SIMBOARD.smarts[se_obj.id] and SIMBOARD.smarts[se_obj.id].squads then
+    local board_squads = SIMBOARD.smarts[se_obj.id].squads
+    local squad_ids = {}
+    for squad_id, _ in pairs(board_squads) do
+      squad_ids[#squad_ids + 1] = squad_id
+    end
+
+    for _, squad_id in ipairs(squad_ids) do
+      local squad = utils.resolve_board_squad(board_squads, squad_id, "pda_pda_flagger.remove_squads")
+      if squad then
+        sim_squad.remove_squad(squad)
+      end
+    end
+  end
+
+  if sim_garrison_pack and sim_garrison_pack.clear_meta_entries then
+    sim_garrison_pack.clear_meta_entries(se_obj)
+  end
+
+  return
+end
+local function remove_squad(se_obj)
+  sim_squad.remove_squad(se_obj)
+end
+
+local function has_dispatchable_meta_squad(smart)
+  if not IsSmart(smart) or not sim_garrison_pack or not sim_garrison_pack.get_meta_entries then
+    return false
+  end
+
+  local dispatch_faction = dispatch_faction_for_smart(smart)
+  for _, entry in ipairs(sim_garrison_pack.get_meta_entries(smart.id)) do
+    if
+      entry.faction == dispatch_faction and
+        (not sim_garrison_pack.is_service_section or not sim_garrison_pack.is_service_section(entry.section))
+     then
+      return true
+    end
+  end
+
+  return false
+end
+
+local function dispatch_meta_from_smart(smart, targetId, action, countStr)
+  if not sim_garrison_pack or not sim_garrison_pack.spawn_for_order_from_meta then
+    return 0
+  end
+
+  local dispatch_faction = dispatch_faction_for_smart(smart)
+  local spawned =
+    sim_garrison_pack.spawn_for_order_from_meta(smart, targetId, action, countStr, dispatch_faction, false)
+
+  return spawned or 0
+end
+
+local function spawn_squad(se_obj, fill)
+  local actor = alife() and alife():actor()
+  local community = actor and actor:community()
+  local faction = community and community:sub(1, 6) == "actor_" and community:sub(7) or community
+  local count, reason = sim_smart.map_spawn_faction(se_obj, faction, fill)
+  local message = gs("ui_st_debug_flagger_spawn_result") .. ": " .. tostring(count) .. ". " ..
+    gs("ui_st_debug_flagger_reason_" .. tostring(reason))
+  printf("[map_spawn] smart %s faction %s created %s reason %s", tostring(se_obj and se_obj.id),
+    tostring(faction), tostring(count), tostring(reason))
+  -- Показываем результат даже при выключенных игровых SMS.
+  if db.actor then
+    local icon_faction = faction and faction ~= "none" and faction or "stalker"
+    db.actor:give_game_news(gs("ui_st_debug_flagger_spawn_title"), message,
+      getSenderSmsIcon(icon_faction), icon_faction, 0, 12000)
+  end
+end
+
+local function restore_squads(se_obj)
+  local actor = alife() and alife():actor()
+  local community = actor and actor:community()
+  local faction = community and community:sub(1, 6) == "actor_" and community:sub(7) or community
+  local restored, added, reason = sim_smart.map_restore_squads(se_obj, faction)
+  printf("[map_restore] smart %s squads %s members %s reason %s", tostring(se_obj.id), tostring(restored), tostring(added), tostring(reason))
+  if db.actor then
+    local message = gs("ui_st_debug_flagger_restore_result") .. ": " .. tostring(restored) .. "; " ..
+      gs("ui_st_debug_flagger_restore_added") .. ": " .. tostring(added) .. ". " .. gs("ui_st_debug_flagger_reason_" .. reason)
+    db.actor:give_game_news(gs("ui_st_debug_flagger_restore"), message,
+      getSenderSmsIcon(faction or "stalker"), faction or "stalker", 0, 12000)
+  end
+end
+
+local function select_smart(se_obj)
+  unselectAll()
+
+  selectOne(se_obj.id)
+end
+local function add_to_select(se_obj)
+  selectOne(se_obj.id)
+end
+local function select_all_smarts(se_obj)
+  local selectedSmart = alife_object(se_obj.id)
+  selectSmarts(selectedSmart, "All")
+end
+local function select_all_bases(se_obj)
+  local selectedSmart = alife_object(se_obj.id)
+  selectSmarts(selectedSmart, "base")
+end
+local function select_all_territories(se_obj)
+  local selectedSmart = alife_object(se_obj.id)
+  selectSmarts(selectedSmart, "territory")
+end
+local function select_all_resources(se_obj)
+  local selectedSmart = alife_object(se_obj.id)
+  selectSmarts(selectedSmart, "resource")
+end
+local function select_all_lairs(se_obj)
+  local selectedSmart = alife_object(se_obj.id)
+  selectSmarts(selectedSmart, "lair")
+end
+local function select_all_camps(se_obj)
+  local selectedSmart = alife_object(se_obj.id)
+  selectSmarts(selectedSmart, "camp")
+end
+local function select_all_key_points(se_obj)
+  local selectedSmart = alife_object(se_obj.id)
+  selectSmarts(selectedSmart, "point")
+end
+
+-- game vertex -> level name; nil if bad gvid or level_id missing from game.graph header (stale squad / broken graph)
+local function squad_level_name_from_gvid(sim, gvid)
+  if not gvid then
+    return nil
+  end
+  local gg = game_graph()
+  if not gg:valid_vertex_id(gvid) then
+    return nil
+  end
+  local lid = gg:vertex(gvid):level_id()
+  local name = sim:level_name(lid)
+  if not name or name == "" then
+    return nil
+  end
+  return name
+end
+
+local function select_all_squads(se_obj)
+  if not (IsSquad(se_obj) and type(se_obj.get_squad_community) == "function") then
+    return
+  end
+  local sim = alife()
+  local target_faction = se_obj:get_squad_community()
+  local selected_level = sim and squad_level_name_from_gvid(sim, se_obj.m_game_vertex_id) or nil
+  if not (target_faction and selected_level) then
+    return
+  end
+
+  unselectAll()
+
+  local seen = {}
+  local function try_select(squadId)
+    if not squadId or seen[squadId] then
+      return
+    end
+    seen[squadId] = true
+    local squad = alife_object(squadId)
+    if not (squad and selectable_squad(squad) and squad:get_squad_community() == target_faction) then
+      return
+    end
+    if squad_level_name_from_gvid(sim, squad.m_game_vertex_id) == selected_level then
+      selectOne(squadId)
+    end
+  end
+
+  try_select(se_obj.id)
+  for squadId in pairs(sim_tables and sim_tables.registered_squads and sim_tables.registered_squads[target_faction] or {}) do
+    try_select(squadId)
+  end
+  for squadId in pairs(SIMBOARD and SIMBOARD.squads or {}) do
+    try_select(squadId)
+  end
+end
+
+local function unselect(se_obj)
+  unselectOne(se_obj.id)
+end
+local function unselect_all(se_obj)
+  unselectAll()
+end
+
+local function defence(se_obj)
+  if isSmarts() then
+    setTargetForSmartSquads(se_obj.id, "defence")
+  else
+    setTargetForSquad(se_obj.id, "defence")
+  end
+
+  unselectAll()
+end
+
+local function attack_all(se_obj)
+  if isSmarts() then
+    setTargetForSmartSquads(se_obj.id, "attack")
+  else
+    setTargetForSquad(se_obj.id, "attack")
+  end
+
+  unselectAll()
+end
+local function attack_one(se_obj)
+  local firstObjectId = nil
+
+  if isSmarts() then
+    firstObjectId = setTargetForSmartSquads(se_obj.id, "attack", "One")
+  else
+    firstObjectId = setTargetForSquad(se_obj.id, "attack", "One")
+  end
+
+  if firstObjectId then
+    unselectOne(firstObjectId)
+  end
+end
+
+local function defence_one(se_obj)
+  local firstObjectId = nil
+
+  if isSmarts() then
+    firstObjectId = setTargetForSmartSquads(se_obj.id, "defence", "One")
+  else
+    firstObjectId = setTargetForSquad(se_obj.id, "defence", "One")
+  end
+
+  if firstObjectId then
+    unselectOne(firstObjectId)
+  end
+end
+local function capture(se_obj)
+  if isSmarts() then
+    setTargetForSmartSquads(se_obj.id, "capture")
+  else
+    setTargetForSquad(se_obj.id, "capture")
+  end
+
+  unselectAll()
+end
+local function capture_one(se_obj)
+  local firstObjectId = nil
+
+  if isSmarts() then
+    firstObjectId = setTargetForSmartSquads(se_obj.id, "capture", "One")
+  else
+    firstObjectId = setTargetForSquad(se_obj.id, "capture", "One")
+  end
+
+  if firstObjectId then
+    unselectOne(firstObjectId)
+  end
+end
+
+local function capture_on_smart(se_obj, smart)
+  local firstObjectId = nil
+
+  firstObjectId = setTargetForSmartSquads(se_obj.id, "capture", "One", smart:name())
+
+  if firstObjectId then
+    unselectOne(firstObjectId)
+  end
+end
+local function capture_on_last_smart(se_obj, smart)
+  local firstObjectId = nil
+
+  firstObjectId = setTargetForSmartSquads(se_obj.id, "capture", nil, smart:name())
+
+  if firstObjectId then
+    unselectOne(firstObjectId)
+  end
+end
+local function attack_on_smart(se_obj, smart)
+  local firstObjectId = nil
+
+  firstObjectId = setTargetForSmartSquads(se_obj.id, "attack", "One", smart:name())
+
+  if firstObjectId then
+    unselectOne(firstObjectId)
+  end
+end
+local function attack_on_last_smart(se_obj, smart)
+  local firstObjectId = nil
+
+  firstObjectId = setTargetForSmartSquads(se_obj.id, "attack", nil, smart:name())
+
+  if firstObjectId then
+    unselectOne(firstObjectId)
+  end
+end
+local function defence_on_smart(se_obj, smart)
+  local firstObjectId = nil
+
+  firstObjectId = setTargetForSmartSquads(se_obj.id, "defence", "One", smart:name())
+
+  if firstObjectId then
+    unselectOne(firstObjectId)
+  end
+end
+local function defence_on_last_smart(se_obj, smart)
+  local firstObjectId = nil
+
+  firstObjectId = setTargetForSmartSquads(se_obj.id, "defence", nil, smart:name())
+
+  if firstObjectId then
+    unselectOne(firstObjectId)
+  end
+end
+
+local event_table = {
+  ui_st_flagger_select_squad = function(se_obj)
+    unselectAll()
+
+    if IsSmart(se_obj) then
+      local smart_faction = (se_obj.owning_faction and se_obj.owning_faction ~= "none") and se_obj.owning_faction or nil
+      local selectedSquad = nil
+      local board_squads = SIMBOARD.smarts[se_obj.id].squads
+      for squadId, _ in pairs(board_squads) do
+        local squad = utils.resolve_board_squad(board_squads, squadId, "pda_pda_flagger.ui_st_flagger_select_squad")
+        if dispatchable_squad(squad) then
+          local targetFaction = squad:get_squad_community()
+          local relation = game_relations.get_factions_community(sim_brain.actor_faction, targetFaction)
+          local same_smart_faction = (DEV_DEBUG or IS_SPAWNER_ENABLED) and (not smart_faction or targetFaction == smart_faction)
+          if same_smart_faction or (sim_brain.actor_faction == targetFaction and relation and relation >= 4000) then
+            selectOne(squadId)
+            selectedSquad = squadId
+            break
+          end
+        end
+      end
+
+      if not selectedSquad and has_dispatchable_meta_squad(se_obj) then
+        selectOne(se_obj.id)
+      end
+    else
+      selectOne(se_obj.id)
+    end
+  end,
+  ui_st_flagger_attack = attack_all,
+  ui_st_flagger_follow = follow_to_target,
+  ui_st_flagger_defence = defence,
+  ui_st_flagger_attack_all = attack_all,
+  ui_st_flagger_attack_one = attack_one,
+  ui_st_debug_flagger_remove_squads = remove_squads,
+  ui_st_debug_flagger_remove_squad = remove_squad,
+  ui_st_debug_flagger_spawn_squad = spawn_squad,
+  ui_st_flagger_select_smart = select_smart,
+  ui_st_flagger_add_to_select = add_to_select,
+  ui_st_flagger_select_all_smarts = select_all_smarts,
+  ui_st_flagger_select_all_base = select_all_bases,
+  ui_st_flagger_select_all_territory = select_all_territories,
+  ui_st_flagger_select_all_resources = select_all_resources,
+  ui_st_flagger_select_all_lairs = select_all_lairs,
+  ui_st_flagger_select_all_camps = select_all_camps,
+  ui_st_flagger_select_all_key_points = select_all_key_points,
+  ui_st_flagger_select_all_squads = select_all_squads,
+  ui_st_flagger_unselect = unselect,
+  ui_st_flagger_unselect_all = unselect_all,
+  ui_st_flagger_defence_all = defence,
+  ui_st_flagger_defence_one = defence_one,
+  ui_st_flagger_capture = capture,
+  ui_st_flagger_capture_all = capture,
+  ui_st_flagger_capture_one = capture_one,
+  ui_st_flagger_capture_one_smart = capture_on_smart,
+  -- «все отряды» с точки: раньше здесь стояла отправка одного
+  ui_st_flagger_capture_all_smart = capture_on_last_smart,
+  ui_st_flagger_capture_last_smart = capture_on_last_smart,
+  ui_st_flagger_attack_one_smart = attack_on_smart,
+  ui_st_flagger_attack_all_smart = attack_on_last_smart,
+  ui_st_flagger_attack_last_smart = attack_on_last_smart,
+  ui_st_flagger_defence_one_smart = defence_on_smart,
+  ui_st_flagger_defence_all_smart = defence_on_last_smart,
+  ui_st_flagger_defence_last_smart = defence_on_last_smart
+}
+
+function isSmarts()
+  for _, id in ipairs(selectedTargets) do
+    if IsSmart(alife_object(id)) then return true end
+  end
+  return false
+end
+
+local function makePropertiesForSmart(ui, id, se_obj)
+  if not isSmarts() then
+    add_item(
+      "ui_st_flagger_select_squad",
+      function()
+        event_table.ui_st_flagger_select_squad(se_obj)
+      end
+    )
+  end
+
+  if not utils.table_has_item(selectedTargets, id) and (isSmarts() or utils.get_table_length(selectedTargets) == 0) then
+    add_item(
+      "ui_st_flagger_select_smart",
+      function()
+        event_table.ui_st_flagger_select_smart(se_obj)
+      end
+    )
+    if utils.get_table_length(selectedTargets) > 0 then
+      add_item(
+        "ui_st_flagger_add_to_select",
+        function()
+          event_table.ui_st_flagger_add_to_select(se_obj)
+        end
+      )
+    end
+    add_item(
+      "ui_st_flagger_select_all_smarts",
+      function()
+        event_table.ui_st_flagger_select_all_smarts(se_obj)
+      end
+    )
+    add_item(
+      "ui_st_flagger_select_all_base",
+      function()
+        event_table.ui_st_flagger_select_all_base(se_obj)
+      end
+    )
+    add_item(
+      "ui_st_flagger_select_all_territory",
+      function()
+        event_table.ui_st_flagger_select_all_territory(se_obj)
+      end
+    )
+    add_item(
+      "ui_st_flagger_select_all_resources",
+      function()
+        event_table.ui_st_flagger_select_all_resources(se_obj)
+      end
+    )
+    add_item(
+      "ui_st_flagger_select_all_lairs",
+      function()
+        event_table.ui_st_flagger_select_all_lairs(se_obj)
+      end
+    )
+    add_item(
+      "ui_st_flagger_select_all_camps",
+      function()
+        event_table.ui_st_flagger_select_all_camps(se_obj)
+      end
+    )
+    add_item(
+      "ui_st_flagger_select_all_key_points",
+      function()
+        event_table.ui_st_flagger_select_all_key_points(se_obj)
+      end
+    )
+  end
+end
+
+function setTargetForSquad(targetId, action, countStr)
+  local target = alife_object(targetId)
+  if not IsSmart(target) and not IsSquad(target) then return end
+  local ids = {}
+  for _, id in ipairs(selectedTargets) do ids[#ids + 1] = id end
+  local squadCount, squadId, squadFaction, randId = 0, nil, nil, nil
+  local one = countStr == "One"
+  local first = one and #ids > 0 and math.random(#ids) or 1
+  for i = 0, #ids - 1 do
+    local id = ids[(first + i - 1) % #ids + 1]
+    local candidate = alife_object(id)
+    if selectable_squad(candidate) then
+      local faction = candidate:get_squad_community()
+      if set_target(candidate, targetId, action) then
+        squadId, squadFaction, randId = id, faction, one and id or nil
+        squadCount = squadCount + 1
+        if faction == "monster" and IsSquad(alife_object(id)) then monsters_squads[id] = targetId end
+        if one then break end
+      end
+    end
+  end
+
+  if squadCount == 0 then return end
+
+  local squad = alife_object(squadId)
+  local commanderID = IsSquad(squad) and squad:commander_id()
+  local commander = commanderID and alife_object(commanderID)
+  local commanderName = commander and commander.character_name and commander:character_name()
+  local targetName = strformat("«%s»", gs(target:name()))
+  local actionType = gs("st_pda_control_txt_1")
+  local firstPhrase = strformat(gs("st_pda_control_info_1"), commanderName or gs("st_gw_report_sender_unknown"))
+
+  if squadFaction == "monster" then
+    firstPhrase = gs("st_pda_control_txt_2")
+  end
+
+  if action == "defence" then
+    actionType = gs("st_pda_control_txt_3")
+  elseif action == "capture" then
+    actionType = gs("st_pda_control_txt_4")
+  end
+
+  if squadCount > 1 then
+    firstPhrase = gs("st_pda_control_txt_5")
+
+    if squadFaction == "monster" then
+      firstPhrase = gs("st_pda_control_txt_6")
+    end
+  end
+
+  send_order_news(
+    strformat("ui_st_flagger_set_target_%s", action),
+    strformat("%s %s %s", firstPhrase, actionType, targetName)
+  )
+
+  return randId
+end
+
+function selectSmarts(selectedSmart, smartType)
+  local sim = alife()
+  local selectedSmartLvl = selectedSmart and sim and squad_level_name_from_gvid(sim, selectedSmart.m_game_vertex_id) or nil
+  local target_faction = dispatch_faction_for_smart(selectedSmart)
+  if not (selectedSmartLvl and target_faction) then
+    return
+  end
+
+  unselectAll()
+
+  for smartId, _ in pairs(SIMBOARD and SIMBOARD.smarts or {}) do
+    local smart = alife_object(smartId)
+
+    if smart and smart.owning_faction == target_faction then
+      local smart_level = squad_level_name_from_gvid(sim, smart.m_game_vertex_id)
+
+      if smart_level == selectedSmartLvl and (smartType == "All" or smart.props[smartType] == 1) then
+        selectOne(smartId)
+      end
+    end
+  end
+end
+
+function isSquadsSelected()
+  for _, object_id in pairs(selectedTargets) do
+    local object = alife_object(object_id)
+
+    if object and IsSquad(object) then
+      return true
+    end
+  end
+
+  return false
+end
+
+-- С точки отправляется только свой рядовой отряд: на доске точки бывают и враги, которые её атакуют
+local function own_dispatchable(squad, smart)
+  if not dispatchable_squad(squad) then return false end
+  if IS_SPAWNER_ENABLED or DEV_DEBUG then
+    if smart and smart.owning_faction and smart.owning_faction ~= "none" then
+      return squad:get_squad_community() == smart.owning_faction
+    end
+    return true
+  end
+  return utils.isSameFactionSquad(squad)
+end
+
+-- Only squads already on the point (or arriving inside its footprint) belong to its dispatch menu.
+local function stationed_at_smart(squad, smart)
+  if squad.smart_id ~= smart.id then return false end
+  if squad.current_action == 1 then return true end
+  local arrive = math.max(tonumber(smart.arrive_dist) or 50, 50)
+  return squad.position ~= nil and smart.position ~= nil and
+    squad.position:distance_to_sqr(smart.position) <= arrive * arrive
+end
+
+function setTargetForSmartSquads(targetId, action, countStr, fromSmartName)
+  local targetSmart = alife_object(targetId)
+  if not IsSmart(targetSmart) and not IsSquad(targetSmart) then return end
+  local selectedSmartsNames = {}
+  local one = countStr == "One"
+  local sources = {}
+  for _, id in ipairs(selectedTargets) do
+    local smart = alife_object(id)
+    if IsSmart(smart) and (not fromSmartName or smart:name() == fromSmartName) then
+      sources[#sources + 1] = smart
+    end
+  end
+  if #sources == 0 and fromSmartName and one then
+    local smart = SIMBOARD.smarts_by_names and SIMBOARD.smarts_by_names[fromSmartName]
+    if IsSmart(smart) then sources[1] = smart end
+  end
+
+  local candidates = {}
+  for _, smart in ipairs(sources) do
+    local board = SIMBOARD.smarts[smart.id]
+    local ids = {}
+    for id in pairs(board and board.squads or {}) do ids[#ids + 1] = id end
+    candidates[smart.id] = ids
+  end
+
+  local randId
+  local first = one and #sources > 0 and math.random(#sources) or 1
+  for i = 0, #sources - 1 do
+    local smart = sources[(first + i - 1) % #sources + 1]
+    local dispatched = false
+    local board = SIMBOARD.smarts[smart.id]
+    local squad_ids = candidates[smart.id]
+    -- A single dispatch takes a standing squad before a travelling one.
+    for pass = 1, one and 2 or 1 do
+      for _, id in ipairs(squad_ids) do
+        local squad = utils.resolve_board_squad(board.squads, id, "pda_pda_flagger.setTargetForSmartSquads")
+        if own_dispatchable(squad, smart) and stationed_at_smart(squad, smart) and
+            (not one or (squad.current_action == 1) == (pass == 1)) and set_target(squad, targetId, action) then
+          dispatched = true
+          if one then break end
+        end
+      end
+      if one and dispatched then break end
+    end
+
+    if (not one or not dispatched) and has_dispatchable_meta_squad(smart) then
+      dispatched = dispatch_meta_from_smart(smart, targetId, action, countStr) > 0 or dispatched
+    end
+    if dispatched then
+      selectedSmartsNames[#selectedSmartsNames + 1] = strformat("«%s»", gs(smart:name()))
+      randId = nil
+      if one then break end
+    elseif one or fromSmartName then
+      randId = smart.id
+    end
+  end
+
+  if #selectedSmartsNames == 0 then
+    return randId
+  end
+
+  local targetName = strformat("«%s»", IsSmart(targetSmart) and gs(targetSmart:name()) or targetSmart:name())
+  local currentNames = strformat(gs("st_pda_control_txt_7"), utils.get_first_item_table(selectedSmartsNames))
+
+  local actionType = gs("st_pda_control_txt_1")
+
+  if action == "defence" then
+    actionType = gs("st_pda_control_txt_3")
+  elseif action == "capture" then
+    actionType = gs("st_pda_control_txt_4")
+  end
+
+  if #selectedSmartsNames > 1 then
+    currentNames = strformat(gs("st_pda_control_txt_8"), table.concat(selectedSmartsNames, ", "))
+  end
+
+  send_order_news(
+    (strformat("ui_st_flagger_set_target_%s", action)),
+    (strformat(gs("st_pda_control_info_2"), currentNames, actionType, targetName))
+  )
+
+  return randId
+end
+
+local function map_spot_menu_add_property(ui, id, level_name)
+  if not sim_brain.initialized then
+    return
+  end
+  local now = type(time_global) == "function" and time_global() or nil
+  if popup and type(popup.IsShown) == "function" and popup:IsShown() then
+    if ui ~= nil and now ~= nil and popup_opened_at == now then
+      return
+    end
+    if type(popup.HideDialog) == "function" then
+      popup:HideDialog()
+    end
+  end
+  popup = nil
+  popup_opened_at = nil
+  items_table = {}
+  prune_selected_targets()
+
+  local se_obj = alife_object(id)
+
+  if not se_obj then
+    return
+  end
+
+  if not IsSquad(se_obj) and not IsSmart(se_obj) then
+    return
+  end
+
+  if IsSquad(se_obj) and (se_obj.__gw_released or sim_tables.ignore[se_obj:section_name()] or
+      IsLeaderSquad(se_obj) or gw_squad_roster.count(se_obj) == 0) then
+    return
+  end
+
+  if IsSmart(se_obj) and (sim_brain.actor_faction == se_obj.owning_faction or IS_SPAWNER_ENABLED) then
+    makePropertiesForSmart(ui, id, se_obj)
+  end
+
+  if selectable_squad(se_obj) then
+    if not utils.table_has_item(selectedTargets, id) then
+      add_item("ui_st_flagger_select_squad", function() event_table.ui_st_flagger_select_squad(se_obj) end)
+      if not isSmarts() and utils.get_table_length(selectedTargets) > 0 then
+        add_item("ui_st_flagger_add_to_select", function() event_table.ui_st_flagger_add_to_select(se_obj) end)
+      end
+    end
+    add_item("ui_st_flagger_select_all_squads", function() event_table.ui_st_flagger_select_all_squads(se_obj) end)
+  end
+
+  if hasOtherSelectedSquad(id) and IsSquad(se_obj) then
+    local squad_facation = se_obj:get_squad_community()
+    local relation = relation_for_selection(squad_facation, selectedTargets, id)
+
+    if relation == nil or relation < 0 then
+      add_item(
+        "ui_st_flagger_attack",
+        function()
+          event_table.ui_st_flagger_attack(se_obj)
+        end
+      )
+    elseif relation >= 0 then
+      add_item(
+        "ui_st_flagger_follow",
+        function()
+          event_table.ui_st_flagger_follow(se_obj)
+        end
+      )
+    end
+  end
+
+  if IsSmart(se_obj) and sim_brain.actor_faction ~= se_obj.owning_faction then
+    local relation = game_relations.get_factions_community(sim_brain.actor_faction, se_obj.owning_faction)
+    if relation == nil or relation < 0 then
+      local smartPriority = sim_smart.prioritySmartsTable[se_obj.id] or 0
+      add_item(
+        strformat(gs("ui_st_flagger_priority_up"), smartPriority),
+        function()
+          sim_smart.priorityUp(se_obj.id)
+        end
+      )
+      add_item(
+        strformat(gs("ui_st_flagger_priority_down"), smartPriority),
+        function()
+          sim_smart.priorityDown(se_obj.id)
+        end
+      )
+      add_item(
+        "ui_st_flagger_priority_reset",
+        function()
+          sim_smart.priorityReset(se_obj.id)
+        end
+      )
+
+      if sim_smart.hasAnyPriority() then
+        add_item(
+          "ui_st_flagger_priority_reset_all",
+          function()
+            sim_smart.priorityResetAll()
+          end
+        )
+      end
+    end
+  end
+
+  if utils.get_table_length(selectedTargets) ~= 0 and IsSmart(se_obj) and
+      not (utils.get_table_length(selectedTargets) == 1 and utils.table_has_item(selectedTargets, id)) then
+    local action = action_for_smart_target(se_obj, selectedTargets)
+
+    add_item(
+      strformat("ui_st_flagger_%s", action),
+      function()
+        event_table[strformat("ui_st_flagger_%s", action)](se_obj)
+      end
+    )
+
+    if utils.get_table_length(selectedTargets) == 1 then
+      local smartId = utils.get_first_item_table(selectedTargets)
+      local smart = alife_object(smartId)
+
+      if IsSmart(smart) then
+        local squadCount = sim_smart.get_squad_count_without_unique(smart, smart.owning_faction)
+
+        if squadCount > 1 then
+          add_item(
+            strformat(gs(strformat("ui_st_flagger_%s_one", action)), squadCount),
+            function()
+              event_table[strformat("ui_st_flagger_%s_one", action)](se_obj)
+            end
+          )
+        elseif squadCount == 1 then
+          add_item(
+            strformat("ui_st_flagger_%s_last", action),
+            function()
+              event_table[strformat("ui_st_flagger_%s_all", action)](se_obj)
+            end
+          )
+        end
+      end
+    else
+      local restTargets = {}
+      for _, smartId in pairs(selectedTargets) do
+        local smart = alife_object(smartId)
+
+        if IsSmart(smart) then
+          local squadCount = sim_smart.get_squad_count_without_unique(smart, smart.owning_faction)
+          local targetName = gs(smart:name())
+          local smart_action = action_for_smart_target(se_obj, {smart.id})
+
+          if squadCount > 1 then
+            add_item(
+              strformat(gs(strformat("ui_st_flagger_%s_one_smart", smart_action)), targetName, squadCount),
+              function()
+                event_table[strformat("ui_st_flagger_%s_one_smart", smart_action)](se_obj, smart)
+              end
+            )
+            add_item(
+              strformat(gs(strformat("ui_st_flagger_%s_all_smart", smart_action)), targetName, squadCount),
+              function()
+                event_table[strformat("ui_st_flagger_%s_all_smart", smart_action)](se_obj, smart)
+              end
+            )
+          else
+            if squadCount == 1 then
+              restTargets[#restTargets + 1] = smartId
+            end
+          end
+        end
+      end
+      for _, smartId in pairs(restTargets) do
+        local smart = alife_object(smartId)
+
+        if IsSmart(smart) then
+          local targetName = gs(smart:name())
+          local smart_action = action_for_smart_target(se_obj, {smart.id})
+          add_item(
+            strformat(gs(strformat("ui_st_flagger_%s_last_smart", smart_action)), targetName),
+            function()
+              event_table[strformat("ui_st_flagger_%s_last_smart", smart_action)](se_obj, smart)
+            end
+          )
+        end
+      end
+    end
+
+    if utils.get_table_length(selectedTargets) > 1 then
+      add_item(
+        strformat("ui_st_flagger_%s_one", action),
+        function()
+          event_table[strformat("ui_st_flagger_%s_one", action)](se_obj)
+        end
+      )
+    end
+  end
+
+  if utils.table_has_item(selectedTargets, id) then
+    add_item(
+      "ui_st_flagger_unselect",
+      function()
+        event_table.ui_st_flagger_unselect(se_obj)
+      end
+    )
+
+    if utils.get_table_length(selectedTargets) > 1 then
+      add_item(
+        "ui_st_flagger_unselect_all",
+        function()
+          event_table.ui_st_flagger_unselect_all(se_obj)
+        end
+      )
+    end
+  end
+
+  if IS_SPAWNER_ENABLED then
+    if IsSmart(se_obj) then
+      add_item(
+        "ui_st_debug_flagger_spawn_squad",
+        function()
+          event_table.ui_st_debug_flagger_spawn_squad(se_obj)
+        end
+      )
+      add_item(
+        "ui_st_debug_flagger_spawn_full",
+        function()
+          spawn_squad(se_obj, true)
+        end
+      )
+      add_item(
+        "ui_st_debug_flagger_remove_squads",
+        function()
+          event_table.ui_st_debug_flagger_remove_squads(se_obj)
+        end
+      )
+      add_item("ui_st_debug_flagger_restore", function() restore_squads(se_obj) end)
+    elseif DEV_DEBUG or dispatchable_squad(se_obj) then
+      add_item(
+        "ui_st_debug_flagger_remove_squad",
+        function()
+          event_table.ui_st_debug_flagger_remove_squad(se_obj)
+        end
+      )
+    end
+  end
+
+  if #items_table > 0 then
+    popup = ui_dyn_msg_box.context_menu(ui, GetCursorPosition(), items_table, "context_list")
+    popup_opened_at = now
+  end
+end
+
+function addSquad(squad, targetId)
+  monsters_squads[squad.id] = targetId
+  set_target(squad, targetId)
+end
+
+local function squad_on_update(squad)
+  local targetId = monsters_squads[squad.id]
+  if not targetId or (squad.current_target_id == targetId and squad.assigned_target_id == targetId) then return end
+  set_target(squad, targetId)
+end
+
+local function clear_squad_selection(squad)
+  monsters_squads[squad.id] = nil
+  if utils.table_has_item(selectedTargets, squad.id) then unselectOne(squad.id) end
+end
+
+local function squad_on_npc_death(squad)
+  if gw_squad_roster.count(squad) == 0 then clear_squad_selection(squad) end
+end
+
+function on_game_start()
+  RegisterScriptCallback("map_spot_menu_add_property", map_spot_menu_add_property)
+  RegisterScriptCallback("squad_on_npc_death", squad_on_npc_death)
+  RegisterScriptCallback("squad_on_unregister", clear_squad_selection)
+  RegisterScriptCallback("squad_on_update", squad_on_update)
+end

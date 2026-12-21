@@ -1,0 +1,540 @@
+local function object_spawn_section(obj)
+  if not obj then
+    return nil
+  end
+  if type(obj.section_name) == "function" then
+    return obj:section_name()
+  end
+  if type(obj.section) == "function" then
+    return obj:section()
+  end
+  return nil
+end
+
+local function object_character_community(obj)
+  if not obj then
+    return nil
+  end
+  if type(obj.character_community) == "function" then
+    return obj:character_community()
+  end
+  if type(obj.community) == "function" then
+    return obj:community()
+  end
+  return nil
+end
+
+local function object_character_name(obj)
+  if not obj then
+    return nil
+  end
+  if type(obj.character_name) == "function" then
+    return obj:character_name()
+  end
+  return nil
+end
+
+function notify_if_offline_npc_killed_faction_leader(victim_se_npc, dead_squad, killer_squad, packed_killer_faction)
+  if not (victim_se_npc and gm_faction_leaders and gm_faction_leaders.notify_leader_dead_offline_empty_squad) then
+    return
+  end
+  local section = object_spawn_section(victim_se_npc)
+  if not section or not string.find(section, "_leader") then
+    return
+  end
+  local faction = object_character_community(victim_se_npc)
+  if not faction or faction == "" or faction == "none" then
+    return
+  end
+  local name = object_character_name(victim_se_npc)
+  if name and name == ui_mm_faction_editor.GetLeaderName(faction) then
+    gm_faction_leaders.notify_leader_dead_offline_empty_squad(dead_squad, killer_squad, packed_killer_faction)
+  end
+end
+
+-- Офлайн-бой отрядов (все участники офлайн, игрок далеко): размены по кубикам, каждый размен выбивает одного
+-- бойца - random(30..70) + разница сил >= 50, и бойца теряет противник, иначе свой отряд.
+--
+-- Темп привязан к реальному времени. ALife обновляет офлайн-отряд редко (в логе 8-9 ноября 2026 - примерно раз
+-- в 20-25 с, под нагрузкой реже), а прежде на одно обновление приходился ровно один размен, поэтому бой пяти на
+-- пять тянулся минутами, а при большой нагрузке - десятками минут.
+local ROLL_INTERVAL_MS = 7500 -- один размен на отряд за 7.5 с (согласовано с current_level_going_speed = 2.25)
+local MAX_ROLLS_PER_UPDATE = 10 -- после долгой паузы между обновлениями - до 40 с разменов разом
+local STALL_MS = 600000 -- бой, в котором 10 минут не было ни одного размена, распускается (страховка)
+local SWITCH_DIST = 300 -- нового противника вместо выбывшего отряд ищет в этом бою не дальше 300 м
+local BOUNDARY_ONLINE_DIST_SQR = 150 * 150 -- с этой дистанции до игрока пара (офлайн vs пограничный онлайн) разрешается офлайн-боем
+local ORDER_ARRIVED_DIST_SQR = 85 * 85 -- отряд с приказом уже у своей цели: офлайн-защитник сам в онлайн не перейдёт
+local ORDER_ARRIVED_ONLINE_MIN_DIST_SQR = 188 * 188 -- выше online_distance (187.5 м): у своей цели с приказом разрешён смешанный бой с офлайн-гарнизоном
+local ORDER_PROTECTED_ONLINE_KEEP_DIST_SQR = 250 * 250 -- гистерезис для уже начатого смешанного боя: сдвиг позиции после потери не рвёт бой в over (online)
+local ORDER_PROTECTED_ONLINE_MAX_DIST_SQR = 315 * 315 -- дальше этой дистанции зависший в онлайне отряд с приказом не пропускает офлайн-врагов сквозь себя
+
+local fight_serial = 0
+
+local function squad_alive(squad)
+  return squad ~= nil and not squad.__gw_released and IsSquad(squad) and squad:npc_count() > 0
+end
+
+local function same_level_obj(a, b)
+  if not (a and b) then
+    return false
+  end
+  local ga, gb = a.m_game_vertex_id, b.m_game_vertex_id
+  if ga == nil or gb == nil or type(game_graph) ~= "function" then
+    return true
+  end
+  local gg = game_graph()
+  if not (gg and type(gg.valid_vertex_id) == "function") then
+    return true
+  end
+  return gg:valid_vertex_id(ga) and gg:valid_vertex_id(gb) and
+    gg:vertex(ga):level_id() == gg:vertex(gb):level_id()
+end
+
+local function at_order_target(squad)
+  local tid = squad and squad.gw_order_target
+  if tid == nil then
+    return false
+  end
+  if squad.current_action == 1 and squad.smart_id == tid then
+    return true
+  end
+  local target = type(alife_object) == "function" and alife_object(tid) or nil
+  if target and target.position and squad.position and type(squad.position.distance_to_sqr) == "function" and
+      same_level_obj(squad, target) then
+    return squad.position:distance_to_sqr(target.position) <= ORDER_ARRIVED_DIST_SQR
+  end
+  return false
+end
+
+local function far_online_participant_ok(squad)
+  if not squad or not squad.online then
+    return squad ~= nil
+  end
+  if gw_squad_combat then
+    if type(gw_squad_combat.squad_fighting_id) == "function" then
+      if gw_squad_combat.squad_fighting_id(squad.id) then
+        return false
+      end
+    elseif type(gw_squad_combat.squad_fighting) == "function" and type(squad.squad_members) == "function" and
+        db and db.storage then
+      for k in squad:squad_members() do
+        local st = k and k.id and db.storage[k.id]
+        local obj = st and st.object
+        if obj and (type(obj.alive) ~= "function" or obj:alive()) and gw_squad_combat.squad_fighting(obj) then
+          return false
+        end
+      end
+    end
+  end
+  local actor_pos = (db and db.actor and type(db.actor.position) == "function" and db.actor:position()) or
+    (type(alife) == "function" and alife() and type(alife().actor) == "function" and alife():actor() and alife():actor().position) or nil
+  if not (actor_pos and squad.position and type(squad.position.distance_to_sqr) == "function") then
+    return false
+  end
+  local dist_sqr = squad.position:distance_to_sqr(actor_pos)
+  if dist_sqr < BOUNDARY_ONLINE_DIST_SQR then
+    return false
+  end
+  local order_protected =
+    (sim_squad and type(sim_squad.player_order_protected) == "function" and sim_squad.player_order_protected(squad)) or
+    (squad.gw_order_target ~= nil and squad.current_action == 0)
+  if order_protected then
+    local in_fight = squad.sim_combat_manager ~= nil and not squad.sim_combat_manager.disbanded
+    local arrived = at_order_target(squad)
+    local min_dist_sqr = arrived and (in_fight and BOUNDARY_ONLINE_DIST_SQR or ORDER_ARRIVED_ONLINE_MIN_DIST_SQR) or
+      (in_fight and ORDER_PROTECTED_ONLINE_KEEP_DIST_SQR or ORDER_PROTECTED_ONLINE_MAX_DIST_SQR)
+    if dist_sqr < min_dist_sqr then
+      return false
+    end
+  end
+  return true
+end
+
+function mixed_pair_allowed(squad1, squad2)
+  if not (squad1 and squad2) then
+    return false
+  end
+  if squad1.online and squad2.online then
+    return false
+  end
+  return far_online_participant_ok(squad1) and far_online_participant_ok(squad2)
+end
+
+-- Тот же признак, что у запуска боя в sim_offline_control: мутанты против всех, кроме мутантов, остальные - по
+-- отношению группировок.
+local function hostile(squad, squad2)
+  local f1, f2 = squad:get_squad_community(), squad2:get_squad_community()
+  if not f1 or not f2 or f1 == "" or f2 == "" then
+    return false
+  end
+  if (f1 == "monster") ~= (f2 == "monster") then
+    local human_f = f1 == "monster" and f2 or f1
+    local base_f = type(get_base_faction) == "function" and get_base_faction(human_f) or human_f
+    if xr_combat_ignore and xr_combat_ignore.faction_mutant_alliance and
+        xr_combat_ignore.faction_mutant_alliance[base_f] == true then
+      return false
+    end
+    return true
+  end
+  local relation = game_relations.get_factions_community(f1, f2)
+  return relation ~= nil and relation < 0
+end
+
+local function power_of(squad)
+  local p = sim_offline_control.ocs_power_table[squad.id]
+  if not p or p <= 0 then
+    p = sim_offline_control.calculate_squad_power(squad)
+  end
+  return p or 15
+end
+
+local function describe(squad)
+  return string.format("%s (%s, %d)", squad:name(), tostring(squad:get_squad_community()), squad:npc_count())
+end
+
+class "sim_combat_manager"
+function sim_combat_manager:__init()
+  fight_serial = fight_serial + 1
+  self.serial = fight_serial
+  self.squads = {}
+  self.npc_count = 0
+  self.disbanded = false
+  self.started_at = time_global()
+  self.last_roll_at = self.started_at
+  self.losses = 0
+end
+
+-- Отряд в бою идёт на противника: assigned_target_id = отряд-противник, а get_current_task берёт его позицию.
+-- В таблице хранится прежняя цель, чтобы вернуть её после боя. Раньше хранился только current_target_id: при nil
+-- отряд в таблицу не попадал, а ссылку на менеджер получал - после роспуска боя она оставалась на распущенном
+-- менеджере, и set_sim_combat_manager молча не начинал с этим отрядом ни одного нового боя.
+function sim_combat_manager:register(squad1, opponent)
+  if self.disbanded or self.squads[squad1.id] ~= nil then
+    return
+  end
+  if self.npc_count >= 2 then
+    printf("[offline_fight] #%s joined by %s", self.serial, describe(squad1))
+  end
+  self.squads[squad1.id] = squad1.current_target_id or squad1.assigned_target_id or true
+  self.npc_count = self.npc_count + 1
+  squad1.combat_target_id = squad1.current_target_id
+  squad1.sim_combat_manager = self
+  squad1.assigned_target_id = opponent
+  squad1.gw_ocs_roll_at = time_global() - math.floor(ROLL_INTERVAL_MS * 0.25)
+  if sim_squad and type(sim_squad.queue_offline_wake) == "function" then
+    if not squad1.online then
+      sim_squad.queue_offline_wake(squad1)
+    end
+    local opp = opponent and alife_object(opponent) or nil
+    if opp and IsSquad(opp) and not opp.online then
+      sim_squad.queue_offline_wake(opp)
+    end
+  end
+end
+
+-- Вернуть отряду его цель и снять отметки боя (сам отряд жив).
+function sim_combat_manager:release(squad)
+  local home = self.squads[squad.id]
+  if home == true then
+    home = nil
+  end
+  squad.assigned_target_id = squad.current_target_id or home
+  squad.sim_combat_manager = nil
+  squad.combat_target_id = nil
+  squad.gw_ocs_roll_at = nil
+end
+
+function sim_combat_manager:unregister(squad)
+  self:release(squad)
+  if self.squads[squad.id] ~= nil then
+    self.squads[squad.id] = nil
+    self.npc_count = self.npc_count - 1
+  end
+end
+
+-- Убрать из таблицы отряд, которого уже нет (уничтожен, освобождён, id занял другой объект).
+function sim_combat_manager:drop(id)
+  if self.squads[id] ~= nil then
+    self.squads[id] = nil
+    self.npc_count = self.npc_count - 1
+  end
+end
+
+-- Живой участник этого боя. Погибший отряд прежде оставался в таблице навсегда: отряд, целившийся в него, больше
+-- не бросал кубики и стоял на месте (цель исчезла - get_current_task отдаёт свою позицию), а бой не кончался,
+-- пока в нём оставалась любая другая пара врагов.
+function sim_combat_manager:member(id)
+  if id == nil or self.squads[id] == nil then
+    return nil
+  end
+  local squad = alife_object(id)
+  if squad_alive(squad) and rawequal(squad.sim_combat_manager, self) then
+    return squad
+  end
+  self:drop(id)
+  return nil
+end
+
+function sim_combat_manager:enemy_of(squad, id)
+  if id == nil or id == squad.id then
+    return nil
+  end
+  local enemy = self:member(id)
+  if not enemy or not hostile(squad, enemy) then
+    return nil
+  end
+  return enemy
+end
+
+-- Ближайший противник из этого боя не дальше SWITCH_DIST (раньше - первый попавшийся, на любом расстоянии).
+-- Свою нынешнюю цель отряд не бросает из-за расстояния: стороны идут друг на друга и сходятся.
+function sim_combat_manager:find_enemy(squad)
+  local best, best_dist = nil, SWITCH_DIST * SWITCH_DIST
+  for id in pairs(self.squads) do
+    local enemy = self:enemy_of(squad, id)
+    if enemy then
+      local dist = squad.position:distance_to_sqr(enemy.position)
+      if dist <= best_dist then
+        best, best_dist = enemy, dist
+      end
+    end
+  end
+  return best
+end
+
+function sim_combat_manager:is_valid()
+  local alive = {}
+  for id in pairs(self.squads) do
+    local squad = self:member(id)
+    if squad then
+      alive[#alive + 1] = squad
+    end
+  end
+  for i = 1, #alive do
+    for j = i + 1, #alive do
+      if hostile(alive[i], alive[j]) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+function sim_combat_manager:has_valid_offline_pair()
+  local alive = {}
+  for id in pairs(self.squads) do
+    local squad = self:member(id)
+    if squad then
+      alive[#alive + 1] = squad
+    end
+  end
+  for i = 1, #alive do
+    for j = i + 1, #alive do
+      if hostile(alive[i], alive[j]) and mixed_pair_allowed(alive[i], alive[j]) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+function sim_combat_manager:side_counts(squad)
+  local allies, enemies = 0, 0
+  for id in pairs(self.squads) do
+    local other = alife_object(id)
+    if squad_alive(other) and far_online_participant_ok(other) then
+      if hostile(squad, other) then
+        enemies = enemies + 1
+      else
+        allies = allies + 1
+      end
+    end
+  end
+  return math.max(1, allies), math.max(1, enemies)
+end
+
+-- Один размен. Возвращает id отряда, уничтоженного этим разменом (он уже освобождён), или nil.
+function sim_combat_manager:exchange(squad, enemy)
+  local squad_power, enemy_power = power_of(squad), power_of(enemy)
+  local faction1, faction2 = squad:get_squad_community(), enemy:get_squad_community()
+  if faction2 == "hunter" and faction1 == "monster" then
+    enemy_power = enemy_power + 5
+  end
+  if faction1 == "hunter" and faction2 == "monster" then
+    squad_power = squad_power + 5
+  end
+
+  local allies, enemies = self:side_counts(squad)
+  local flank_bonus = allies > enemies and math.min(12, (allies - enemies) * 4) or 0
+  local enemy_flank = enemies > allies and math.min(12, (enemies - allies) * 4) or 0
+
+  local winner, loser = squad, enemy
+  if math.random(30, 70) + ((squad_power + flank_bonus) - (enemy_power + enemy_flank)) < 50 then
+    -- N-vs-1 fix: having allies nearby should not multiply the initiating side's self-losses per tick.
+    if allies > enemies and math.random() > (enemies / allies) then
+      return nil
+    end
+    winner, loser = enemy, squad
+  end
+
+  local members = {}
+  for k in loser:squad_members() do
+    members[#members + 1] = k.id
+  end
+  if #members == 0 then
+    return nil
+  end
+
+  local victim = members[math.random(#members)]
+  local se_victim = alife_object(victim)
+  local loser_id = loser.id
+  local wiped = #members <= 1
+  self.losses = self.losses + 1
+
+  notify_if_offline_npc_killed_faction_leader(se_victim, loser, winner)
+  if gw_zombied and gw_zombied.on_offline_kill then
+    gw_zombied.on_offline_kill(winner, loser, se_victim)
+  end
+
+  if wiped then
+    -- sim_squad_scripted:remove_npc освобождает сам отряд вместе с последним бойцом: убрать его из боя до этого
+    -- и больше к нему не обращаться.
+    printf("[offline_fight] #%s: %s wiped out by %s", self.serial, loser:name(), describe(winner))
+    self:drop(loser_id)
+    loser:remove_npc(victim)
+    sim_offline_control.calculate_squad_power(winner)
+    return loser_id
+  end
+
+  loser:remove_npc(victim)
+  sim_offline_control.calculate_squad_power(loser)
+  return nil
+end
+
+function sim_combat_manager:simulate(squad)
+  if not self:is_valid() then
+    self:disband("no enemies left")
+    return
+  end
+
+  local now = time_global()
+  if now - self.last_roll_at > STALL_MS then
+    self:disband("stalled")
+    return
+  end
+
+  if self.squads[squad.id] == nil then
+    self:release(squad)
+    return
+  end
+
+  if squad:npc_count() <= 0 then
+    self:unregister(squad)
+    return
+  end
+
+  local enemy = self:enemy_of(squad, squad.assigned_target_id) or self:find_enemy(squad)
+  if not enemy then
+    -- Рядом врагов из этого боя не осталось: отряд выходит из боя и идёт к своей цели.
+    self:unregister(squad)
+    if not self:is_valid() then
+      self:disband("no enemies left")
+    end
+    return
+  end
+  squad.assigned_target_id = enemy.id
+
+  if not mixed_pair_allowed(squad, enemy) then
+    self:disband("online")
+    return
+  end
+
+  if not squad.gw_ocs_roll_at then
+    squad.gw_ocs_roll_at = now
+  end
+  local rolls = math.floor((now - squad.gw_ocs_roll_at) / ROLL_INTERVAL_MS)
+  if rolls <= 0 then
+    return
+  end
+  if rolls > MAX_ROLLS_PER_UPDATE then
+    rolls = MAX_ROLLS_PER_UPDATE
+    squad.gw_ocs_roll_at = now
+  else
+    squad.gw_ocs_roll_at = squad.gw_ocs_roll_at + rolls * ROLL_INTERVAL_MS
+  end
+  self.last_roll_at = now
+
+  local squad_id = squad.id
+  for _ = 1, rolls do
+    if not enemy then
+      enemy = self:find_enemy(squad)
+      if not enemy then
+        break
+      end
+      squad.assigned_target_id = enemy.id
+    end
+    local wiped = self:exchange(squad, enemy)
+    if wiped == squad_id then
+      -- свой отряд уничтожен и освобождён: к нему больше не обращаться
+      if not self:is_valid() then
+        self:disband("no enemies left")
+      end
+      return
+    end
+    if wiped then
+      enemy = nil
+    end
+  end
+
+  if not enemy and not self:is_valid() then
+    self:disband("no enemies left")
+  end
+end
+
+function sim_combat_manager:disband(reason)
+  if self.disbanded then
+    return
+  end
+  local left = {}
+  for id in pairs(self.squads) do
+    local squad = alife_object(id)
+    if squad and not squad.__gw_released and IsSquad(squad) and rawequal(squad.sim_combat_manager, self) then
+      left[#left + 1] = describe(squad)
+      self:release(squad)
+    end
+  end
+  printf(
+    "[offline_fight] #%s over (%s) after %s s, %s losses; left: %s",
+    self.serial,
+    tostring(reason or "disbanded"),
+    math.floor((time_global() - self.started_at) / 1000),
+    self.losses,
+    #left > 0 and table.concat(left, ", ") or "none"
+  )
+  self.squads = {}
+  self.npc_count = 0
+  self.disbanded = true
+end
+
+function sim_combat_manager:absorb(other)
+  if not other or rawequal(other, self) or self.disbanded or other.disbanded then
+    return
+  end
+  for id, home in pairs(other.squads) do
+    local squad = alife_object(id)
+    if squad_alive(squad) and rawequal(squad.sim_combat_manager, other) then
+      if self.squads[id] == nil then
+        self.squads[id] = home
+        self.npc_count = self.npc_count + 1
+      end
+      squad.sim_combat_manager = self
+    end
+  end
+  self.losses = (self.losses or 0) + (other.losses or 0)
+  self.started_at = math.min(self.started_at or time_global(), other.started_at or time_global())
+  self.last_roll_at = math.max(self.last_roll_at or 0, other.last_roll_at or 0)
+  printf("[offline_fight] #%s absorbed #%s", self.serial, other.serial)
+  other.squads = {}
+  other.npc_count = 0
+  other.disbanded = true
+end

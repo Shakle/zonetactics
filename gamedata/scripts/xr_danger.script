@@ -1,0 +1,1823 @@
+--[[
+	scheme_type: generic
+	author: Alundaio
+	modified_by: 
+--]]
+--------------------
+evaid = 188113
+actid = 188113
+--------------------
+--------------------
+local alife, math_random, tonumber = alife, math.random, tonumber
+--------------------
+
+local ini = ini_file("ai_tweaks\\xr_danger.ltx")
+DangerInertion = alun_utils.collect_section(ini, "danger_inertion", true)
+DangerIgnore = alun_utils.collect_section(ini, "danger_object", true)
+ini = nil
+
+local script_danger = {}
+local parsed_danger_inertion = {}
+local parsed_danger_ignore = {}
+local danger_inertion_value_cache = {}
+local danger_ignore_value_cache = {}
+local danger_relation_cache = {}
+local danger_enemy_cache = {}
+local bd_types = {
+  [danger_object.grenade] = "grenade",
+  [danger_object.entity_corpse] = "entity_corpse",
+  [danger_object.entity_attacked] = "entity_attacked",
+  [danger_object.attacked] = "attacked",
+  [danger_object.bullet_ricochet] = "bullet_ricochet",
+  [danger_object.enemy_sound] = "enemy_sound",
+  [danger_object.attack_sound] = "attack_sound",
+  [danger_object.entity_death] = "entity_death",
+  [danger_object.hit] = "hit",
+  [danger_object.sound] = "sound",
+  [danger_object.visual] = "visual"
+}
+
+local function get_parsed_danger_condlist(cache_tbl, npc, key_name, section_name, source)
+  local parsed = cache_tbl[key_name]
+  if parsed == nil and source ~= nil then
+    parsed = xr_logic.parse_condlist(npc, key_name, section_name, source)
+    cache_tbl[key_name] = parsed or false
+  end
+
+  return parsed ~= false and parsed or nil
+end
+
+local function get_cached_danger_ignore_distance(npc, bd_name, tg)
+  local npc_id = npc:id()
+  local per_npc = danger_ignore_value_cache[npc_id]
+  if not per_npc then
+    per_npc = {}
+    danger_ignore_value_cache[npc_id] = per_npc
+  end
+
+  local cached = per_npc[bd_name]
+  if cached and cached.expire_time and tg < cached.expire_time then
+    return cached.value
+  end
+
+  local src = DangerIgnore[bd_name]
+  local condlist = get_parsed_danger_condlist(parsed_danger_ignore, npc, bd_name, "danger_object", src)
+  local value = condlist and tonumber(xr_logic.pick_section_from_condlist(db.actor, npc, condlist)) or 0
+  per_npc[bd_name] = {value = value, expire_time = tg + 500}
+
+  return value
+end
+
+local function get_cached_danger_inertion(npc, bd_name, tg)
+  local npc_id = npc:id()
+  local per_npc = danger_inertion_value_cache[npc_id]
+  if not per_npc then
+    per_npc = {}
+    danger_inertion_value_cache[npc_id] = per_npc
+  end
+
+  local cached = per_npc[bd_name]
+  if cached and cached.expire_time and tg < cached.expire_time then
+    return cached.value
+  end
+
+  local src = DangerInertion[bd_name]
+  local condlist = get_parsed_danger_condlist(parsed_danger_inertion, npc, bd_name, "danger_intertion_time", src)
+  local value = condlist and tonumber(xr_logic.pick_section_from_condlist(db.actor, npc, condlist)) or 0
+  per_npc[bd_name] = {value = value, expire_time = tg + 500}
+
+  return value
+end
+
+local function get_pair_cache_entry(cache_tbl, npc_id, target_id)
+  local per_npc = cache_tbl[npc_id]
+  if not per_npc then
+    per_npc = {}
+    cache_tbl[npc_id] = per_npc
+  end
+
+  return per_npc, per_npc[target_id]
+end
+
+local function get_cached_npc_relation(npc, target_object, tg)
+  if not (npc and target_object) then
+    return nil
+  end
+
+  local npc_id = npc:id()
+  local target_id = target_object:id()
+  local per_npc, cached = get_pair_cache_entry(danger_relation_cache, npc_id, target_id)
+  if cached and cached.expire_time and tg < cached.expire_time then
+    return cached.value
+  end
+
+  local value = npc:relation(target_object)
+  per_npc[target_id] = {value = value, expire_time = tg + 100}
+  return value
+end
+
+local function get_cached_is_enemy(npc, target_object, tg)
+  if not (npc and target_object) then
+    return false
+  end
+
+  local npc_id = npc:id()
+  local target_id = target_object:id()
+  local per_npc, cached = get_pair_cache_entry(danger_enemy_cache, npc_id, target_id)
+  if cached and cached.expire_time and tg < cached.expire_time then
+    return cached.value
+  end
+
+  local value = xr_combat_ignore.is_enemy(npc, target_object, true) and true or false
+  per_npc[target_id] = {value = value, expire_time = tg + 100}
+  return value
+end
+
+-- Кэшируем результаты для уменьшения вызовов API
+local danger_object_cache = {}
+
+local function get_danger_object_and_id(danger)
+  if not danger then
+    return nil, 0, nil
+  end
+
+  local base_object = danger:object()
+  if not base_object then
+    local dependent_object = danger:dependent_object()
+    return dependent_object, dependent_object and dependent_object:id() or 0, dependent_object
+  end
+
+  local danger_id = base_object:id()
+  local cached = danger_object_cache[danger_id]
+  local current_time = time_global()
+
+  -- Используем кэш если он актуален (менее 100ms)
+  if cached and (current_time - cached.time) < 100 then
+    return cached.resolved_object, cached.resolved_id, cached.dependent_object
+  end
+
+  local danger_object = base_object
+  local dependent_object = danger:dependent_object()
+  local resolved_object = danger_object or dependent_object
+  local resolved_id = resolved_object and resolved_object:id() or 0
+
+  -- Обновляем кэш
+  danger_object_cache[danger_id] = {
+    resolved_object = resolved_object,
+    resolved_id = resolved_id,
+    dependent_object = dependent_object,
+    time = current_time
+  }
+
+  return resolved_object, resolved_id, dependent_object
+end
+
+local function get_best_danger_snapshot_data(npc)
+  local snapshot = npc:best_danger_snapshot()
+  if not (snapshot and snapshot.valid) then
+    return nil
+  end
+
+  local danger_object =
+    snapshot.object_id ~= MAX_COUNT_ID_SIZE and
+    (db.storage[snapshot.object_id] and db.storage[snapshot.object_id].object or level.object_by_id(snapshot.object_id))
+
+  local dependent_object =
+    snapshot.dependent_object_id ~= MAX_COUNT_ID_SIZE and
+    (db.storage[snapshot.dependent_object_id] and db.storage[snapshot.dependent_object_id].object or
+      level.object_by_id(snapshot.dependent_object_id))
+
+  local resolved_object = danger_object or dependent_object
+  local resolved_id = resolved_object and resolved_object:id() or 0
+
+  return {
+    type = snapshot.type,
+    time = snapshot.time,
+    position = snapshot.position,
+    object = danger_object,
+    dependent_object = dependent_object,
+    resolved_object = resolved_object,
+    resolved_id = resolved_id,
+    perceive_type = snapshot.perceive_type
+  }
+end
+
+local function get_runtime_best_danger_data(npc, best_danger)
+  local snapshot_data = get_best_danger_snapshot_data(npc)
+  if snapshot_data then
+    return snapshot_data
+  end
+
+  if not best_danger then
+    return nil
+  end
+
+  local resolved_object, resolved_id, dependent_object = get_danger_object_and_id(best_danger)
+  return {
+    type = best_danger:type(),
+    time = get_danger_time(best_danger, npc),
+    position = best_danger:position(),
+    object = resolved_object,
+    dependent_object = dependent_object,
+    resolved_object = resolved_object,
+    resolved_id = resolved_id
+  }
+end
+
+local function update_danger_snapshot(st, tg, bd_type, danger_time, danger_object_id, result, script_candidate)
+  st.last_danger_type = bd_type
+  st.last_danger_time = danger_time
+  st.last_danger_object_id = danger_object_id
+  st.last_eval_time = tg
+  st.last_eval_result = result and true or false
+
+  st.__danger_snapshot = st.__danger_snapshot or {}
+  local snapshot = st.__danger_snapshot
+  snapshot.type = bd_type
+  snapshot.time = danger_time
+  snapshot.object_id = danger_object_id
+  snapshot.eval_time = tg
+  snapshot.result = result and true or false
+  snapshot.script_candidate = script_candidate and true or false
+
+  return snapshot.result
+end
+
+local function can_use_danger_snapshot(st, tg, bd_type, danger_time, danger_object_id)
+  local snapshot = st.__danger_snapshot
+  -- danger_time в бою может обновляться/прыгать, поэтому не требуем строгого равенства
+  return snapshot ~= nil and snapshot.type == bd_type and snapshot.object_id == danger_object_id and
+    snapshot.eval_time ~= nil and
+    (tg - snapshot.eval_time) < 150
+end
+
+-----------------------------------------------------------------------------
+-- 																PUBLIC
+-----------------------------------------------------------------------------
+function set_script_danger(npc, time, who_id, pos)
+  local id = npc:id()
+  if not (script_danger[id]) then
+    script_danger[id] = {danger_time = time_global(), danger_inertion = time, id = who_id, position = pos}
+  else
+    script_danger[id].danger_time = time_global()
+    script_danger[id].danger_inertion = time
+    script_danger[id].id = who_id
+    script_danger[id].position = pos
+  end
+end
+
+function has_danger(npc)
+  local id = npc:id()
+  local st = db.storage[id]
+  return st and st.danger_flag == true
+end
+
+function clear_for_order(npc_id)
+  if not npc_id then return end
+  script_danger[npc_id] = nil
+  local st = db and db.storage and db.storage[npc_id]
+  if st then
+    st.danger_flag = false
+    local dg = st.danger
+    if dg then
+      dg.danger_time, dg.inertion, dg.last_eval_time, dg.__danger_eval_ttl = nil, nil, nil, nil
+    end
+  end
+end
+-----------------------------------------------------------------------------
+-- 																PRIVATE
+-----------------------------------------------------------------------------
+function get_danger_name(best_danger)
+  local best_danger_object = best_danger:object()
+  local bd_type = best_danger:type()
+
+  if bd_type ~= danger_object.grenade and best_danger:dependent_object() ~= nil then
+    best_danger_object = best_danger:dependent_object()
+  end
+
+  if best_danger_object == nil then
+    return "none"
+  end
+  return best_danger_object:name()
+end
+
+function get_danger_time(danger, npc)
+  if (danger:type() == danger_object.entity_corpse) then
+    local corpse_object = danger:object()
+    return corpse_object and corpse_object:death_time() or 0
+  end
+
+  return danger:time()
+end
+
+local DANGER_TYPE_GRENADE = danger_object.grenade
+local DANGER_TYPE_ENTITY_CORPSE = danger_object.entity_corpse
+local DANGER_TYPE_ATTACKED = danger_object.attacked
+local DANGER_TYPE_ENEMY_SOUND = danger_object.enemy_sound
+local DANGER_TYPE_SOUND = danger_object.sound
+
+local function has_service_suffix(s)
+  if type(s) ~= "string" then
+    return false
+  end
+  return s:find("_explorer", 1, true) ~= nil or
+    s:find("_mechanic", 1, true) ~= nil or
+    s:find("_barmen", 1, true) ~= nil or
+    s:find("_medik", 1, true) ~= nil or
+    s:find("_medic", 1, true) ~= nil or
+    s:find("_doctor", 1, true) ~= nil or
+    s:match("_trader%d*$") ~= nil
+end
+
+local function is_service_or_explorer(npc)
+  if not npc then
+    return false
+  end
+  if xr_conditions and type(xr_conditions.is_npc_explorer) == "function" then
+    local ok, res = pcall(xr_conditions.is_npc_explorer, nil, npc)
+    if ok and res then
+      return true
+    end
+  end
+  local squad = type(get_object_squad) == "function" and get_object_squad(npc) or nil
+  if squad and type(squad.section_name) == "function" then
+    local ssec = squad:section_name()
+    if type(ssec) == "string" and (
+        ssec:find("_sim_squad_explorer", 1, true) ~= nil or
+        ssec:find("_sim_squad_trader", 1, true) ~= nil or
+        ssec:find("_sim_squad_mechanic", 1, true) ~= nil or
+        ssec:find("_sim_squad_barmen", 1, true) ~= nil or
+        ssec:find("_sim_squad_medik", 1, true) ~= nil or
+        ssec:find("_sim_squad_medic", 1, true) ~= nil or
+        ssec:find("_sim_squad_doctor", 1, true) ~= nil) then
+      return true
+    end
+  end
+  local sec = type(npc.section) == "function" and npc:section() or nil
+  if has_service_suffix(sec) then
+    return true
+  end
+  local nm = type(npc.name) == "function" and npc:name() or nil
+  if has_service_suffix(nm) then
+    return true
+  end
+  return false
+end
+
+local function sqr_dist(a, b)
+  if not (a and b) then
+    return math.huge
+  end
+  if type(a.distance_to_sqr) == "function" then
+    return a:distance_to_sqr(b)
+  end
+  local dx = (a.x or 0) - (b.x or 0)
+  local dy = (a.y or 0) - (b.y or 0)
+  local dz = (a.z or 0) - (b.z or 0)
+  return dx * dx + dy * dy + dz * dz
+end
+
+local function resolve_smart_obj(home_id)
+  if not home_id or home_id == (MAX_COUNT_ID_SIZE or 65535) then
+    return nil
+  end
+  if type(alife_object) == "function" then
+    local obj = alife_object(home_id)
+    if obj then
+      return obj
+    end
+  end
+  if type(alife) == "function" then
+    local sim = alife()
+    if sim and type(sim.object) == "function" then
+      local obj = sim:object(home_id)
+      if obj then
+        return obj
+      end
+    end
+  end
+  if SIMBOARD and SIMBOARD.smarts and SIMBOARD.smarts[home_id] then
+    return SIMBOARD.smarts[home_id].smrt or SIMBOARD.smarts[home_id]
+  end
+  return nil
+end
+
+local function get_defense_leash(npc)
+  if not npc then
+    return nil, nil
+  end
+  local is_srv = is_service_or_explorer(npc)
+  if gw_squad_combat and type(gw_squad_combat.defense_leash_info) == "function" then
+    local pos, l2 = gw_squad_combat.defense_leash_info(npc)
+    if pos and l2 then
+      if is_srv then
+        l2 = math.min(l2, 225)
+      end
+      return pos, l2
+    end
+  end
+  local squad = type(get_object_squad) == "function" and get_object_squad(npc) or nil
+  local se_obj
+  if not squad and type(npc.id) == "function" then
+    local nid = npc:id()
+    if type(alife_object) == "function" then
+      se_obj = alife_object(nid)
+    elseif type(alife) == "function" then
+      local sim = alife()
+      se_obj = sim and type(sim.object) == "function" and sim:object(nid) or nil
+    end
+    local gid = se_obj and se_obj.group_id
+    if gid and gid ~= (MAX_COUNT_ID_SIZE or 65535) then
+      squad = (SIMBOARD and SIMBOARD.squads and SIMBOARD.squads[gid]) or resolve_smart_obj(gid)
+    end
+  end
+  local home_id
+  if squad then
+    if squad.current_action == 1 or is_srv then
+      home_id = squad.smart_id or squad.assigned_target_id
+    elseif squad.current_action == 0 and squad.assigned_target_id then
+      local cand = resolve_smart_obj(squad.assigned_target_id)
+      if cand and cand.position and cand.owning_faction ~= nil then
+        local sq_comm = squad.player_id or
+          (type(squad.get_squad_community) == "function" and squad:get_squad_community()) or nil
+        local friendly = sq_comm ~= nil and (cand.owning_faction == sq_comm or
+          (game_relations and type(game_relations.is_factions_friends) == "function" and
+            game_relations.is_factions_friends(cand.owning_faction, sq_comm)))
+        if friendly then
+          local is_base = cand.props and tonumber(cand.props.base) and tonumber(cand.props.base) > 0
+          local l2 = (gw_squad_combat and type(gw_squad_combat.defense_leash_sqr) == "function" and
+              gw_squad_combat.defense_leash_sqr(cand)) or
+            (gw_squad_combat and gw_squad_combat.FIGHT and gw_squad_combat.FIGHT.defense and
+              type(gw_squad_combat.FIGHT.defense.leash_sqr) == "function" and
+              gw_squad_combat.FIGHT.defense.leash_sqr(cand)) or
+            (is_base and 3025 or 900)
+          local ref_pos = squad.position or (type(npc.position) == "function" and npc:position())
+          if ref_pos and sqr_dist(ref_pos, cand.position) <= l2 then
+            return cand.position, l2
+          end
+        end
+      end
+    end
+  elseif is_srv and se_obj and se_obj.m_smart_terrain_id and se_obj.m_smart_terrain_id ~= (MAX_COUNT_ID_SIZE or 65535) then
+    home_id = se_obj.m_smart_terrain_id
+  end
+  local home = resolve_smart_obj(home_id)
+  if not (home and home.position) then
+    return nil, nil
+  end
+  if is_srv then
+    return home.position, 225
+  end
+  local is_base = home.props and tonumber(home.props.base) and tonumber(home.props.base) > 0
+  local leash_sqr = (gw_squad_combat and type(gw_squad_combat.defense_leash_sqr) == "function" and
+      gw_squad_combat.defense_leash_sqr(home)) or
+    (gw_squad_combat and gw_squad_combat.FIGHT and gw_squad_combat.FIGHT.defense and
+      type(gw_squad_combat.FIGHT.defense.leash_sqr) == "function" and
+      gw_squad_combat.FIGHT.defense.leash_sqr(home)) or
+    (is_base and 3025 or 900)
+  return home.position, leash_sqr
+end
+
+local function clamp_danger_vertex(npc, vid, flee_from_pos)
+  if not vid then
+    return nil
+  end
+  local home_pos, leash_sqr = get_defense_leash(npc)
+  if not home_pos then
+    return vid
+  end
+  local here = type(npc.level_vertex_id) == "function" and npc:level_vertex_id() or nil
+  if vid == here then
+    return vid
+  end
+  local vpos = (utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(vid)) or
+    (level and type(level.vertex_position) == "function" and level.vertex_position(vid))
+  if not vpos then
+    return vid
+  end
+  local v_d2 = sqr_dist(vpos, home_pos)
+  if v_d2 <= leash_sqr then
+    return vid
+  end
+  local npos = type(npc.position) == "function" and npc:position() or nil
+  local n_d2 = npos and sqr_dist(npos, home_pos) or 0
+  if n_d2 > leash_sqr and v_d2 < n_d2 then
+    return vid
+  end
+  -- Candidate leaves defense/service leash; try to step inward inside the leash instead.
+  if npos and here and type(vector) == "function" then
+    local invalid_vid = MAX_U32_TYPE_SIZE or 4294967295
+    local ix = (home_pos.x or 0) - (npos.x or 0)
+    local iz = (home_pos.z or 0) - (npos.z or 0)
+    local im = math.sqrt(ix * ix + iz * iz)
+    local base_dir
+    if im >= 0.1 then
+      base_dir = vector():set(ix / im, 0, iz / im)
+    elseif flee_from_pos then
+      local fx = (npos.x or 0) - (flee_from_pos.x or 0)
+      local fz = (npos.z or 0) - (flee_from_pos.z or 0)
+      local fm = math.sqrt(fx * fx + fz * fz)
+      if fm >= 0.1 then
+        base_dir = vector():set(fx / fm, 0, fz / fm)
+      end
+    end
+    if not base_dir and type(npc.direction) == "function" then
+      base_dir = npc:direction()
+    end
+    if base_dir then
+      local flee_d2 = flee_from_pos and sqr_dist(npos, flee_from_pos) or nil
+      local max_step = math.max(5, math.min(14, math.floor(math.sqrt(leash_sqr) * 0.6)))
+      local steps = {max_step, math.max(4, math.floor(max_step * 0.5))}
+      local angles = {0, 45, -45, 90, -90}
+      for _, step in ipairs(steps) do
+        for _, ang in ipairs(angles) do
+          local try_dir = (ang ~= 0 and type(vector_rotate_y) == "function") and vector_rotate_y(base_dir, ang) or base_dir
+          local cand = (type(npc.vertex_in_direction) == "function" and npc:vertex_in_direction(here, try_dir, step)) or
+            (level and type(level.vertex_in_direction) == "function" and level.vertex_in_direction(here, try_dir, step))
+          if cand and cand ~= here and cand < invalid_vid and
+              (type(npc.accessible) ~= "function" or npc:accessible(cand)) then
+            local cpos = (utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(cand)) or
+              (level and type(level.vertex_position) == "function" and level.vertex_position(cand))
+            if cpos then
+              local c_d2 = sqr_dist(cpos, home_pos)
+              if (c_d2 <= leash_sqr or (n_d2 > leash_sqr and c_d2 < n_d2)) and
+                  (not flee_d2 or sqr_dist(cpos, flee_from_pos) >= flee_d2) then
+                return cand
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return nil
+end
+
+local function npc_on_hear_callback(npc, who_id, s_type, dist, sound_power, sound_position)
+  if not (IsStalker(npc)) then
+    return
+  end
+
+  if (npc:best_enemy()) then
+    return
+  end
+
+  --alun_utils.debug_write("xr_danger:hear_callback",true)
+
+  if (IsWounded(npc) or npc:character_community() == "zombied" or xr_combat_ignore.npc_in_safe_zone(npc)) then
+    return
+  end
+
+  local on_assault_march = gw_squad_combat ~= nil and (
+    (type(gw_squad_combat.player_order_active) == "function" and gw_squad_combat.player_order_active(npc)) or
+    (type(gw_squad_combat.assault_march_active) == "function" and gw_squad_combat.assault_march_active(npc))
+  ) or false
+  local is_srv = is_service_or_explorer(npc)
+  local hear_lim = is_srv and 225 or ((s_type == "WPN_hit" or not on_assault_march) and 900 or 225)
+  if (s_type == "WPN_hit" or s_type == "MST_attack" or s_type == "MST_damage") and dist < hear_lim then
+    local who = who_id and (db.storage[who_id] and db.storage[who_id].object)
+    if not (who) then
+      return
+    end
+
+    if not (IsStalker(who) or IsMonster(who)) then
+      return
+    end
+
+    if (xr_combat_ignore.ignore_enemy_by_overrides(npc, who)) then
+      return
+    end
+
+    if (who_id == 0 or npc:relation(who) >= 2) then
+      set_script_danger(npc, 7000, who_id, utils.vector_copy_by_val(sound_position))
+    end
+  end
+end
+
+local function npc_on_death_callback(npc, who)
+  if (IsStalker(npc) and character_community(npc) ~= "zombied") then
+    --utils.save_var(npc,"death_by_id",who:id())
+    local st = db.storage[npc:id()]
+    if (st and who) then
+      st.killer_last_known_position = vector():set(who:position())
+    end
+  end
+end
+
+local function npc_on_hit_callback(npc, amount, local_direction, who, bone_index)
+  if (bone_index == "from_death_callback") then
+    return
+  end
+
+  local who_id = 0
+  if who then
+    if who.id then
+      who_id = who:id()
+    elseif who._id then
+      who_id = who._id
+    end
+  end
+  set_script_danger(npc, 7000, who_id, who and vector():set(who:position()))
+end
+
+local function get_rand_vertex(npc, vo)
+  local dir = npc:position():sub(vo:position())
+  dir = vector_rotate_y(dir, math_random(MinVectorRotateY, MaxVectorRotateY))
+  return vo:vertex_in_direction(vo:level_vertex_id(), dir, math_random(MinDistance, MaxDistance))
+end
+
+local function is_cross_floor_unseen_danger(npc, bd_type, actor_pos, danger_pos, danger_obj)
+  local passive_sound = bd_type == DANGER_TYPE_ENEMY_SOUND or bd_type == DANGER_TYPE_SOUND
+  local side_combat = bd_type == danger_object.attack_sound or
+    bd_type == danger_object.entity_attacked or bd_type == danger_object.entity_death
+  if not (passive_sound or side_combat or bd_type == DANGER_TYPE_ENTITY_CORPSE) then
+    return false
+  end
+  if not actor_pos then return false end
+  local on_assault_march = gw_squad_combat ~= nil and (
+    (type(gw_squad_combat.player_order_active) == "function" and gw_squad_combat.player_order_active(npc)) or
+    (type(gw_squad_combat.assault_march_active) == "function" and gw_squad_combat.assault_march_active(npc))
+  ) or false
+  if on_assault_march and bd_type == DANGER_TYPE_ENTITY_CORPSE then
+    return true
+  end
+  if danger_obj and type(npc.see) == "function" and npc:see(danger_obj) then
+    return false
+  end
+  local obj_pos = danger_obj and type(danger_obj.position) == "function" and danger_obj:position() or nil
+  local ref_pos = (obj_pos and obj_pos.x ~= nil and obj_pos.y ~= nil) and obj_pos or danger_pos
+  if on_assault_march then
+    if passive_sound or bd_type == DANGER_TYPE_ENTITY_CORPSE then
+      return true
+    end
+    if side_combat and ref_pos then
+      local uphill = ref_pos.y ~= nil and actor_pos.y ~= nil and (ref_pos.y - actor_pos.y) >= 2.0
+      local has_contact = false
+      if gw_squad_combat ~= nil then
+        if danger_obj and type(gw_squad_combat.under_fire_from) == "function" and
+            gw_squad_combat.under_fire_from(npc, danger_obj) then
+          has_contact = true
+        elseif (type(gw_squad_combat.combat_active) == "function" and gw_squad_combat.combat_active(npc)) or
+            (type(gw_squad_combat.squad_fighting) == "function" and gw_squad_combat.squad_fighting(npc)) then
+          has_contact = true
+        elseif type(gw_squad_combat.recent_contact) == "function" and type(get_object_squad) == "function" then
+          local sq = get_object_squad(npc)
+          if sq and sq.id and gw_squad_combat.recent_contact(sq.id) then
+            has_contact = true
+          end
+        end
+      end
+      if not has_contact and gw_squad_tactics ~= nil and type(gw_squad_tactics.under_fire) == "function" and
+          type(npc.id) == "function" then
+        has_contact = gw_squad_tactics.under_fire(npc:id(), time_global()) == true
+      end
+      local side_lim = (uphill or has_contact) and 4225 or 900
+      if sqr_dist(ref_pos, actor_pos) >= side_lim then
+        return true
+      end
+    end
+  end
+  if bd_type == danger_object.entity_attacked or bd_type == danger_object.entity_death then
+    return false
+  end
+  local src_y = ref_pos and ref_pos.y or nil
+  if not src_y then
+    return false
+  end
+  local dy = math.abs(src_y - (actor_pos.y or 0))
+  local dx = (ref_pos.x or actor_pos.x or 0) - (actor_pos.x or 0)
+  local dz = (ref_pos.z or actor_pos.z or 0) - (actor_pos.z or 0)
+  local horiz = math.sqrt(dx * dx + dz * dz)
+  local has_indoor_fn = gw_squad_tactics ~= nil and type(gw_squad_tactics.indoor) == "function"
+  local actor_indoor = has_indoor_fn and gw_squad_tactics.indoor(actor_pos) or false
+  local ref_indoor = has_indoor_fn and gw_squad_tactics.indoor(ref_pos) or false
+  local is_indoor = (actor_indoor and ref_indoor) or ((actor_indoor or ref_indoor) and horiz <= 18)
+  local has_ray_fn = level ~= nil and type(level.ray_pick_cover) == "function" and type(vector) == "function"
+  local steep_vert = dy >= math.max(2.5, horiz * 0.65)
+  if dy >= 2.5 then
+    if is_indoor or steep_vert or (passive_sound and not has_indoor_fn and not has_ray_fn) then
+      return true
+    end
+  end
+  if dy >= 1.4 and (is_indoor or dy >= horiz * 0.65) and ref_pos and has_ray_fn then
+    for _, h in ipairs({{1.5, 1.1}, {0.5, 0.35}}) do
+      local from = vector():set(actor_pos.x, actor_pos.y + h[1], actor_pos.z)
+      local to = vector():set(ref_pos.x, src_y + h[2], ref_pos.z)
+      local dir = vector():sub(to, from)
+      local dist = dir:magnitude()
+      if dist > 0.6 then
+        dir:normalize()
+        if level.ray_pick_cover(from, dir, dist - 0.4) >= 0 then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+function danger_in_radius(npc, best_danger, bd_type, npc_pos, danger_pos, tg)
+  local bd_name = bd_types[bd_type]
+  local ignore_distance = get_cached_danger_ignore_distance(npc, bd_name, tg or time_global())
+
+  if (ignore_distance == 0) then
+    return false
+  end
+
+  local src_pos = danger_pos or best_danger:position()
+  local actor_pos = npc_pos or npc:position()
+  local danger_obj = best_danger and type(best_danger.object) == "function" and best_danger:object() or nil
+  if not danger_obj and best_danger and type(best_danger.dependent_object) == "function" then
+    danger_obj = best_danger:dependent_object()
+  end
+
+  if is_cross_floor_unseen_danger(npc, bd_type, actor_pos, src_pos, danger_obj) then
+    -- Игнорируем невидимые шаги и трупы на другом этаже (>= 2.5 м по высоте), даже прямо над/под головой
+    return false
+  end
+
+  if (src_pos:distance_to_sqr(actor_pos) < ignore_distance) then
+    return true
+  end
+
+  return false
+end
+
+local function is_corpse_danger(npc, best_danger_object, npc_comm, npc_pos, best_danger, bd_type, danger_pos, tg)
+  if is_service_or_explorer(npc) then
+    return false
+  end
+
+  local home_pos, leash_sqr = get_defense_leash(npc)
+  if home_pos then
+    local cpos = danger_pos or (best_danger_object and type(best_danger_object.position) == "function" and best_danger_object:position())
+    if cpos and sqr_dist(cpos, home_pos) > leash_sqr then
+      return false
+    end
+  end
+
+  if not (best_danger_object and IsStalker(best_danger_object)) then
+    return false
+  end
+
+  if character_community(best_danger_object) ~= npc_comm then
+    return false
+  end
+
+  local corpse_id = best_danger_object:id()
+  local corpse_st = db.storage[corpse_id]
+  if not (corpse_st and corpse_st.death_time and corpse_st.death_by_id) then
+    return false
+  end
+
+  local killer_storage = db.storage[corpse_st.death_by_id]
+  local killer = killer_storage and killer_storage.object
+  if not killer then
+    return false
+  end
+
+  if not ((IsMonster(killer) or IsStalker(killer)) and killer:alive()) then
+    return false
+  end
+
+  local killer_relation = get_cached_npc_relation(npc, killer, tg)
+  if killer_relation == nil or killer_relation <= 0 then
+    return false
+  end
+
+  if character_community(killer) == npc_comm then
+    return false
+  end
+
+  if xr_combat_ignore.ignore_enemy_by_overrides(npc, killer) or not get_cached_is_enemy(npc, killer, tg) then
+    return false
+  end
+
+  if game.get_game_time():diffSec(corpse_st.death_time) > 12000 then
+    return false
+  end
+
+  return danger_in_radius(npc, best_danger, bd_type, npc_pos, danger_pos, tg)
+end
+
+local function is_generic_enemy_danger(
+  npc,
+  best_danger_object,
+  dependent_object,
+  npc_pos,
+  best_danger,
+  bd_type,
+  danger_pos,
+  tg)
+  local target_object = dependent_object or best_danger_object
+  if not target_object then
+    return false
+  end
+
+  if not (IsMonster(target_object) or IsStalker(target_object)) then
+    return false
+  end
+
+  local target_relation = get_cached_npc_relation(npc, target_object, tg)
+  if target_relation == nil or target_relation < 2 then
+    return false
+  end
+
+  if (xr_corpse_detection.is_under_corpse_detection(npc) or xr_help_wounded.is_under_help_wounded(npc)) then
+    return false
+  end
+
+  if (xrs_kill_wounded and xrs_kill_wounded.is_under_kill_wounded(npc)) then
+    return false
+  end
+
+  if not target_object:alive() then
+    return false
+  end
+
+  if not get_cached_is_enemy(npc, target_object, tg) then
+    return false
+  end
+
+  if bd_type ~= DANGER_TYPE_GRENADE and bd_type ~= DANGER_TYPE_ATTACKED and
+      (type(npc.see) ~= "function" or not npc:see(target_object)) and
+      gw_squad_combat and type(gw_squad_combat.wall_blocks_threat) == "function" and
+      gw_squad_combat.wall_blocks_threat(npc, target_object, danger_pos) then
+    local sq = type(get_object_squad) == "function" and get_object_squad(npc)
+    if (sq and sq.current_action == 0) or
+        (type(gw_squad_combat.fighting_now) == "function" and gw_squad_combat.fighting_now(npc)) then
+      return false
+    end
+  end
+
+  return danger_in_radius(npc, best_danger, bd_type, npc_pos, danger_pos, tg)
+end
+
+local function is_danger(npc, best_danger, npc_id, npc_comm, npc_pos, bd_type, danger_obj, dependent_object, tg)
+  if xr_wounded.is_heavy_wounded_by_id(npc_id) then
+    return false
+  end
+
+  if (xrs_kill_wounded and xrs_kill_wounded.hostage_list[npc_id]) then
+    return false
+  end
+
+  local best_danger_object = danger_obj
+  local danger_pos = best_danger:position()
+
+  --if (bd_type == danger_object.entity_corpse) then
+  --return false
+  --end
+
+  if (bd_type == DANGER_TYPE_GRENADE) then
+    if not (dependent_object and npc_comm ~= "zombied") then
+      return false
+    end
+
+    return danger_in_radius(npc, best_danger, bd_type, npc_pos, danger_pos, tg)
+  end
+
+  if (xr_combat_ignore.npc_in_safe_zone(npc) or npc:has_info("npcx_is_companion")) then
+    return false
+  end
+
+  if (bd_type == DANGER_TYPE_ENTITY_CORPSE) then
+    return is_corpse_danger(npc, best_danger_object, npc_comm, npc_pos, best_danger, bd_type, danger_pos, tg)
+  end
+
+  --if (db.storage[npc:id()].active_scheme == "camper") then
+  --return false
+  --end
+
+  return is_generic_enemy_danger(
+    npc,
+    best_danger_object,
+    dependent_object,
+    npc_pos,
+    best_danger,
+    bd_type,
+    danger_pos,
+    tg
+  )
+end
+
+local function check_script_danger(id)
+  if (script_danger[id]) then
+    if (time_global() < script_danger[id].danger_time + script_danger[id].danger_inertion) then
+      return true
+    else
+      script_danger[id] = nil
+    end
+  end
+  return false
+end
+
+-----------------------------------------------------------------------------
+-- 															ON GAME START
+-----------------------------------------------------------------------------
+function on_game_start()
+  RegisterScriptCallback("npc_on_hit_callback", npc_on_hit_callback)
+  RegisterScriptCallback("npc_on_hear_callback", npc_on_hear_callback)
+  RegisterScriptCallback("npc_on_death_callback", npc_on_death_callback)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- 																EVALUATORS
+----------------------------------------------------------------------------------------------------------------------
+class "evaluator_danger"(property_evaluator)
+function evaluator_danger:__init(name, storage, npc)
+  super(nil, name)
+  self.a = storage
+end
+
+local function eval_danger(self)
+  local npc = self.object
+  local danger = npc:best_danger()
+  local danger_snapshot = danger and get_best_danger_snapshot_data(npc)
+
+  if not (danger) then
+    return false
+  end
+
+  local id = npc:id()
+  local tg = time_global()
+  local npc_pos = npc:position()
+  -- Кэш character_community на 150 ms (одна и та же секция редко меняется)
+  local npc_comm = (self.a.__npc_comm_expire and tg < self.a.__npc_comm_expire) and self.a.__npc_comm or nil
+  if not npc_comm then
+    npc_comm = character_community(npc)
+    self.a.__npc_comm = npc_comm
+    self.a.__npc_comm_expire = tg + 150
+  end
+  local bd_type = danger_snapshot and danger_snapshot.type or danger:type()
+  local danger_time = danger_snapshot and danger_snapshot.time or get_danger_time(danger, npc)
+  local danger_pos = danger_snapshot and danger_snapshot.position or danger:position()
+  local danger_object = danger_snapshot and danger_snapshot.resolved_object
+  local danger_object_id = danger_snapshot and danger_snapshot.resolved_id or 0
+  local dependent_object = danger_snapshot and danger_snapshot.dependent_object
+
+  if not danger_snapshot then
+    danger_object, danger_object_id, dependent_object = get_danger_object_and_id(danger)
+  end
+
+  -- Повторное использование результата при той же опасности (350 ms) — снижает пики при массовом числе NPC
+  local DANGER_EVAL_REUSE_MS = 350
+  if
+    (self.a.last_danger_type == bd_type and self.a.last_danger_object_id == danger_object_id and
+      self.a.last_eval_time ~= nil and
+      (tg - self.a.last_eval_time) < DANGER_EVAL_REUSE_MS and
+      self.a.last_eval_result ~= nil)
+   then
+    return self.a.last_eval_result
+  end
+
+  if (self.a.inertion and self.a.danger_time) then
+    if (self.a.type ~= bd_type and danger_time > self.a.danger_time) then
+    else
+      if (tg < self.a.danger_time + self.a.inertion) then
+        local inert_enemy = (bd_type ~= DANGER_TYPE_GRENADE) and (dependent_object or danger_object) or nil
+        if is_cross_floor_unseen_danger(npc, self.a.type, npc_pos, danger_pos, danger_object) or
+            (inert_enemy and (IsStalker(inert_enemy) or IsMonster(inert_enemy)) and inert_enemy:alive() and
+             not get_cached_is_enemy(npc, inert_enemy, tg)) then
+          -- Сбрасываем устаревшую инерцию звука с другого этажа или от игнорируемого при передислокации врага
+          self.a.danger_time = nil
+          self.a.inertion = nil
+        else
+          return true
+        end
+      elseif (danger_time <= self.a.danger_time) then
+        return false
+      end
+    end
+  end
+
+  local bd_name = bd_types[bd_type]
+  local inertion = get_cached_danger_inertion(npc, bd_name, tg)
+
+  if (tg >= danger_time + inertion) then
+    return update_danger_snapshot(self.a, tg, bd_type, danger_time, danger_object_id, false, false)
+  end
+
+  local is_danger_result = is_danger(npc, danger, id, npc_comm, npc_pos, bd_type, danger_object, dependent_object, tg)
+  if not is_danger_result then
+    return update_danger_snapshot(self.a, tg, bd_type, danger_time, danger_object_id, false, false)
+  end
+
+  local script_candidate =
+    bd_type == DANGER_TYPE_ATTACKED or bd_type == DANGER_TYPE_ENTITY_CORPSE or bd_type == DANGER_TYPE_GRENADE
+
+  --[[
+	local sim = alife()
+	local se_obj = sim:object(id)
+	if (se_obj and se_obj.m_smart_terrain_id ~= MAX_COUNT_ID_SIZE) then
+		sim:object(se_obj.m_smart_terrain_id):set_alarm()
+	end
+	--]]
+  self.a.danger_time = danger_time
+  self.a.inertion = inertion
+  self.a.type = bd_type
+  return update_danger_snapshot(self.a, tg, bd_type, danger_time, danger_object_id, true, script_candidate)
+end
+
+-- TTL кэш результата (мс): npc_perf_danger_eval_ttl_ms (user.ltx)
+function evaluator_danger:evaluate()
+  --alun_utils.debug_write("eva_danger")
+  local npc = self.object
+  local npc_id = npc:id()
+  local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+  if lad_fn and lad_fn(npc) ~= nil then
+    self.a.__danger_eval_ttl = nil
+    if db.storage[npc_id] then db.storage[npc_id].danger_flag = false end
+    return false
+  end
+  local tg = time_global()
+  local ttl = self.a.__danger_eval_ttl
+  if ttl and ttl.expire and tg < ttl.expire then
+    db.storage[npc_id].danger_flag = ttl.result
+    return ttl.result
+  end
+
+  local ttl_ms = 150
+  if get_console() then
+    local v = get_console():get_integer("npc_perf_danger_eval_ttl_ms")
+    if v and v > 0 then
+      ttl_ms = v
+    end
+  end
+  local danger = eval_danger(self) or false
+  self.a.__danger_eval_ttl = {result = danger, expire = tg + ttl_ms}
+  db.storage[npc_id].danger_flag = danger
+  return danger
+end
+
+-----------------------------------------------------------------------
+-- 														ACTION
+-----------------------------------------------------------------------
+class "action_danger"(action_base)
+function action_danger:__init(name, storage)
+  super(nil, name)
+  self.a = storage
+end
+function action_danger:initialize()
+  action_base.initialize(self)
+  self.a.stage = 1
+  self.object:set_path_type(game_object.level_path)
+  self.object:set_detail_path_type(move.line)
+  self.object:set_desired_direction()
+  self.a.last_state = state_mgr.get_state(self.object)
+end
+
+local function script_action_danger_scripted(npc, st)
+  --alun_utils.debug_write("script_action_danger_scripted")
+  local id = npc:id()
+  local bdo = script_danger[id].id and db.storage[script_danger[id].id] and db.storage[script_danger[id].id].object
+
+  local bdo_pos = script_danger[id].position
+  local dist = bdo_pos and npc:position():distance_to_sqr(bdo_pos)
+  local tg = time_global()
+
+  local who_dist = bdo and bdo:position():distance_to_sqr(bdo_pos)
+
+  --[[
+	if (dist and dist >= 70) then
+		if (bdo and npc:relation(bdo) > 0 and npc:see(bdo)) then
+			state_mgr.set_state(npc,"hide_na",nil,nil,{look_object = bdo})
+			if (not alun_utils.squad_in_los(npc,bdo)) then
+				local wpn = npc:best_weapon()
+				if (wpn) then
+					local relation = npc:relation(bdo)
+					local look_pos = vector():set(bdo:position())
+
+					look_pos.y = relation >= 2 and look_pos.y + 1 or look_pos.y - (math_random(25,35)/100)
+					npc:set_sight(look.fire.point,look_pos)
+
+					if (npc:target_body_state() == move.crouch) then
+						st.__warning_shot_tmr = not st.__warning_shot_tmr and tg+500 or st.__warning_shot_tmr
+						if (tg < st.__warning_shot_tmr) then
+							npc:set_item(object.fire1,wpn,1,1)
+							xr_sound.set_sound_play(npc:id(),"tolls")
+						end
+					end
+				end
+			end
+			st.lvid = utils.send_to_nearest_accessible_vertex(npc,npc:level_vertex_id())
+		end
+	end
+	--]]
+  if (st.stage == 1) then
+    local new_vid =
+      random_choice(
+      alun_utils.try_to_strafe(npc),
+      alun_utils.try_go_backward(npc, 6),
+      alun_utils.try_go_cover(npc, bdo and bdo:position() or bdo_pos or npc:position())
+    )
+    new_vid = clamp_danger_vertex(npc, new_vid, bdo_pos)
+
+    st.lvid = nil
+
+    if (new_vid and (not st.lvid or (new_vid ~= st.lvid and new_vid ~= npc:level_vertex_id()))) then
+      st.lvid = new_vid
+    end
+
+    if not (new_vid) then
+      local dir = bdo_pos and vector():set(npc:position()):sub(bdo_pos) or npc:direction()
+      dir = vector_rotate_y(dir, math_random(-20, 20))
+
+      local node = position_node(5)
+      if node then
+        node = node:select_best_vertex_id(npc, dir, npc:level_vertex_id(), 20, 35)
+
+        local cand = node and clamp_danger_vertex(npc, node.vertex_id, bdo_pos)
+        if (cand and cand ~= npc:level_vertex_id()) then
+          st.lvid = cand
+        end
+      end
+    end
+
+    if (st.lvid and st.lvid ~= npc:level_vertex_id()) then
+      st.lvid = utils.send_to_nearest_accessible_vertex(npc, st.lvid)
+      st.stage = 2
+
+      local sm = db.storage[npc:id()].state_mgr
+      if (sm and sm.target_state ~= "assault") then
+        npc:clear_animations()
+        sm:set_state(
+          "assault",
+          nil,
+          nil,
+          {look_position = who_dist and who_dist < 22500 and bdo and bdo:position() or bdo_pos},
+          {fast_set = true}
+        )
+        sm.animation:set_state(nil, true)
+        sm.animation:set_control()
+        sm.animstate:set_state(nil, true)
+        sm.animstate:set_control()
+      end
+
+      return
+    end
+
+    state_mgr.set_state(
+      npc,
+      "hide_na",
+      nil,
+      nil,
+      {look_position = who_dist and who_dist < 22500 and bdo and bdo:position() or bdo_pos}
+    )
+  elseif (st.stage == 2) then
+    if (npc:level_vertex_id() == st.lvid) then
+      local tg = time_global()
+      st.__dtimer = not st.__dtimer and tg + math_random(5000, 15000) or st.__dtimer
+      if (tg > st.__dtimer) then
+        st.__dtimer = nil
+        st.stage = 1
+        return
+      end
+      state_mgr.set_state(
+        npc,
+        "threat_danger",
+        nil,
+        nil,
+        {look_position = who_dist and who_dist < 22500 and bdo and bdo:position() or bdo_pos}
+      )
+      return
+    end
+    state_mgr.set_state(
+      npc,
+      "assault",
+      nil,
+      nil,
+      {look_position = who_dist and who_dist < 22500 and bdo and bdo:position() or bdo_pos}
+    )
+    utils.send_to_nearest_accessible_vertex(npc, st.lvid)
+  end
+end
+
+local function script_action_danger_grenade(npc, st, bd, best_danger_object, dependent_object, bd_type)
+  --alun_utils.debug_write("script_action_danger_grenade")
+  -- In this case dependent_object should be actual grenade object; best_danger_object should be nade thrower
+  local bdo = dependent_object or best_danger_object
+
+  local bdo_pos = bdo and bdo:position()
+  local dist = bdo_pos and npc:position():distance_to_sqr(bdo_pos)
+
+  local be = npc:best_enemy() or best_danger_object and npc:relation(best_danger_object) > 0 and best_danger_object
+
+  local tg = time_global()
+
+  if (dist and dist >= 150) then
+    --[[
+		if (be and npc:see(be)) then
+			state_mgr.set_state(npc,"hide_na",nil,nil,{look_object = be})
+			if (not alun_utils.squad_in_los(npc,be)) then
+				local wpn = npc:best_weapon()
+				if (wpn) then
+					local relation = npc:relation(be)
+					local look_pos = vector():set(be:position())
+
+					look_pos.y = relation >= 2 and look_pos.y + 1 or look_pos.y - (math_random(25,35)/100)
+					npc:set_sight(look.fire.point,look_pos)
+
+					if (npc:target_body_state() == move.crouch) then
+						st.__warning_shot_tmr = not st.__warning_shot_tmr and tg+500 or st.__warning_shot_tmr
+						if (tg < st.__warning_shot_tmr) then
+							npc:set_item(object.fire1,wpn,1,1)
+							xr_sound.set_sound_play(npc:id(),"tolls")
+						end
+					end
+					
+					npc:set_body_state(move.crouch)
+				end
+			end
+		else
+			state_mgr.set_state(npc,"threat_danger",nil,nil,{look_position = bdo_pos})
+		end
+		--]]
+    local sm = db.storage[npc:id()].state_mgr
+    if (sm and sm.target_state ~= "threat_danger") then
+      npc:clear_animations()
+      sm:set_state("threat_danger", nil, nil, {look_position = bdo_pos}, {fast_set = true})
+      sm.animation:set_state(nil, true)
+      sm.animation:set_control()
+      sm.animstate:set_state(nil, true)
+      sm.animstate:set_control()
+    end
+    st.lvid = utils.send_to_nearest_accessible_vertex(npc, npc:level_vertex_id())
+    return
+  end
+
+  if (st.stage == 1) then
+    local dir = bdo_pos and vector():set(npc:position()):sub(bdo_pos) or npc:direction()
+    dir = vector_rotate_y(dir, math_random(-20, 20))
+
+    local new_vid = npc:vertex_in_direction(npc:level_vertex_id(), dir, math_random(20, 35))
+    new_vid = clamp_danger_vertex(npc, new_vid, bdo_pos)
+    st.lvid = nil
+
+    if (new_vid and (not st.lvid or (new_vid ~= st.lvid and new_vid ~= npc:level_vertex_id()))) then
+      st.lvid = new_vid
+    end
+
+    if not (new_vid) then
+      local node = position_node(5)
+      if node then
+        node = node:select_best_vertex_id(npc, dir, npc:level_vertex_id(), 20, 35)
+
+        local cand = node and clamp_danger_vertex(npc, node.vertex_id, bdo_pos)
+        if (cand and cand ~= npc:level_vertex_id()) then
+          st.lvid = cand
+        end
+      end
+    end
+
+    if (st.lvid and st.lvid ~= npc:level_vertex_id()) then
+      st.lvid = utils.send_to_nearest_accessible_vertex(npc, st.lvid)
+      st.stage = 2
+
+      local sm = db.storage[npc:id()].state_mgr
+      if (sm) then
+        npc:clear_animations()
+        sm:set_state("assault", nil, nil, {look_object = dist <= 100 and nil or bdo}, {fast_set = true})
+        sm.animation:set_state(nil, true)
+        sm.animation:set_control()
+        sm.animstate:set_state(nil, true)
+        sm.animstate:set_control()
+      end
+
+      return
+    end
+
+    state_mgr.set_state(npc, "hide_na", nil, nil, {look_object = be and npc:see(be) and be or bdo}, {fast_set = true})
+  elseif (st.stage == 2) then
+    if (npc:level_vertex_id() == st.lvid) then
+      st.stage = 1
+      return
+    end
+    state_mgr.set_state(npc, "assault", nil, nil, {look_object = dist <= 100 and nil or bdo})
+    utils.send_to_nearest_accessible_vertex(npc, st.lvid)
+  end
+end
+
+local function script_action_danger_corpse(npc, st, bd, best_danger_object, dependent_object, bd_type)
+  --alun_utils.debug_write("script_action_danger_corpse")
+  -- In this case corpse is best_danger_object; dependent_object should be killer or it's probably nil
+  if is_service_or_explorer(npc) then
+    state_mgr.set_state(npc, "hide_na")
+    st.lvid = utils.send_to_nearest_accessible_vertex(npc, npc:level_vertex_id())
+    return
+  end
+
+  local bdo = best_danger_object or dependent_object
+  if not (bdo) then
+    return
+  end
+
+  local dst = db.storage[bdo:id()]
+  local killer =
+    dependent_object or
+    dst and dst.death_by_id and
+      (db.storage[dst.death_by_id] and db.storage[dst.death_by_id].object or level.object_by_id(dst.death_by_id))
+
+  -- force hostile to killer
+  if
+    (st.stage >= 4 and killer and killer:id() == 0 and killer:alive() and npc:relation(killer) < game_object.enemy and
+      npc:see(killer))
+   then
+    local squad = get_object_squad(npc)
+    if (squad) then
+      for k in squad:squad_members() do
+        npc = db.storage[k.id] and db.storage[k.id].object or level.object_by_id(k.id)
+        if IsStalker(npc) then
+          npc:force_set_goodwill(-1000, killer)
+        end
+      end
+    elseif IsStalker(npc) then
+      npc:force_set_goodwill(-1000, killer)
+    end
+  --printf("xr_danger.script_action_danger_corpse: forced enemies %s and %s",npc:name(), killer:name())
+  end
+
+  --printf("stage = %s",st.stage)
+  if (st.stage == 1) then
+    local corpse_vid = clamp_danger_vertex(npc, bdo:level_vertex_id())
+    if not corpse_vid then
+      state_mgr.set_state(npc, "threat_danger", nil, nil, {look_object = bdo})
+      st.lvid = utils.send_to_nearest_accessible_vertex(npc, npc:level_vertex_id())
+      return
+    end
+    st.lvid = corpse_vid
+    st.lvid = utils.send_to_nearest_accessible_vertex(npc, st.lvid)
+
+    state_mgr.set_state(npc, "assault", nil, nil, {look_object = bdo})
+    st.rnd = math_random(30)
+
+    st.stage = 2
+  elseif (st.stage == 2) then
+    if not (st.rnd and st.lvid) then
+      st.stage = 1
+      return
+    end
+
+    local dist = bdo and bdo:position():distance_to_sqr(npc:position()) or 0
+    if (st.lvid == npc:level_vertex_id() or dist <= st.rnd) then
+      local rnd = math_random(100)
+      if (rnd <= 33) then
+        xr_sound.set_sound_play(npc:id(), "search")
+        state_mgr.set_state(npc, "threat_danger", nil, nil, {look_position = dst and dst.killer_last_known_position})
+        st.dtimer = time_global() + math_random(3000, 5000)
+      elseif (dist <= 5 and not st.searched) then
+        st.searched = true
+        state_mgr.set_state(npc, "search")
+        st.dtimer = time_global() + math_random(3000, 5000)
+      else
+        state_mgr.set_state(npc, "raid", nil, nil, {look_position = dst and dst.killer_last_known_position})
+      end
+
+      st.stage = 3
+      return
+    end
+    st.lvid = utils.send_to_nearest_accessible_vertex(npc, st.lvid)
+    state_mgr.set_state(npc, "assault", nil, nil, {look_position = dst and dst.killer_last_known_position})
+  elseif (st.stage == 3) then
+    if (st.dtimer and time_global() < st.dtimer) then
+      return
+    end
+
+    local dist_to_killer =
+      dst and dst.killer_last_known_position and npc:position():distance_to_sqr(dst.killer_last_known_position) or 30
+
+    local new_vid =
+      random_choice(
+      alun_utils.try_to_strafe(npc),
+      alun_utils.try_go_backward(npc, 6),
+      alun_utils.try_go_cover(npc, dst and dst.killer_last_known_position or bdo and bdo:position() or npc:position())
+    )
+    new_vid = clamp_danger_vertex(npc, new_vid)
+
+    if (new_vid and (not st.lvid or new_vid ~= st.lvid)) then
+      st.lvid = new_vid
+    end
+
+    if not (new_vid) then
+      local dir =
+        dst and dst.killer_last_known_position and vector():set(dst.killer_last_known_position):sub(npc:position()) or
+        killer and vector():set(killer:position()):sub(npc:position()) or
+        npc:direction()
+      local node = position_node(3)
+      if node then
+        node = node:select_best_vertex_id(npc, dir, npc:level_vertex_id(), 10, dist_to_killer / 2)
+
+        local cand = node and clamp_danger_vertex(npc, node.vertex_id)
+        if (cand and cand ~= npc:level_vertex_id()) then
+          st.lvid = cand
+        end
+      end
+    end
+
+    st.lvid = clamp_danger_vertex(npc, st.lvid)
+    if (st.lvid) then
+      st.lvid = utils.send_to_nearest_accessible_vertex(npc, st.lvid)
+      state_mgr.set_state(npc, "assault", nil, nil, {look_position = dst and dst.killer_last_known_position})
+      st.stage = 4
+      return
+    end
+    st.dtimer = time_global() + math_random(5000, 7000)
+    st.stage = 5
+    state_mgr.set_state(npc, "threat_danger", nil, nil, {look_position = dst and dst.killer_last_known_position})
+    return
+  elseif (st.stage == 4) then
+    if (npc:level_vertex_id() == st.lvid) then
+      st.dtimer = time_global() + math_random(5000, 7000)
+      st.stage = 5
+      state_mgr.set_state(npc, "hide_na", nil, nil, {look_position = dst and dst.killer_last_known_position})
+      return
+    end
+    st.lvid = utils.send_to_nearest_accessible_vertex(npc, st.lvid)
+  elseif (st.stage == 5) then
+    if (st.dtimer and time_global() < st.dtimer) then
+      return
+    end
+    st.lvid = nil
+    st.stage = 6
+  elseif (st.stage == 6) then
+    local new_vid =
+      alun_utils.try_go_cover(npc, dst and dst.killer_last_known_position or bdo and bdo:position() or npc:position())
+    if new_vid and isValidVertex(st.lvid) then
+      st.lvid = utils.send_to_nearest_accessible_vertex(npc, st.lvid)
+      state_mgr.set_state(
+        npc,
+        "hide_na",
+        nil,
+        nil,
+        {look_position = dst and dst.killer_last_known_position or dst.object and dst.object:position()}
+      )
+    end
+  end
+end
+
+local function script_action_danger_attacked(npc, st, bd, best_danger_object, dependent_object, bd_type)
+  --alun_utils.debug_write("script_action_danger_attacked")
+  local bdo = dependent_object or best_danger_object
+  local tg = time_global()
+
+  --printf("stage = %s",st.stage)
+  if (st.stage == 1) then
+    if not (st.last_pos) then
+      st.last_pos = bdo and vector():set(bdo:position())
+    end
+
+    local dir = st.last_pos and vector():set(st.last_pos):sub(npc:position()) or vector():set(npc:direction())
+    local dist_to_bdo = st.last_pos and npc:position():distance_to_sqr(st.last_pos) or 30
+
+    local target_vertex_id =
+      random_choice(
+      alun_utils.try_to_strafe(npc),
+      alun_utils.try_go_backward(npc, 6),
+      alun_utils.try_go_cover(npc, st.last_pos or npc:position())
+    )
+    target_vertex_id = clamp_danger_vertex(npc, target_vertex_id, st.last_pos)
+
+    if (target_vertex_id) then
+      st.lvid = utils.send_to_nearest_accessible_vertex(npc, target_vertex_id)
+      state_mgr.set_state(npc, "assault", nil, nil, {look_position = st.last_pos})
+      st.stage = 2
+      return
+    end
+
+    st.dtimer = tg + math_random(5000, 6000)
+    st.stage = 3
+    return
+  elseif (st.stage == 2) then
+    if (npc:level_vertex_id() == st.lvid) then
+      st.dtimer = tg + math_random(5000, 7000)
+      st.stage = 3
+      return
+    end
+    st.lvid = utils.send_to_nearest_accessible_vertex(npc, st.lvid)
+  elseif (st.stage == 3) then
+    if (st.dtimer and tg < st.dtimer) then
+      state_mgr.set_state(npc, "threat_danger", nil, nil, {look_position = st.last_pos})
+      return
+    end
+    st.stage = 1
+  end
+end
+
+function action_danger:execute()
+  action_base.execute(self)
+
+  --alun_utils.debug_write("BEFORE scripted_danger_action_planner",true)
+  local npc = self.object
+
+  local best_danger = npc:best_danger()
+  if not (best_danger) then
+    return
+  end
+
+  local best_danger_data = get_runtime_best_danger_data(npc, best_danger)
+  if not best_danger_data then
+    return
+  end
+
+  if (check_script_danger(npc:id())) then
+    script_action_danger_scripted(npc, self.a)
+    return
+  end
+
+  if (npc:path_type() ~= game_object.level_path) then
+    npc:set_path_type(game_object.level_path)
+  end
+
+  local best_danger_object = best_danger_data.object or best_danger_data.resolved_object
+  local bd_type = best_danger_data.type
+  local dependent_object = best_danger_data.dependent_object
+
+  if (bd_type == danger_object.grenade) then
+    script_action_danger_grenade(npc, self.a, best_danger, best_danger_object, dependent_object, bd_type)
+  elseif (bd_type == danger_object.entity_corpse) then
+    script_action_danger_corpse(npc, self.a, best_danger, best_danger_object, dependent_object, bd_type)
+  elseif (bd_type == danger_object.attacked) then
+    script_action_danger_attacked(npc, self.a, best_danger, best_danger_object, dependent_object, bd_type)
+  end
+  -- alun_utils.debug_write("AFTER scripted_danger_action_planner")
+end
+
+function action_danger:finalize()
+  self.a.stage = 1
+  if (self.a.last_state) then
+    state_mgr.set_state(self.object, self.a.last_state)
+  end
+
+  if self.a.lvid and db.used_level_vertex_ids[self.a.lvid] == self.object:id() then
+    db.used_level_vertex_ids[self.a.lvid] = nil
+  end
+  local nid = self.object:id()
+  for k, v in pairs(db.used_level_vertex_ids) do
+    if v == nid then
+      db.used_level_vertex_ids[k] = nil
+    end
+  end
+  self.a.lvid = nil
+
+  self.a.__warning_shot_tmr = nil
+  utils.send_to_nearest_accessible_vertex(self.object, self.object:level_vertex_id())
+  action_base.finalize(self)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- false - engine danger, true - script danger
+----------------------------------------------------------------------------------------------------------------------
+-- TTL кэш (мс) для script_danger: npc_perf_script_danger_eval_ttl_ms (user.ltx)
+local function eval_script_danger_inner(self)
+  if (self.a.disable) then
+    return false
+  end
+
+  if not (IsStalker(self.object)) then
+    return false
+  end
+
+  if not (self.object:alive()) then
+    return false
+  end
+
+  if (self.object:best_enemy()) then
+    return false
+  end
+
+  if (IsWounded(self.object)) then
+    return false
+  end
+
+  if (character_community(self.object) == "zombied") then
+    return false
+  end
+
+  local bd = self.object:best_danger()
+  local bd_snapshot = bd and get_best_danger_snapshot_data(self.object)
+  if not (bd) then
+    return false
+  end
+
+  local id = self.object:id()
+  local tg = time_global()
+  local bd_type = bd_snapshot and bd_snapshot.type or bd:type()
+  local danger_time = bd_snapshot and bd_snapshot.time or get_danger_time(bd, self.object)
+  local danger_object_id = bd_snapshot and bd_snapshot.resolved_id or select(2, get_danger_object_and_id(bd))
+
+  if (can_use_danger_snapshot(self.a, tg, bd_type, danger_time, danger_object_id)) then
+    local snapshot = self.a.__danger_snapshot
+    if not snapshot.result then
+      return false
+    end
+
+    if not snapshot.script_candidate then
+      return false
+    end
+
+    if (check_script_danger(id)) then
+      self.a.last_script_danger_type = bd_type
+      self.a.last_script_danger_time = danger_time
+      self.a.last_script_danger_object_id = danger_object_id
+      self.a.last_script_eval_time = tg
+      self.a.last_script_eval_result = true
+      return true
+    end
+  end
+
+  if
+    (self.a.last_script_danger_type == bd_type and self.a.last_script_danger_object_id == danger_object_id and
+      self.a.last_script_eval_time ~= nil and
+      (tg - self.a.last_script_eval_time) < 150 and
+      self.a.last_script_eval_result ~= nil)
+   then
+    return self.a.last_script_eval_result
+  end
+
+  if not (self.a.__danger_snapshot and self.a.__danger_snapshot.result == true or db.storage[id].danger_flag) then
+    self.a.last_script_danger_type = bd_type
+    self.a.last_script_danger_time = danger_time
+    self.a.last_script_danger_object_id = danger_object_id
+    self.a.last_script_eval_time = tg
+    self.a.last_script_eval_result = false
+    return false
+  end
+
+  if (check_script_danger(id)) then
+    self.a.last_script_danger_type = bd_type
+    self.a.last_script_danger_time = danger_time
+    self.a.last_script_danger_object_id = danger_object_id
+    self.a.last_script_eval_time = tg
+    self.a.last_script_eval_result = true
+    return true
+  end
+
+  if ((self.object:has_info("npcx_is_companion") or is_service_or_explorer(self.object)) and bd_type == danger_object.entity_corpse) then
+    self.a.last_script_danger_type = bd_type
+    self.a.last_script_danger_time = danger_time
+    self.a.last_script_danger_object_id = danger_object_id
+    self.a.last_script_eval_time = tg
+    self.a.last_script_eval_result = false
+    return false
+  end
+
+  if
+    not (bd_type == danger_object.attacked or bd_type == danger_object.entity_corpse or bd_type == danger_object.grenade)
+   then
+    self.a.last_script_danger_type = bd_type
+    self.a.last_script_danger_time = danger_time
+    self.a.last_script_danger_object_id = danger_object_id
+    self.a.last_script_eval_time = tg
+    self.a.last_script_eval_result = false
+    return false
+  end
+
+  self.a.last_script_danger_type = bd_type
+  self.a.last_script_danger_time = danger_time
+  self.a.last_script_danger_object_id = danger_object_id
+  self.a.last_script_eval_time = tg
+  self.a.last_script_eval_result = true
+  return true
+end
+
+class "evaluator_check_danger"(property_evaluator)
+function evaluator_check_danger:__init(name, storage)
+  super(nil, name)
+  self.a = storage
+end
+function evaluator_check_danger:evaluate()
+  --alun_utils.debug_write("eva_check_danger")
+  local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+  if lad_fn and lad_fn(self.object) ~= nil then
+    self.a.__script_danger_eval_ttl = nil
+    return false
+  end
+  local tg = time_global()
+  local ttl = self.a.__script_danger_eval_ttl
+  if ttl and ttl.expire and tg < ttl.expire then
+    return ttl.result
+  end
+
+  local ttl_ms = 150
+  if get_console() then
+    local v = get_console():get_integer("npc_perf_script_danger_eval_ttl_ms")
+    if v and v > 0 then
+      ttl_ms = v
+    end
+  end
+  local result = eval_script_danger_inner(self)
+  self.a.__script_danger_eval_ttl = {result = result, expire = tg + ttl_ms}
+  return result
+end
+class "position_node"
+function position_node:__init(amt)
+  self.node = {}
+  for i = 1, amt do
+    self.node[i] = {}
+  end
+end
+
+function position_node:select_best_vertex_id(object, dir, lvid, min_dist, max_dist, find_furthest)
+  local close
+  min_dist = min_dist and (min_dist <= max_dist and min_dist or max_dist) or 10
+  max_dist = max_dist and (max_dist >= min_dist and max_dist or min_dist) or 30
+  for i = 1, #self.node do
+    local direction = vector_rotate_y(utils.vector_copy_by_val(dir), math_random(-180, 180))
+
+    self.node[i].vertex_id = level.vertex_in_direction(lvid, direction, math_random(min_dist, max_dist))
+
+    if
+      (self.node[i].vertex_id and alun_utils.accessible(object, self.node[i].vertex_id) and
+        self.node[i].vertex_id ~= lvid)
+     then
+      self.node[i].distance =
+        self.node[i].vertex_id == lvid and -1 or
+        object:position():distance_to_sqr(utils.level_vertex_position(self.node[i].vertex_id))
+
+      if not (close) then
+        close = i --self.node[i].vertex_id
+      end
+
+      if (close) then
+        if (find_furthest) then
+          if (self.node[close] and self.node[close].distance < self.node[i].distance) then
+            close = i
+          end
+        else
+          if (self.node[close] and self.node[i].distance < self.node[close].distance) then
+            close = i
+          end
+        end
+      end
+    end
+  end
+  return close and self.node[close]
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- BINDER
+----------------------------------------------------------------------------------------------------------------------
+function setup_generic_scheme(npc, ini, scheme, section, stype, temp)
+  local st = xr_logic.assign_storage_and_bind(npc, ini, "danger", "danger", temp)
+  db.storage[npc:id()].danger_flag = false
+  db.storage[npc:id()].danger_flag_scripted = nil
+end
+
+function add_to_binder(npc, ini, scheme, section, storage, temp)
+  local manager = npc:motivation_action_manager()
+
+  manager:remove_evaluator(stalker_ids.property_danger)
+  manager:add_evaluator(stalker_ids.property_danger, evaluator_danger("danger", storage, npc))
+  manager:add_evaluator(evaid, evaluator_check_danger("script_danger", storage, npc))
+
+  local danger_action = manager:action(stalker_ids.action_danger_planner)
+  local danger_action_planner = cast_planner(danger_action)
+
+  danger_action_planner:remove_evaluator(stalker_ids.property_danger)
+  danger_action_planner:add_evaluator(stalker_ids.property_danger, evaluator_danger("danger", storage, npc))
+
+  local wp = world_property
+
+  danger_action:add_precondition(wp(evaid, false))
+
+  temp.action = action_danger("danger", storage)
+
+  temp.action:add_precondition(wp(evaid, true))
+  temp.action:add_precondition(wp(stalker_ids.property_danger, true))
+  temp.action:add_effect(wp(evaid, false))
+  --temp.action:add_effect( wp(stalker_ids.property_danger, false) )
+
+  manager:add_action(actid, temp.action)
+end
+
+function configure_actions(npc, ini, scheme, section, stype, temp)
+  local wp = world_property
+
+  temp.action:add_precondition(wp(stalker_ids.property_alive, true))
+  temp.action:add_precondition(wp(xr_evaluators_id.sidor_wounded_base, false))
+  temp.action:add_precondition(wp(stalker_ids.property_enemy, false))
+  temp.action:add_precondition(wp(stalker_ids.property_anomaly, false))
+  if xr_evaluators_id and xr_evaluators_id.wounded_exist then
+    temp.action:add_precondition(wp(xr_evaluators_id.wounded_exist, false))
+  end
+
+  local manager = npc:motivation_action_manager()
+  local action
+  local p = {
+    xr_actions_id.alife,
+    --xr_actions_id.state_mgr + 1,
+    xr_actions_id.state_mgr + 2
+  }
+
+  for i = 1, #p do
+    action = manager:action(p[i])
+    if (action) then
+      action:add_precondition(wp(evaid, false))
+    else
+      printf("xr_danger: no action id p[%s]", i)
+    end
+  end
+end
+
+function reset_generic_scheme(npc, scheme, section, stype, st)
+end

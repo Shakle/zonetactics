@@ -1,0 +1,12 @@
+{
+  "id": "gw-alt-ai",
+  "name": "Global War — Alternative Stalker AI",
+  "version": "1.0.0",
+  "compat_gw_version": "0.5.5",
+  "compat_gw_patches": [
+    "0.5.5-patch5"
+  ],
+  "breaks_saves": false,
+  "entry_overlay": "gamedata",
+  "license": "MIT"
+}

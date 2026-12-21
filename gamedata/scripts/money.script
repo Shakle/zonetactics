@@ -1,0 +1,25 @@
+local function actor_on_item_take(item)
+  if db.actor == nil then
+    return
+  end
+  if string.match(item:section(), "money_") == nil then
+    return
+  end
+
+  local value = string.match(item:section(), "%d+")
+  local soundPath = "interface\\money"
+
+  db.actor:give_money(tonumber(value))
+
+  local snd = sound_object(soundPath)
+  snd:play(db.actor, 0, sound_object.s2d)
+  if xr_sound and type(xr_sound.retain_sound) == "function" then
+    xr_sound.retain_sound(snd)
+  end
+
+  alife_release(alife_object(item:id()))
+end
+
+function on_game_start()
+  RegisterScriptCallback("actor_on_item_take", actor_on_item_take)
+end

@@ -1,0 +1,399 @@
+-- Дозачистка точки (2026-11-15).
+-- Журнал 15 ноября (Тёмная лощина): отряд доходил до центра вражеской точки, бойцы получали на ней работы (караул,
+-- обход, костёр) и "прогуливались", а уцелевшие защитники сидели на своих постах в 40-80 м от центра - точка не
+-- бралась, пока игрок не давал приказ "атаковать врага" вручную ("вот когда я нажал атаковать конкретно врага, они
+-- начали действовать как надо"). Зачистка по ролям (gw_squad_combat, FIGHT.sweep) срывалась: роль не обновляется, пока
+-- у любого бойца отряда есть цель движка по памяти, и через 5 с истекает.
+-- Теперь отряд делает то же, что приказ игрока: рядом с точкой (hunt_start_dist), после hunt_quiet_ms без боя, его
+-- целью становится живой вражеский отряд - гарнизон этой точки (не дальше hunt_far_dist от неё) или чужой отряд
+-- вплотную к ней (hunt_near_dist). Отряд бежит к нему (sim_squad.set_target на отряд - та же логика, что у приказа с
+-- карты), а когда врага не стало, прошло hunt_timeout_ms без боя или враг ушёл - возвращается к точке с прежним
+-- приказом. На один вражеский отряд идёт не больше половины его численности в отрядах (на одиночку - один отряд).
+-- Гарнизон своей точки выходит только на остатки (не больше hunt_garrison_max_enemies бойцов, не дальше
+-- hunt_garrison_dist от центра) и только если на точке остаётся другой свой отряд: навстречу атаке гарнизон не ходит.
+-- Новый приказ игрока отменяет выход. Выключатель: hunt_remnants = false (gw_squad_combat.ltx).
+
+local ini = ini_file("ai_tweaks\\gw_squad_combat.ltx")
+local function num(key, default)
+  local value = ini:r_float_ex("settings", key)
+  if value == nil then return default end
+  return value
+end
+local ENABLED = ini:r_bool_ex("settings", "hunt_remnants", true)
+local START = num("hunt_start_dist", 60)
+local NEAR = num("hunt_near_dist", 45)
+local FAR = num("hunt_far_dist", 150)
+local QUIET_MS = num("hunt_quiet_ms", 10000)
+local TIMEOUT_MS = num("hunt_timeout_ms", 120000)
+local RETRY_MS = num("hunt_retry_ms", 60000)
+local GARRISON_DIST = num("hunt_garrison_dist", 60)
+local GARRISON_MAX = num("hunt_garrison_max_enemies", 2)
+local CHECK_MS, GARRISON_CHECK_MS = 3000, 9000
+ini = nil
+
+-- squad id -> {enemy, name, point, order, at, garrison}; squad id -> {enemy id -> до какого времени не трогать}
+local hunts, blocked, next_check, no_contact_strikes = {}, {}, {}, {}
+
+local SERVICE = {"_sim_squad_trader", "_sim_squad_mechanic", "_sim_squad_barmen", "_sim_squad_medik",
+  "_sim_squad_medic", "_sim_squad_doctor", "_sim_squad_explorer", "_sim_squad_leader", "_sim_squad_unik"}
+
+local SURGE_IMMUNE = {
+  monolith = true, zombied = true, darkstalker = true, osoznanie = true,
+  fantom = true, deathsquadron = true, hunter = true, greh = true
+}
+
+local function surge_active()
+  return (xr_conditions and type(xr_conditions.surge_started) == "function" and xr_conditions.surge_started()) or
+    (psi_storm_manager and type(psi_storm_manager.is_started) == "function" and psi_storm_manager.is_started())
+end
+
+local function level_of(obj)
+  local graph = game_graph()
+  local vertex = obj.m_game_vertex_id
+  if not (vertex and graph:valid_vertex_id(vertex)) then return nil end
+  return graph:vertex(vertex):level_id()
+end
+
+local function human(faction)
+  return faction ~= nil and faction ~= "zombied" and faction ~= "monster" and faction ~= "trader" and
+    not (is_squad_monster and is_squad_monster[faction])
+end
+
+-- Рядовой отряд людей в онлайне, которым никто другой не управляет
+local function eligible(squad)
+  if not (squad.registered_in_simultaion == true and squad.online and squad.position) then return false end
+  if not human(squad:get_squad_community()) or IsUniqSquad(squad) or IsLeaderSquad(squad) then return false end
+  local section = squad:section_name()
+  if type(section) ~= "string" then return false end
+  for i = 1, #SERVICE do
+    if section:find(SERVICE[i], 1, true) then return false end
+  end
+  if sim_tables and sim_tables.ignore and sim_tables.ignore[section] then return false end
+  if squad.scripted_target and squad.scripted_target ~= "" then return false end
+  if axr_companions and axr_companions.companion_squads and axr_companions.companion_squads[squad.id] then return false end
+  if gm_actor_hunter and gm_actor_hunter.isHuntersSquad and gm_actor_hunter.isHuntersSquad(squad) then return false end
+  if squad.sim_combat_manager and not squad.sim_combat_manager.disbanded then return false end
+  return gw_squad_roster.count(squad) > 0
+end
+
+-- Точка отряда: цель в пути (false) или место стоянки (true)
+local function point_of(squad)
+  if squad.current_action == 0 then
+    local target = squad.assigned_target_id and alife_object(squad.assigned_target_id)
+    if IsSmart(target) then
+      if target.owning_faction == squad:get_squad_community() and squad.smart_id == target.id and
+          squad.position and target.position and squad.position:distance_to_sqr(target.position) <= START ^ 2 then
+        return target, true
+      end
+      return target, false
+    end
+  elseif squad.current_action == 1 then
+    local home = squad.smart_id and alife_object(squad.smart_id)
+    if IsSmart(home) then return home, true end
+  end
+end
+
+local function settlement(point)
+  local props = point.props
+  return props ~= nil and ((props.base or 0) > 0 or (props.combat_settlement or 0) > 0)
+end
+
+-- Живой вражеский отряд с прежним именем (id погибшего отряда мог занять другой объект)
+local function enemy_of(squad, id, name)
+  local other = id and alife_object(id)
+  if not (IsSquad(other) and not other.__gw_released and other.position) then return nil end
+  if name and other:name() ~= name then return nil end
+  if gw_squad_roster.count(other) <= 0 then return nil end
+  if not game_relations.is_factions_enemies(other:get_squad_community(), squad:get_squad_community()) then return nil end
+  return other
+end
+
+local function hunters_of(enemy_id)
+  local count = 0
+  for _, hunt in pairs(hunts) do
+    if hunt.enemy == enemy_id then count = count + 1 end
+  end
+  return count
+end
+
+-- На точке остаётся другой свой отряд (гарнизон не оставляет точку пустой)
+local function others_stay(squad, point)
+  local board = SIMBOARD and SIMBOARD.smarts and SIMBOARD.smarts[point.id]
+  local faction = squad:get_squad_community()
+  for id in pairs(board and board.squads or {}) do
+    local other = id ~= squad.id and not hunts[id] and alife_object(id)
+    if IsSquad(other) and not other.__gw_released and other.current_action == 1 and other.smart_id == point.id and
+        other:get_squad_community() == faction and gw_squad_roster.count(other) > 0 then return true end
+  end
+  return false
+end
+
+-- Не перетягивать гарнизон (и штурмующих) на защитников соседней точки или базы.
+local function belongs_to_other_point(other, point, garrison)
+  local other_smart_id = (other.smart_id and other.smart_id ~= point.id and other.smart_id) or
+    (hunts[other.id] and hunts[other.id].garrison and hunts[other.id].point ~= point.id and hunts[other.id].point) or
+    (other.assigned_target_id and other.assigned_target_id ~= point.id and other.assigned_target_id)
+  local other_smart = other_smart_id and alife_object(other_smart_id)
+  if not (IsSmart(other_smart) and other_smart.position and level_of(other_smart) == level_of(point)) then
+    return false
+  end
+  local occupies_other = (other.current_action == 1 and other.smart_id == other_smart.id) or
+    (hunts[other.id] ~= nil and hunts[other.id].garrison and hunts[other.id].point == other_smart.id) or
+    (sim_squad and sim_squad.holds_post and sim_squad.holds_post(other, other_smart))
+  local d_point = other.position:distance_to_sqr(point.position)
+  local d_other = other.position:distance_to_sqr(other_smart.position)
+  if garrison then
+    return occupies_other or d_other <= d_point
+  end
+  if occupies_other and (settlement(other_smart) or d_other <= d_point or d_point > 25 * 25) then
+    return true
+  end
+  if other.assigned_target_id ~= point.id and other.current_target_id ~= point.id and
+      d_point > 30 * 30 and (d_other <= d_point or other.assigned_target_id == other_smart.id) then
+    return true
+  end
+  if settlement(other_smart) and other.assigned_target_id ~= point.id and
+      other.current_target_id ~= point.id and d_other < d_point then
+    return true
+  end
+  return false
+end
+
+local function pick(squad, point, garrison, tg)
+  local faction, level = squad:get_squad_community(), level_of(point)
+  local skip_cross_floor = not garrison and point.owning_faction ~= faction and
+    squad.position:distance_to_sqr(point.position) > 28 ^ 2
+  local blocks = blocked[squad.id]
+  local seen, best, best_distance = {}, nil, nil
+  local function consider(id)
+    if seen[id] or id == squad.id then return end
+    seen[id] = true
+    if blocks and blocks[id] then
+      if tg < blocks[id] then return end
+      blocks[id] = nil
+    end
+    local other = alife_object(id)
+    if not (IsSquad(other) and not other.__gw_released and other.online and other.position and
+        other.registered_in_simultaion == true) then return end
+    local theirs = other:get_squad_community()
+    if not human(theirs) or not game_relations.is_factions_enemies(theirs, faction) then return end
+    if level_of(other) ~= level then return end
+    if skip_cross_floor and math.abs((squad.position.y or 0) - (other.position.y or 0)) > 3.2 then return end
+    local sy, oy, py = squad.position.y or 0, other.position.y or 0, point.position.y or 0
+    if math.abs(sy - oy) > 6.5 and (math.abs(sy - py) > 5.5 or math.abs(oy - py) > 5.5) then return end
+    local count = gw_squad_roster.count(other)
+    if count <= 0 then return end
+    if belongs_to_other_point(other, point, garrison) then return end
+    local limit
+    if garrison then
+      if count > GARRISON_MAX then return end
+      limit = GARRISON_DIST
+    else
+      local occupies_point = (other.smart_id == point.id and other.current_action == 1) or
+        (sim_squad and sim_squad.holds_post and sim_squad.holds_post(other, point))
+      limit = occupies_point and FAR or NEAR
+    end
+    if other.position:distance_to_sqr(point.position) > limit ^ 2 then return end
+    if hunters_of(id) >= math.max(1, math.ceil(count / 2)) then return end
+    local distance = other.position:distance_to_sqr(squad.position)
+    if not best_distance or distance < best_distance then best, best_distance = other, distance end
+  end
+  local board = SIMBOARD and SIMBOARD.smarts and SIMBOARD.smarts[point.id]
+  for id in pairs(board and board.squads or {}) do consider(id) end
+  local by_level = sim_offline_control and sim_offline_control.squads_by_level
+  for id in pairs(by_level and level and by_level[level] or {}) do consider(id) end
+  return best
+end
+
+local function finish(squad, hunt, reason, block)
+  hunts[squad.id] = nil
+  squad.gw_hunt_return_smart = nil
+  if reason == "no contact" then
+    local strikes = no_contact_strikes[squad.id]
+    if not strikes then
+      strikes = {}
+      no_contact_strikes[squad.id] = strikes
+    end
+    local n = (strikes[hunt.enemy] or 0) + 1
+    strikes[hunt.enemy] = n
+    if block then
+      local mult = n == 1 and 1 or (n == 2 and 3 or 6)
+      blocked[squad.id] = blocked[squad.id] or {}
+      blocked[squad.id][hunt.enemy] = time_global() + RETRY_MS * mult
+    end
+  else
+    if no_contact_strikes[squad.id] then
+      no_contact_strikes[squad.id][hunt.enemy] = nil
+      if next(no_contact_strikes[squad.id]) == nil then no_contact_strikes[squad.id] = nil end
+    end
+    if block then
+      blocked[squad.id] = blocked[squad.id] or {}
+      blocked[squad.id][hunt.enemy] = time_global() + RETRY_MS
+    end
+  end
+  local point = alife_object(hunt.point)
+  printf("[squad_hunt] %s: %s after %s s, returns to %s", squad:name(), reason,
+    math.floor((time_global() - hunt.at) / 1000), IsSmart(point) and point:name() or "nothing")
+  if IsSmart(point) then
+    sim_squad.set_target(squad, point.id, false, "remnants")
+  end
+end
+
+-- Идёт ли отряд сейчас на вражеский отряд по этому правилу (доклады игроку не считают это новым приказом)
+function active(squad_id)
+  return hunts[squad_id] ~= nil
+end
+
+function order_point(squad)
+  local hunt = hunts[squad.id]
+  if hunt and (squad.assigned_target_id == hunt.enemy or squad.current_target_id == hunt.enemy) then
+    return hunt.point
+  end
+end
+
+function cancel_order(squad)
+  hunts[squad.id] = nil
+  if squad then squad.gw_hunt_return_smart = nil end
+end
+
+-- A garrison hunting remnants retains its original defensive point. Validate
+-- current orders, ownership, level and identity rather than caching the home.
+function defense_point(squad)
+  if not (ENABLED and IsSquad(squad) and squad.online and not squad.__gw_released) then return nil end
+  local hunt = hunts[squad.id]
+  if not (hunt and hunt.garrison and squad.assigned_target_id == hunt.enemy and
+      squad.current_target_id == hunt.enemy) then return nil end
+  local point, faction = alife_object(hunt.point), squad:get_squad_community()
+  if not (IsSmart(point) and point.position and faction and point.owning_faction == faction) or
+      (hunt.faction and hunt.faction ~= faction) or level_of(point) ~= level_of(squad) or
+      not enemy_of(squad, hunt.enemy, hunt.name) then return nil end
+  return point
+end
+
+-- Гарнизонные отряды, временно вышедшие на зачистку остатков у point_id: точка не должна терять владельца.
+function garrison_hunters_for_point(point_id)
+  if not (ENABLED and point_id) then return nil end
+  local out
+  for squad_id, hunt in pairs(hunts) do
+    if hunt.garrison and hunt.point == point_id then
+      local sq = alife_object(squad_id)
+      if IsSquad(sq) and not sq.__gw_released and
+          (sq.assigned_target_id == hunt.enemy or sq.current_target_id == hunt.enemy) and
+          (not hunt.faction or sq:get_squad_community() == hunt.faction) and
+          gw_squad_roster.count(sq) > 0 then
+        out = out or {}
+        out[#out + 1] = sq
+      end
+    end
+  end
+  return out
+end
+
+-- Вызывается из sim_squad.squad_on_update до squad_update: погибшую цель-отряд тот заменил бы случайной точкой.
+function update(squad)
+  if not ENABLED or not IsSquad(squad) or squad.__gw_released then return end
+  local id, tg = squad.id, time_global()
+  local hunt = hunts[id]
+  if hunt then
+    if surge_active() and not SURGE_IMMUNE[squad:get_squad_community()] then
+      return finish(squad, hunt, "surge started", true)
+    end
+    if squad.assigned_target_id ~= hunt.enemy and squad.current_target_id ~= hunt.enemy then
+      hunts[id] = nil -- другой приказ (игрок, расселение, офлайн-бой)
+      squad.gw_hunt_return_smart = nil
+      return
+    end
+    local other = enemy_of(squad, hunt.enemy, hunt.name)
+    if not other then return finish(squad, hunt, "enemy squad destroyed") end
+    if not squad.online then return finish(squad, hunt, "went offline") end
+    local point = alife_object(hunt.point)
+    if not (IsSmart(point) and point.position) then return finish(squad, hunt, "point is gone") end
+    if hunt.garrison then
+      if belongs_to_other_point(other, point, true) then
+        return finish(squad, hunt, "enemy at another point", true)
+      end
+      if not others_stay(squad, point) then
+        return finish(squad, hunt, "home point left unguarded", true)
+      end
+    end
+    -- Garrison remnants may be chased only within their home sector, even during contact.
+    -- Assaulting squads retain the wider radius of their original clearing task.
+    local limit = hunt.garrison and GARRISON_DIST or FAR + 30
+    if other.position:distance_to_sqr(point.position) > limit ^ 2 then
+      return finish(squad, hunt, "enemy left the area", true)
+    end
+    if tg - hunt.at > TIMEOUT_MS and tg - gw_squad_combat.last_combat_at(squad) > QUIET_MS then
+      return finish(squad, hunt, "no contact", true)
+    end
+    return
+  end
+  if tg < (next_check[id] or 0) then return end
+  next_check[id] = tg + CHECK_MS
+  if not eligible(squad) then return end
+  if surge_active() and not SURGE_IMMUNE[squad:get_squad_community()] then return end
+  local point, garrison = point_of(squad)
+  if not (point and point.position) or level_of(point) ~= level_of(squad) then return end
+  if garrison then next_check[id] = tg + GARRISON_CHECK_MS end
+  local faction = squad:get_squad_community()
+  local start_dist = (not garrison and point.owning_faction ~= faction) and math.min(START, 42) or START
+  if squad.position:distance_to_sqr(point.position) > start_dist ^ 2 then return end
+  if tg - gw_squad_combat.last_combat_at(squad) < QUIET_MS then return end
+  if garrison then
+    if (sim_squad and sim_squad.player_order_protected and sim_squad.player_order_protected(squad)) or
+        not others_stay(squad, point) then
+      return
+    end
+  else
+    if sim_squad and sim_squad.player_order_protected and sim_squad.player_order_protected(squad) and
+        squad.gw_order_target == point.id and point.owning_faction == faction then
+      return
+    end
+    if gw_squad_combat.gathering(squad) or
+        (settlement(point) and not (gw_squad_combat.sweep_stalled_for_hunt and
+          gw_squad_combat.sweep_stalled_for_hunt(squad, point, tg))) then
+      return -- база и поселение зачищаются по зданиям (gw_squad_combat, FIGHT.sweep); сбор перед атакой не срывается
+    end
+  end
+  local enemy = pick(squad, point, garrison, tg)
+  if not enemy then return end
+  local distance = math.floor(enemy.position:distance_to(squad.position))
+  hunts[id] = {enemy = enemy.id, name = enemy:name(), point = point.id, at = tg, garrison = garrison or nil,
+    faction = faction}
+  squad.gw_hunt_return_smart = point.id
+  gw_squad_combat.cancel_sector_watch(squad)
+  if not sim_squad.set_target(squad, enemy.id, false, "remnants") then
+    hunts[id] = nil
+    squad.gw_hunt_return_smart = nil
+    return
+  end
+  printf("[squad_hunt] %s: goes for %s (%s fighters, %s m) at %s%s", squad:name(), enemy:name(),
+    gw_squad_roster.count(enemy), distance, point:name(), garrison and ", garrison" or "")
+end
+
+local function squad_on_remove(squad)
+  if squad and squad.id then
+    hunts[squad.id], blocked[squad.id], next_check[squad.id], no_contact_strikes[squad.id] = nil, nil, nil, nil
+    for _, strikes in pairs(no_contact_strikes) do
+      strikes[squad.id] = nil
+    end
+  end
+end
+
+local function save_state(m_data)
+  m_data.gw_squad_hunt = hunts
+end
+
+local function load_state(m_data)
+  hunts = type(m_data.gw_squad_hunt) == "table" and m_data.gw_squad_hunt or {}
+  m_data.gw_squad_hunt = nil
+  local now = time_global()
+  for _, hunt in pairs(hunts) do hunt.at = now end -- time_global после загрузки начинается заново
+end
+
+function on_game_start()
+  hunts, blocked, next_check, no_contact_strikes = {}, {}, {}, {}
+  RegisterScriptCallback("squad_on_remove", squad_on_remove)
+  RegisterScriptCallback("squad_on_unregister", squad_on_remove)
+  RegisterScriptCallback("save_state", save_state)
+  RegisterScriptCallback("load_state", load_state)
+end

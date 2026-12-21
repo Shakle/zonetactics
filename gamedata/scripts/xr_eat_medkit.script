@@ -1,0 +1,163 @@
+--[[
+************************************************************
+					xr_eat_medkit
+by Alundaio original by Rulix
+************************************************************
+--]]
+local eating = {}
+local enabled = false
+
+function on_game_start()
+  local ini = ini_file("ai_tweaks\\xr_eat_medkit.ltx")
+  enabled = ini:r_bool_ex("plugin", "enable", false)
+
+  if not (enabled) then
+    ini = nil
+    return
+  end
+
+  RegisterScriptCallback("npc_on_update", npc_update)
+
+  local sect = "plugin"
+  eating.ic = ini:r_bool_ex(sect, "in_combat", false)
+  eating.oc = ini:r_bool_ex(sect, "out_combat", false)
+  eating.max_h = (ini:r_float_ex(sect, "medkit_health") or 50) / 100
+  eating.min_b = ini:r_float_ex(sect, "bandage_bleeding") or 0.2
+  eating.medkits = alun_utils.parse_list(ini, sect, "medkits")
+  eating.bandages = alun_utils.parse_list(ini, sect, "bandages")
+  eating.medkit_delay = {}
+  eating.bandage_delay = {}
+  local ranks = alun_utils.get_rank_list()
+  for k, v in ipairs(ranks) do
+    eating.medkit_delay[v] = alun_utils.parse_list(ini, v, "medkit_delay")
+    eating.bandage_delay[v] = alun_utils.parse_list(ini, v, "bandage_delay")
+  end
+  ini = nil
+end
+
+function npc_update(npc, st)
+  if not (enabled) then
+    return
+  end
+
+  if not (npc:alive()) then
+    return
+  end
+
+  if not (st.eat_medkit) then
+    st.eat_medkit = eat_medkit(npc, st)
+  else
+    local comm = npc:character_community()
+    if (comm == "trader" or comm == "zombied") then
+      return
+    end
+
+    st.eat_medkit:update(npc)
+  end
+end
+
+class "eat_medkit"
+function eat_medkit:__init(object, storage)
+  self.st = storage
+  self.rank = ranks.get_obj_rank_name(object)
+end
+
+function eat_medkit:update(npc)
+  -- Лежащего лечит xr_wounded: товарищ/игрок или его собственный таймер 90 с.
+  -- Обычная аптечка (0,7-1,5 с) не должна немедленно поднимать его, в том числе если таймер
+  -- начался ещё до ранения, а wound_manager пока не успел обновиться после попадания.
+  if npc:critically_wounded() or IsWounded(npc) or npc.health * 100 <= gw_squad_combat.wounded_health() then
+    self.stage, self.item, self.timer, self.hit_delayed, self.combat_delayed = 0, nil, nil, nil, nil
+    return
+  end
+  local stage = self.stage or 0
+  local new_medkits = eating.medkits
+  local new_bandages = eating.bandages
+
+  if (stage == 0) then
+    local enemy = npc:best_enemy()
+    local in_combat = enemy ~= nil or (gw_squad_combat and type(gw_squad_combat.fighting_now) == "function" and
+      gw_squad_combat.fighting_now(npc))
+    if (eating.oc and not eating.ic and in_combat) or (eating.ic and not eating.oc and not in_combat) then
+      self.item = nil
+      self.timer = nil
+      return
+    end
+
+    if (npc.health < eating.max_h) then
+      for i = 1, #new_medkits do
+        local medkit = npc:object(new_medkits[i])
+        if (medkit) then
+          local delays = eating.medkit_delay[self.rank] or {}
+          local d_min = tonumber(delays[1]) or 1000
+          local d_max = math.max(d_min, tonumber(delays[2]) or 1250)
+          self.timer = time_global() + math.random(d_min, d_max)
+          self.item = new_medkits[i]
+          self.stage = 1
+          return
+        end
+      end
+    end
+    if (npc.bleeding > eating.min_b) then
+      for i = 1, #new_bandages do
+        local bandage = npc:object(new_bandages[i])
+        if (bandage) then
+          local delays = eating.bandage_delay[self.rank] or {}
+          local d_min = tonumber(delays[1]) or 1000
+          local d_max = math.max(d_min, tonumber(delays[2]) or 1250)
+          self.timer = time_global() + math.random(d_min, d_max)
+          self.item = new_bandages[i]
+          self.stage = 1
+          return
+        end
+      end
+    end
+  elseif (stage == 1) then
+    if (self.timer and time_global() > self.timer) then
+      if not self.hit_delayed and type(npc.id) == "function" and
+          gw_squad_combat and type(gw_squad_combat.recently_hit) == "function" and
+          gw_squad_combat.recently_hit(npc:id(), 1200) then
+        self.hit_delayed = true
+        self.timer = time_global() + 1200
+        return
+      end
+      local in_combat = npc:best_enemy() ~= nil or (gw_squad_combat and type(gw_squad_combat.fighting_now) == "function" and
+        gw_squad_combat.fighting_now(npc))
+      if not self.combat_delayed and in_combat and move and npc:movement_type() == move.run then
+        self.combat_delayed = true
+        self.timer = time_global() + 1800
+        return
+      end
+      if (self.item) then
+        local med = npc:object(self.item)
+        if med then
+          consume_medkit(npc, med)
+        end
+        self.item = nil
+      end
+      self.hit_delayed = nil
+      self.combat_delayed = nil
+      self.stage = 0
+    end
+  end
+end
+
+function consume_medkit(npc, medkit)
+  local section = medkit:section()
+  npc:eat(medkit)
+  local ini = system_ini()
+  local time = ini:r_float_ex(section, "boost_time") or 1
+  local health_restore = ini:r_float_ex(section, "boost_health_restore") or 0
+  local bleeding_restore = ini:r_float_ex(section, "boost_bleeding_restore") or 0
+  if health_restore > 0 then
+    local cur_hp = tonumber(npc.health) or 0
+    local raw_heal = health_restore * time * 10
+    local add_hp = math.min(raw_heal, math.max(0, 0.70 - cur_hp))
+    if add_hp > 0 then
+      npc.health = add_hp
+    end
+  end
+  if bleeding_restore > 0 then
+    npc.bleeding = bleeding_restore * time * 10
+  end
+end

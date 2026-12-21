@@ -1,0 +1,448 @@
+--[[
+	scheme_type: active_section
+	author: Alundaio
+	modified_by: 
+	
+	Auto-generated point_jobs around smart_terrain bound campfires for gulag_general
+--]]
+-- TODO: Fix use_camp. It spams animations. use_camp manually set = false in add_to_binder.
+-- Need to make it independent of sr_camp.script so that it doesn't require space_restrictors
+
+evaid = 17000
+actid = 17000
+
+local used_vids = {}
+
+------------------------------------------------------------------------------------
+local alife, vector, level, mrand = alife, vector, level, math.random
+------------------------------------------------------------------------------------
+local assoc_tbl = {
+  idle = {
+    director = {"sit"},
+    listener = {
+      "sit",
+      "sit_ass",
+      "sit_knee",
+      "sit_ass_weapon",
+      "sit_ass_eat_bread",
+      "sit_ass_drink_vodka",
+      "sit_ass_drink_energy",
+      "sit_ass_eat_kolbasa"
+    }
+  },
+  harmonica = {
+    director = {"play_harmonica"},
+    listener = {
+      "sit",
+      "sit_ass",
+      "sit_knee",
+      "sit_ass_weapon",
+      "sit_ass_eat_bread",
+      "sit_ass_drink_vodka",
+      "sit_ass_drink_energy",
+      "sit_ass_eat_kolbasa"
+    }
+  },
+  guitar = {
+    director = {"play_guitar"},
+    listener = {
+      "sit",
+      "sit_ass",
+      "sit_knee",
+      "sit_ass_weapon",
+      "sit_ass_eat_bread",
+      "sit_ass_drink_vodka",
+      "sit_ass_drink_energy",
+      "sit_ass_eat_kolbasa"
+    }
+  },
+  story = {
+    director = {"sit"},
+    listener = {
+      "sit",
+      "sit_ass",
+      "sit_knee",
+      "sit_ass_weapon",
+      "sit_ass_eat_bread",
+      "sit_ass_drink_vodka",
+      "sit_ass_drink_energy",
+      "sit_ass_eat_kolbasa"
+    }
+  }
+}
+
+-----------------------------Private-----------------
+local function get_rand_vertex(npc, vo, minD, maxD)
+  local dir = vector():set(npc:position()):sub(vo:position())
+  dir = vector_rotate_y(dir, mrand(360))
+  return vo:vertex_in_direction(vo:level_vertex_id(), dir, mrand(minD, maxD))
+end
+
+-----------------------------------------------------
+
+class "evaluator_need_job"(property_evaluator)
+function evaluator_need_job:__init(storage, name)
+  super(nil, name)
+  self.st = storage
+end
+function evaluator_need_job:evaluate()
+  return xr_logic.is_active(self.object, self.st) or false
+end
+
+----------------------------------------------------------------------------------------------------------------------
+class "action_point_campfire"(action_base)
+function action_point_campfire:__init(npc_name, action_name, storage)
+  super(nil, action_name)
+  self.st = storage
+  self.st.approved_actions = {
+    "play_harmonica",
+    "play_guitar",
+    "sit",
+    "sit_ass",
+    "sit_knee",
+    "sit_ass_weapon",
+    "sit_ass_eat_bread",
+    "sit_ass_drink_vodka",
+    "sit_ass_drink_energy",
+    "sit_ass_eat_kolbasa"
+  }
+end
+
+function action_point_campfire:initialize()
+  action_base.initialize(self)
+  self.object:set_desired_position()
+  self.object:set_desired_direction()
+  self.object:set_path_type(game_object.level_path)
+end
+
+local function is_service_or_explorer(npc)
+  if not npc then
+    return false
+  end
+  if xr_conditions and type(xr_conditions.is_npc_explorer) == "function" then
+    local ok, res = pcall(xr_conditions.is_npc_explorer, nil, npc)
+    if ok and res then
+      return true
+    end
+  end
+  local sq = type(get_object_squad) == "function" and get_object_squad(npc) or nil
+  local sq_sec = sq and type(sq.section_name) == "function" and sq:section_name() or ""
+  local sec = string.lower(
+    tostring(type(npc.section) == "function" and npc:section() or "") .. "|" ..
+    tostring(type(npc.name) == "function" and npc:name() or "") .. "|" ..
+    tostring(sq_sec or "")
+  )
+  return string.find(sec, "explorer", 1, true) ~= nil or
+    string.find(sec, "trader", 1, true) ~= nil or
+    string.find(sec, "barmen", 1, true) ~= nil or
+    string.find(sec, "barman", 1, true) ~= nil or
+    string.find(sec, "mechanic", 1, true) ~= nil or
+    string.find(sec, "medik", 1, true) ~= nil or
+    string.find(sec, "medic", 1, true) ~= nil or
+    string.find(sec, "leader", 1, true) ~= nil or
+    string.find(sec, "unik", 1, true) ~= nil
+end
+
+local function campfire_reach_state(npc, condlist, d2, st)
+  local mv = xr_logic.pick_section_from_condlist(db.actor, npc, condlist)
+  if mv == "patrol" or mv == "walk" or mv == "walk_noweap" then
+    local urgent = gw_squad_combat and type(gw_squad_combat.is_urgent) == "function" and
+      gw_squad_combat.is_urgent(npc, time_global())
+    if urgent then
+      if st then st.__cp_far_run = nil end
+      mv = "assault"
+    elseif type(npc.character_community) ~= "function" or npc:character_community() ~= "zombied" then
+      if st then
+        if d2 and d2 > 12 * 12 then
+          st.__cp_far_run = true
+        elseif not d2 or d2 <= 8 * 8 then
+          st.__cp_far_run = nil
+        end
+        if st.__cp_far_run then
+          mv = "rush"
+        end
+      elseif d2 and d2 > 12 * 12 then
+        mv = "rush"
+      end
+    elseif st then
+      st.__cp_far_run = nil
+    end
+  elseif st then
+    st.__cp_far_run = nil
+  end
+  return mv
+end
+
+function action_point_campfire:activate_scheme()
+  local vid, look
+  if (self.st.smart) then
+    local fires = db.campfire_table_by_smart_names[self.st.smart]
+    if (fires and not is_empty(fires)) then
+      local campfire
+      local t = {}
+      local function create_campfire_point(pos, dir)
+        local radius = 8
+        local vertex_id = MAX_U32_TYPE_SIZE
+        local tmp_pos = vector():set(0, 0, 0)
+        while (vertex_id >= MAX_U32_TYPE_SIZE) do
+          tmp_pos.x = pos.x + dir.x * radius
+          tmp_pos.z = pos.z + dir.z * radius
+          tmp_pos.y = pos.y
+
+          vertex_id = level.vertex_id(tmp_pos)
+          if (vertex_id >= MAX_U32_TYPE_SIZE or used_vids[vertex_id]) then
+            if (radius > 1) then
+              radius = radius - 1
+              vertex_id = MAX_U32_TYPE_SIZE
+            else
+              break
+            end
+          end
+        end
+        return vertex_id
+      end
+      local smart = SIMBOARD and type(SIMBOARD.get_smart_by_name) == "function" and SIMBOARD:get_smart_by_name(self.st.smart) or
+        (xr_gulag and type(xr_gulag.get_npc_smart) == "function" and xr_gulag.get_npc_smart(self.object))
+      local smart_pos = smart and smart.position
+      local ref_pos = smart_pos or self.object:position()
+      local is_srv = is_service_or_explorer(self.object)
+      local sorted_fires = {}
+      for _, binder in pairs(fires) do
+        if (binder.object) then
+          local pos = binder.object:position()
+          if not (is_srv and smart_pos and pos:distance_to_sqr(smart_pos) > 35 ^ 2) then
+            sorted_fires[#sorted_fires + 1] = {binder = binder, pos = pos, d2 = pos:distance_to_sqr(ref_pos)}
+          end
+        end
+      end
+      table.sort(sorted_fires, function(a, b) return a.d2 < b.d2 end)
+      for _, entry in ipairs(sorted_fires) do
+        local binder = entry.binder
+        local pos = entry.pos
+        local dir = vector():set(binder.object:direction())
+        t[#t + 1] = pos
+        for i = 1, 6 do
+          vid = create_campfire_point(pos, vector_rotate_y(dir, i * 60))
+          look = pos
+          if (vid and vid < MAX_U32_TYPE_SIZE and not used_vids[vid]) then
+            break
+          end
+        end
+        if (vid and vid < MAX_U32_TYPE_SIZE and not used_vids[vid]) then
+          break
+        end
+      end
+
+      -- fallback no camp or all space is taken
+      if (vid == nil or vid >= MAX_U32_TYPE_SIZE or used_vids[vid]) and #t > 0 then
+        local pos = t[math.random(#t)]
+        vid = alun_utils.find_random_cover(self.object, pos, 5, 15)
+        look = pos
+      end
+    end
+  end
+
+  -- fallback if no campfires
+  if (vid == nil or vid >= MAX_U32_TYPE_SIZE or used_vids[vid]) then
+    local smart = self.st.smart and SIMBOARD:get_smart_by_name(self.st.smart) or xr_gulag.get_npc_smart(self.object)
+    local pos = smart and smart.position or self.object:position()
+    vid = alun_utils.find_random_cover(self.object, pos, 5, 15)
+    look = pos
+  end
+
+  self.st.signals = {}
+  self.st.look_position = look
+  self.st.vid = utils.send_to_nearest_accessible_vertex(self.object, vid or self.object:level_vertex_id())
+  self.st.__cp_far_run = nil
+  local vpos = self.st.vid and utils and type(utils.level_vertex_position) == "function" and
+    utils.level_vertex_position(self.st.vid) or nil
+  local d2 = vpos and self.object and type(self.object.position) == "function" and
+    self.object:position():distance_to_sqr(vpos) or nil
+  state_mgr.set_state(self.object, campfire_reach_state(self.object, self.st.reach_movement, d2, self.st))
+
+  used_vids[self.st.vid] = true
+end
+
+function action_point_campfire:execute()
+  action_base.execute(self)
+
+  if not (self.st.vid) then
+    return
+  end
+
+  local npc = self.object
+  local vpos = utils.level_vertex_position(self.st.vid)
+  local d2 = vpos and npc:position():distance_to_sqr(vpos)
+  local arrived = npc:level_vertex_id() == self.st.vid or
+    (self.st.at_vid and d2 and d2 <= 0.75 ^ 2) or
+    (d2 and d2 <= 0.35 ^ 2)
+  if not arrived then
+    self.st.at_vid = nil
+    if (npc:path_type() ~= game_object.level_path) then
+      npc:set_path_type(game_object.level_path)
+    end
+    self.st.vid = utils.send_to_nearest_accessible_vertex(npc, self.st.vid, "xr_campfire_point")
+    state_mgr.set_state(npc, campfire_reach_state(npc, self.st.reach_movement, d2, self.st))
+    return
+  end
+  self.st.at_vid = true
+  self.st.__cp_far_run = nil
+
+  local state = state_mgr.get_state(self.object)
+  local camp = sr_camp.get_or_create_smart_camp and sr_camp.get_or_create_smart_camp(npc, npc:position()) or
+    sr_camp.get_current_camp(npc:position())
+  if (camp) then
+    if (self.st.use_camp == true and state ~= "sleep" and state ~= "sleep_sit") then
+      if self.st.camp and not rawequal(self.st.camp, camp) then
+        self.st.camp:unregister_npc(npc:id())
+      end
+      if not rawequal(self.st.camp, camp) then
+        self.st.camp = camp
+        camp:register_npc(npc:id())
+      end
+      self.in_camp = true
+    elseif (self.st.use_camp ~= true or state == "sleep" or state == "sleep_sit") then
+      if (self.in_camp) then
+        camp:unregister_npc(npc:id())
+        self.in_camp = nil
+        self.st.camp = nil
+      end
+    end
+  elseif (self.in_camp == true) then
+    if self.st.camp then
+      self.st.camp:unregister_npc(npc:id())
+    end
+    self.in_camp = nil
+    self.st.camp = nil
+  end
+
+  if (self.st.camp) then
+    if (self.st.use_camp ~= true or state == "sleep" or state == "sleep_sit") then
+      self.st.camp:unregister_npc(npc:id())
+      self.st.camp = nil
+      self.in_camp = nil
+    elseif sr_camp.tick_camp_if_virtual then
+      sr_camp.tick_camp_if_virtual(self.st.camp)
+    end
+  elseif (self.st.use_camp and state ~= "sleep" and state ~= "sleep_sit" and not self.st.camp_checked) then
+    self.st.camp_checked = true
+    local camp2 = sr_camp.get_or_create_smart_camp and sr_camp.get_or_create_smart_camp(npc, npc:position()) or
+      sr_camp.get_current_camp(npc:position())
+    if (camp2) then
+      self.st.camp = camp2
+      camp2:register_npc(npc:id())
+      self.in_camp = true
+    end
+  end
+
+  local tg = time_global()
+
+  if (not self.st.camp and self.st.sound_idle) then
+    self.st.__sound_idle = self.st.__sound_idle or tg + mrand(10000, 30000)
+
+    if (tg > self.st.__sound_idle) then
+      xr_sound.set_sound_play(self.object:id(), self.st.sound_idle)
+      self.st.__sound_idle = nil
+    end
+  end
+
+  local anm = self:get_camp_action() or xr_logic.pick_section_from_condlist(db.actor, self.object, self.st.anm)
+  state_mgr.set_state(self.object, anm, nil, nil, {look_position = self.st.look_position})
+end
+
+function action_point_campfire:get_camp_action()
+  if not (self.st.camp) then
+    return
+  end
+
+  local camp_action, is_director = self.st.camp:get_camp_action(self.object:id())
+  if not (camp_action) then
+    return
+  end
+
+  if (self.current_action and self.current_action ~= "play_guitar" and self.current_action ~= "play_harmonica") then
+    self.__dtimer = not self.__dtimer and time_global() + math.random(10000, 15000) or self.__dtimer
+    if (time_global() < self.__dtimer) then
+      return
+    end
+    self.__dtimer = time_global() + math.random(10000, 15000)
+  end
+
+  local role = is_director and "director" or "listener"
+  local tbl = assoc_tbl and assoc_tbl[camp_action] and assoc_tbl[camp_action][role]
+
+  self.current_action = tbl and tbl[mrand(#tbl)] or "trans_0"
+
+  return self.current_action
+end
+
+function action_point_campfire:finalize()
+  action_base.finalize(self)
+  if (self.st.camp) then
+    self.st.camp:unregister_npc(self.object:id())
+  end
+  self.st.camp_checked = nil
+  self.st.at_vid = nil
+  self.st.__cp_far_run = nil
+  self.__dtimer = nil
+  if (self.st.vid) then
+    used_vids[self.st.vid] = nil
+  end
+end
+
+function action_point_campfire:position_riched()
+  return self.cover_position:distance_to_sqr(self.object:position()) <= 0.4
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- binder
+----------------------------------------------------------------------------------------------------------------------
+function set_scheme(npc, ini, scheme, section, gulag_name)
+  local st = xr_logic.assign_storage_and_bind(npc, ini, "campfire_point", section, temp)
+  st.logic = xr_logic.cfg_get_switch_conditions(ini, section, npc)
+
+  st.sound_idle = ini:r_string_ex(section, "sound_idle")
+  st.smart = ini:r_string_ex(section, "smart")
+  st.anm = xr_logic.parse_condlist(npc, "anim", "anim", ini:r_string_ex(section, "anim") or "hide")
+  st.reach_movement =
+    xr_logic.parse_condlist(
+    npc,
+    "reach_movement",
+    "reach_movement",
+    ini:r_string_ex(section, "reach_movement") or "patrol"
+  )
+
+  local use_camp = xr_logic.parse_condlist(npc, "use_camp", "use_camp", ini:r_string_ex(section, "use_camp") or "true")
+  st.use_camp = xr_logic.pick_section_from_condlist(db.actor, npc, use_camp) == "true"
+end
+
+function add_to_binder(npc, ini, scheme, section, storage)
+  local wp = world_property
+  local manager = npc:motivation_action_manager()
+
+  manager:add_evaluator(evaid, evaluator_need_job(storage, "need_cover"))
+
+  local action = action_point_campfire(npc, "action_point_campfire", storage)
+  action:add_precondition(wp(evaid, true))
+  action:add_effect(wp(evaid, false))
+  action:add_effect(wp(xr_evaluators_id.state_mgr + 4, false))
+
+  manager:add_action(actid, action)
+
+  xr_logic.subscribe_action_for_events(npc, storage, action)
+
+  action:add_precondition(wp(stalker_ids.property_alive, true))
+  action:add_precondition(wp(stalker_ids.property_danger, false))
+
+  action:add_precondition(wp(stalker_ids.property_enemy, false))
+  action:add_precondition(wp(stalker_ids.property_anomaly, false))
+  action:add_precondition(wp(xr_evaluators_id.sidor_wounded_base, false))
+  if modules and modules.add_common_precondition then
+    modules.add_common_precondition(scheme, action)
+  end
+
+  action = manager:action(xr_actions_id.alife)
+  action:add_precondition(wp(evaid, false))
+  action = manager:action(xr_actions_id.state_mgr + 2)
+  action:add_precondition(wp(evaid, false))
+end

@@ -1,0 +1,624 @@
+--' ОРУЖИЕ
+function effective_best_weapon(npc)
+  if not npc then return nil end
+  if gw_squad_combat and type(gw_squad_combat.rpg_backup_weapon) == "function" then
+    local bak = gw_squad_combat.rpg_backup_weapon(npc)
+    if bak then return bak end
+  end
+  return type(npc.best_weapon) == "function" and npc:best_weapon() or nil
+end
+
+--' Соответствует ли состояние оружия требуемому
+class "eva_state_mgr_weapon"(property_evaluator)
+function eva_state_mgr_weapon:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function eva_state_mgr_weapon:evaluate()
+  --alun_utils.debug_write("eva_state_mgr_weapon")
+  local weapon = state_lib.states[self.st.target_state].weapon
+  if not weapon then
+    return true
+  end
+
+  local activeitem = self.object:active_item()
+  if (activeitem == nil) and (weapon == "none" or weapon == "drop" or weapon == "strapped") then
+    return true
+  end
+
+  if weapon == "none" and activeitem ~= nil and
+      type(self.object.wounded) == "function" and self.object:wounded() == true then
+    local sd = state_lib.states[self.st.target_state]
+    if sd and type(sd.animation) == "string" and
+        (sd.animation:find("^wounded") ~= nil or sd.animation:find("^prisoner") ~= nil) then
+      return true
+    end
+  end
+
+  local bestweapon = effective_best_weapon(self.object)
+  if not (bestweapon) then
+    return false
+  end
+
+  if not (activeitem and activeitem:id() == bestweapon:id()) then
+    return false
+  end
+
+  if (weapon == "strapped") then
+    if (state_mgr_weapon.strappable_weapon(bestweapon)) then
+      if (self.object:weapon_strapped() and self.object:is_weapon_going_to_be_strapped(bestweapon)) then
+        return true
+      end
+    end
+    return false
+  end
+
+  if (weapon == "unstrapped" or weapon == "fire" or weapon == "sniper_fire") then
+    if (not self.object:is_weapon_going_to_be_strapped(bestweapon) and self.object:weapon_unstrapped()) then
+      return true
+    end
+  end
+
+  return false
+end
+--' Лочим ли мы все это для оружия или нет?
+class "eva_state_mgr_weapon_locked"(property_evaluator)
+function eva_state_mgr_weapon_locked:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+
+function weapon_locked(npc)
+  --alun_utils.debug_write("weapon_locked")
+  local bw = npc:active_item()
+  if not (bw) then
+    return false
+  end
+
+  if not (IsWeapon(bw)) then
+    return false
+  end
+
+  local s = bw:get_state()
+  if (s == 2 or s == 3 or s == 12 or s == 13) then
+    return true -- showing, hiding, or firing (HudItem.h / Weapon.h)
+  end
+
+  local weapon_strapped = npc:weapon_strapped()
+  local weapon_unstrapped = npc:weapon_unstrapped()
+
+  if not (weapon_unstrapped or weapon_strapped) then
+    return false
+  end
+
+  if (npc:is_weapon_going_to_be_strapped(bw)) and (not weapon_strapped or weapon_unstrapped) then
+    return true
+  end
+
+  return false
+end
+
+function eva_state_mgr_weapon_locked:evaluate()
+  return weapon_locked(self.object)
+end
+
+--' Необходимо ли повесить оружие на спину
+class "eva_state_mgr_weapon_strapped"(property_evaluator)
+function eva_state_mgr_weapon_strapped:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function eva_state_mgr_weapon_strapped:evaluate()
+  return state_lib.states[self.st.target_state].weapon == "strapped"
+end
+--' Висит ли уже оружие на спине
+class "eva_state_mgr_weapon_strapped_now"(property_evaluator)
+function eva_state_mgr_weapon_strapped_now:__init(name)
+  super(nil, name)
+end
+function eva_state_mgr_weapon_strapped_now:evaluate()
+  local best_weapon = effective_best_weapon(self.object)
+  if not (best_weapon) then
+    return true
+  end
+
+  if not IsWeapon(best_weapon) then
+    return true
+  end
+
+  return (not strappable_weapon(best_weapon) and self.object:active_item() == nil) or
+    (self.object:is_weapon_going_to_be_strapped(best_weapon) and self.object:weapon_strapped())
+end
+
+--' Необходимо ли держать оружие в руках
+class "eva_state_mgr_weapon_unstrapped"(property_evaluator)
+function eva_state_mgr_weapon_unstrapped:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function eva_state_mgr_weapon_unstrapped:evaluate()
+  return state_lib.states[self.st.target_state].weapon == "unstrapped" or
+    state_lib.states[self.st.target_state].weapon == "fire" or
+    state_lib.states[self.st.target_state].weapon == "sniper_fire"
+end
+--' Держит ли уже он оружие в руках
+class "eva_state_mgr_weapon_unstrapped_now"(property_evaluator)
+function eva_state_mgr_weapon_unstrapped_now:__init(name)
+  super(nil, name)
+end
+function eva_state_mgr_weapon_unstrapped_now:evaluate()
+  local active_item = self.object:active_item()
+  if not (active_item) then
+    return false
+  end
+
+  local best_weapon = effective_best_weapon(self.object)
+  if not (best_weapon) then
+    return false
+  end
+
+  return active_item:id() == best_weapon:id() and
+    (not self.object:is_weapon_going_to_be_strapped(best_weapon) and self.object:weapon_unstrapped())
+end
+
+--' Необходимо ли спрятать оружие вообще
+class "eva_state_mgr_weapon_none"(property_evaluator)
+function eva_state_mgr_weapon_none:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function eva_state_mgr_weapon_none:evaluate()
+  return state_lib.states[self.st.target_state].weapon == "none"
+end
+--' Спрятано ли оружие вообще.
+class "eva_state_mgr_weapon_none_now"(property_evaluator)
+function eva_state_mgr_weapon_none_now:__init(name)
+  super(nil, name)
+end
+function eva_state_mgr_weapon_none_now:evaluate()
+  return self.object:active_item() == nil
+end
+
+--' Необходимо ли бросить оружие
+class "eva_state_mgr_weapon_drop"(property_evaluator)
+function eva_state_mgr_weapon_drop:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function eva_state_mgr_weapon_drop:evaluate()
+  return state_lib.states[self.st.target_state].weapon == "drop"
+end
+
+--' Необходимо ли стрелять
+class "eva_state_mgr_weapon_fire"(property_evaluator)
+function eva_state_mgr_weapon_fire:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function eva_state_mgr_weapon_fire:evaluate()
+  return state_lib.states[self.st.target_state].weapon == "fire" or
+    state_lib.states[self.st.target_state].weapon == "sniper_fire"
+end
+
+--' Достать оружие
+class "act_state_mgr_weapon_unstrapp"(action_base)
+function act_state_mgr_weapon_unstrapp:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function act_state_mgr_weapon_unstrapp:initialize()
+  action_base.initialize(self)
+  --printf("act_state_mgr_weapon_unstrapp %s",self.object:name())
+  local wpn = get_weapon(self.object, self.st.target_state)
+  if not (wpn) then
+    return
+  end
+  SendScriptCallback("npc_on_weapon_unstrapped", self.object, wpn)
+  self.object:set_item(get_idle_state(self.st.target_state), wpn)
+end
+function act_state_mgr_weapon_unstrapp:execute()
+  action_base.execute(self)
+end
+function act_state_mgr_weapon_unstrapp:finalize()
+  action_base.finalize(self)
+end
+
+--' Спрятать оружие
+class "act_state_mgr_weapon_strapp"(action_base)
+function act_state_mgr_weapon_strapp:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function act_state_mgr_weapon_strapp:initialize()
+  action_base.initialize(self)
+  local weap = get_weapon(self.object, self.st.target_state)
+  --' printf("weapon is: %s movement type is: %s", tostring(weap), tostring(self.object:movement_type()))
+  if (weap and strappable_weapon(weap)) then
+    self.object:set_item(object.strap, weap)
+    SendScriptCallback("npc_on_weapon_strapped", self.object, weap)
+  else
+    self.object:set_item(object.idle, nil)
+  end
+end
+function act_state_mgr_weapon_strapp:execute()
+  action_base.execute(self)
+end
+function act_state_mgr_weapon_strapp:finalize()
+  action_base.finalize(self)
+end
+
+--' убрать оружие
+class "act_state_mgr_weapon_none"(action_base)
+function act_state_mgr_weapon_none:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function act_state_mgr_weapon_none:initialize()
+  action_base.initialize(self)
+  self.object:set_item(object.idle, nil)
+  self.__retry_at = type(time_global) == "function" and (time_global() + 250) or 0
+end
+function act_state_mgr_weapon_none:execute()
+  action_base.execute(self)
+  if type(self.object.active_item) == "function" and self.object:active_item() ~= nil then
+    local tg = type(time_global) == "function" and time_global() or 0
+    if tg >= (self.__retry_at or 0) then
+      self.__retry_at = tg + 250
+      self.object:set_item(object.idle, nil)
+    end
+  end
+end
+function act_state_mgr_weapon_none:finalize()
+  action_base.finalize(self)
+end
+
+--' бросить оружие
+class "act_state_mgr_weapon_drop"(action_base)
+function act_state_mgr_weapon_drop:__init(name, st)
+  super(nil, name)
+  self.st = st
+end
+function act_state_mgr_weapon_drop:initialize()
+  action_base.initialize(self)
+  local weap = get_weapon(self.object, self.st.target_state)
+  if (weap and strappable_weapon(weap)) then
+    --self.object:set_item(object.drop, weap)
+    death_manager.set_weapon_drop_condition(self.object, weap)
+    SendScriptCallback("npc_on_weapon_drop", self.object, weap)
+  else
+    self.object:set_item(object.idle, nil)
+  end
+end
+function act_state_mgr_weapon_drop:execute()
+  action_base.execute(self)
+end
+function act_state_mgr_weapon_drop:finalize()
+  action_base.finalize(self)
+end
+
+function get_idle_state(target_state)
+  if
+    state_lib.states[target_state].mental == anim.danger and state_lib.states[target_state].movement == move.stand and
+      state_lib.states[target_state].animation == nil
+   then
+    return object.aim1
+  else
+    return object.idle
+  end
+end
+
+function get_weapon(obj, target_state)
+  return state_lib.states[target_state].weapon_slot and obj:item_in_slot(state_lib.states[target_state].weapon_slot) or
+    effective_best_weapon(obj)
+end
+
+function strappable_weapon(obj)
+  return system_ini():r_string_ex(obj:section(), "strap_bone0") ~= nil
+end
+
+local state_queue_params = {
+  barricade_0_attack = {5, 300, 0},
+  barricade_1_attack = {5, 300, 0},
+  barricade_2_attack = {5, 300, 0},
+  barricade_3_attack = {5, 300, 0},
+  cover_left_attack = {4, 830, 0},
+  cover_right_attack = {4, 830, 0},
+  cover_up_attack = {4, 830, 0},
+  bloodsucker_panic = {30, 100, 0}
+}
+
+local fq_section_cache = {}
+
+local function resolve_queue_section(npc, ini)
+  local npc_sec = npc and type(npc.section) == "function" and npc:section() or nil
+  if type(npc_sec) == "string" and npc_sec ~= "" then
+    local cached = fq_section_cache[npc_sec]
+    if cached ~= nil then
+      if cached ~= false and ini:section_exist(cached) then
+        return cached
+      end
+      return "fire_queue_params"
+    end
+    if type(ini.r_string_ex) == "function" then
+      local sec = ini:r_string_ex(npc_sec, "fire_queue_section")
+      if type(sec) == "string" and sec ~= "" then
+        fq_section_cache[npc_sec] = sec
+        if ini:section_exist(sec) then
+          return sec
+        end
+        return "fire_queue_params"
+      end
+      fq_section_cache[npc_sec] = false
+    end
+  end
+  return "fire_queue_params"
+end
+
+local function read_queue_int(ini, sec, key, default_val)
+  local v
+  if type(ini.r_float_ex) == "function" then
+    v = ini:r_float_ex(sec, key)
+  elseif type(ini.r_u32) == "function" and (type(ini.line_exist) ~= "function" or ini:line_exist(sec, key)) then
+    v = ini:r_u32(sec, key)
+  elseif type(ini.r_string_ex) == "function" then
+    v = tonumber(ini:r_string_ex(sec, key))
+  end
+  return tonumber(v) or default_val
+end
+
+local function weapon_has_full_auto(bw, ini)
+  local sec = bw and type(bw.section) == "function" and bw:section() or ""
+  if sec == "" then
+    return false
+  end
+  local cfg = ini or (type(system_ini) == "function" and system_ini() or nil)
+  if not cfg then
+    return false
+  end
+  local fm = nil
+  if type(cfg.r_string_ex) == "function" then
+    fm = cfg:r_string_ex(sec, "fire_modes")
+  elseif type(cfg.r_string) == "function" and type(cfg.line_exist) == "function" and cfg:line_exist(sec, "fire_modes") then
+    fm = cfg:r_string(sec, "fire_modes")
+  end
+  if type(fm) ~= "string" or fm == "" then
+    return false
+  end
+  local clean = fm:gsub(";.*$", "")
+  for tok in clean:gmatch("[^,%s]+") do
+    if tok == "-1" then
+      return true
+    end
+  end
+  return false
+end
+
+local function weapon_queue_prefix(bw, ini)
+  local prefix = nil
+  if gw_squad_tactics and type(gw_squad_tactics.weapon_kind) == "function" then
+    local kind = gw_squad_tactics.weapon_kind(bw)
+    if kind == "pistol" then return "pstl_" end
+    if kind == "shotgun" then return "shtg_" end
+    if kind == "rpg" then return "snp_" end
+    if kind == "sniper" then prefix = "snp_" end
+    if kind == "lmg" then return "mchg_" end
+    if kind == "smg" or kind == "rifle" then return "auto_" end
+  end
+  if not prefix then
+    local cid = type(bw.clsid) == "function" and bw:clsid() or nil
+    if cid and clsid then
+      if cid == clsid.wpn_pm or cid == clsid.wpn_pm_s or cid == clsid.wpn_hpsa or cid == clsid.wpn_hpsa_s or
+          cid == clsid.wpn_walther or cid == clsid.wpn_walther_s or cid == clsid.wpn_usp45 or cid == clsid.wpn_usp45_s or
+          cid == clsid.wpn_fort or cid == clsid.wpn_fort_s then
+        return "pstl_"
+      end
+      if cid == clsid.wpn_shotgun or cid == clsid.wpn_shotgun_s or
+          cid == clsid.wpn_auto_shotgun or cid == clsid.wpn_auto_shotgun_s or
+          cid == clsid.wpn_bm16 or cid == clsid.wpn_bm16_s then
+        return "shtg_"
+      end
+      if cid == clsid.wpn_rg6 or cid == clsid.wpn_rg6_s or cid == clsid.wpn_rpg7 or cid == clsid.wpn_rpg7_s then
+        return "snp_"
+      end
+      if cid == clsid.wpn_svd or cid == clsid.wpn_svd_s or cid == clsid.wpn_svu or cid == clsid.wpn_svu_s or
+          cid == clsid.wpn_vintorez or cid == clsid.wpn_vintorez_s then
+        prefix = "snp_"
+      end
+    end
+  end
+  local sec = type(bw.section) == "function" and bw:section() or ""
+  if not prefix and sec ~= "" and ini and type(ini.r_string_ex) == "function" then
+    local cfg_kind = ini:r_string_ex(sec, "kind")
+    if cfg_kind == "w_pistol" then return "pstl_" end
+    if cfg_kind == "w_shotgun" then return "shtg_" end
+    if cfg_kind == "w_explosive" then return "snp_" end
+    if cfg_kind == "w_sniper" then prefix = "snp_" end
+    if cfg_kind == "w_smg" or cfg_kind == "w_rifle" then return "auto_" end
+  end
+  if not prefix and sec ~= "" then
+    if sec:find("wpn_pk", 1, true) or sec:find("wpn_rpk", 1, true) or sec:find("m249", 1, true) or
+        sec:find("m240", 1, true) or sec:find("wpn_m60", 1, true) or sec:find("wpn_rpd", 1, true) or
+        sec:find("wpn_dp27", 1, true) or sec:find("xm250", 1, true) or sec:find("wpn_m134", 1, true) then
+      return "mchg_"
+    end
+    if sec:find("wpn_rpg7", 1, true) then
+      return "snp_"
+    end
+    if sec:find("wpn_svu", 1, true) or sec:find("wpn_svd", 1, true) or sec:find("wpn_sv98", 1, true) or
+        sec:find("wpn_awm", 1, true) or sec:find("wpn_wa2000", 1, true) or sec:find("wpn_g3sg1", 1, true) or
+        sec:find("wpn_vpo101", 1, true) or sec:find("vintorez", 1, true) or sec:find("wpn_vss", 1, true) or
+        sec:find("wpn_mk14", 1, true) or sec:find("wpn_mjolnir", 1, true) then
+      prefix = "snp_"
+    elseif sec:find("wpn_aa12", 1, true) or sec:find("wpn_usas12", 1, true) or sec:find("wpn_vepr", 1, true) or
+        sec:find("wpn_vr80", 1, true) or sec:find("shotgun", 1, true) or sec:find("wpn_toz", 1, true) or
+        sec:find("wpn_bm16", 1, true) then
+      return "shtg_"
+    elseif sec:find("pistol", 1, true) or sec:find("wpn_pm", 1, true) or sec:find("wpn_fort", 1, true) then
+      return "pstl_"
+    end
+  end
+  if prefix == "snp_" then
+    if weapon_has_full_auto(bw, ini) then
+      return "auto_"
+    end
+    return "snp_"
+  end
+  return "auto_"
+end
+
+local function target_queue_distance(npc, st_npc)
+  local npos = type(npc.position) == "function" and npc:position() or nil
+  if not npos then
+    return 20
+  end
+  local tgt_pos = nil
+  local sm = st_npc and st_npc.state_mgr
+  if sm and sm.look_position then
+    tgt_pos = sm.look_position
+  else
+    local tobj = nil
+    local lid = sm and (sm.look_object or sm.gw_fire_target_id) or nil
+    if type(lid) == "number" then
+      tobj = (lid == 0 and db and db.actor) or (db and db.storage and db.storage[lid] and db.storage[lid].object) or
+        (level and type(level.object_by_id) == "function" and level.object_by_id(lid)) or nil
+    elseif type(lid) == "userdata" or type(lid) == "table" then
+      tobj = lid
+    end
+    if not tobj and type(npc.best_enemy) == "function" then
+      tobj = npc:best_enemy()
+    end
+    if tobj and type(tobj.position) == "function" then
+      tgt_pos = tobj:position()
+    end
+  end
+  if tgt_pos then
+    local dx = (npos.x or 0) - (tgt_pos.x or 0)
+    local dy = (npos.y or 0) - (tgt_pos.y or 0)
+    local dz = (npos.z or 0) - (tgt_pos.z or 0)
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+  end
+  return 20
+end
+
+local function restore_old_aim_time(npc, st_npc, bw)
+  if not (st_npc and st_npc.old_aim_time ~= nil) then
+    return
+  end
+  bw = bw or effective_best_weapon(npc)
+  if bw then
+    local saved_id = st_npc.old_aim_time_wpn_id
+    local bw_id = type(bw.id) == "function" and bw:id() or nil
+    if saved_id == nil or (bw_id ~= nil and bw_id == saved_id) then
+      if type(npc.aim_time) == "function" then
+        npc:aim_time(bw, st_npc.old_aim_time)
+      end
+    end
+  end
+  st_npc.old_aim_time = nil
+  st_npc.old_aim_time_wpn_id = nil
+end
+
+local function apply_aim_time_override(npc, st_npc, weap, aim_val)
+  if aim_val ~= nil then
+    weap = weap or effective_best_weapon(npc)
+    if weap and type(npc.aim_time) == "function" then
+      local weap_id = type(weap.id) == "function" and weap:id() or nil
+      if st_npc and st_npc.old_aim_time ~= nil and st_npc.old_aim_time_wpn_id ~= nil and
+          weap_id ~= nil and st_npc.old_aim_time_wpn_id ~= weap_id then
+        st_npc.old_aim_time = nil
+        st_npc.old_aim_time_wpn_id = nil
+      end
+      local old_aim_time = npc:aim_time(weap)
+      if old_aim_time ~= aim_val then
+        if st_npc and st_npc.old_aim_time == nil then
+          st_npc.old_aim_time = old_aim_time
+          st_npc.old_aim_time_wpn_id = weap_id
+        end
+        npc:aim_time(weap, aim_val)
+      end
+    end
+  elseif st_npc and st_npc.old_aim_time ~= nil then
+    restore_old_aim_time(npc, st_npc, weap)
+  end
+end
+
+function get_queue_params(npc, st, override)
+  local st_npc = db and db.storage and db.storage[npc:id()] or nil
+  local anim_key = st and st.animation
+  if override ~= nil and (anim_key == nil or state_queue_params[anim_key] == nil) and type(system_ini) == "function" then
+    local ini = system_ini()
+    if ini and type(ini.section_exist) == "function" then
+      local fq_sec = resolve_queue_section(npc, ini)
+      if ini:section_exist(fq_sec) then
+        local bw = effective_best_weapon(npc)
+        local has_sec = bw and type(bw.section) == "function" and bw:section() ~= nil and bw:section() ~= ""
+        local has_cid = bw and type(bw.clsid) == "function" and bw:clsid() ~= nil
+        if has_sec or has_cid then
+          apply_aim_time_override(npc, st_npc, bw, override[3])
+          local prefix = weapon_queue_prefix(bw, ini)
+          local dist = target_queue_distance(npc, st_npc)
+          local band = (dist < 15 and "close") or (dist < 30 and "medium") or "far"
+          local wpn_id = type(bw.id) == "function" and bw:id() or nil
+          local tg = type(time_global) == "function" and time_global() or 0
+          local firing_now = type(bw.get_state) == "function" and bw:get_state() == 12
+          local cache = st_npc and st_npc._fq_cache or nil
+          if cache and cache.wpn_id == wpn_id then
+            if firing_now then
+              cache.firing = true
+              return cache.size, cache.interval
+            end
+            cache.firing = false
+            if cache.prefix == prefix and cache.band == band and cache.sec == fq_sec and
+                tg >= (cache.rolled_tg or 0) and tg < cache.until_tg then
+              return cache.size, cache.interval
+            end
+          end
+          local min_s = read_queue_int(ini, fq_sec, prefix .. "min_queue_size_" .. band, 3)
+          local max_s = math.max(min_s, read_queue_int(ini, fq_sec, prefix .. "max_queue_size_" .. band, min_s))
+          local min_i = read_queue_int(ini, fq_sec, prefix .. "min_queue_interval_" .. band, 200)
+          local max_i = math.max(min_i, read_queue_int(ini, fq_sec, prefix .. "max_queue_interval_" .. band, min_i))
+          local q_size = math.random(min_s, max_s)
+          local q_int = math.random(min_i, max_i)
+          if st_npc then
+            local ttl = (q_size * 110) + (q_int > 0 and q_int or 250)
+            if cache then
+              cache.wpn_id = wpn_id
+              cache.prefix = prefix
+              cache.band = band
+              cache.sec = fq_sec
+              cache.size = q_size
+              cache.interval = q_int
+              cache.rolled_tg = tg
+              cache.until_tg = tg + ttl
+              cache.firing = firing_now
+            else
+              st_npc._fq_cache = {
+                wpn_id = wpn_id,
+                prefix = prefix,
+                band = band,
+                sec = fq_sec,
+                size = q_size,
+                interval = q_int,
+                rolled_tg = tg,
+                until_tg = tg + ttl,
+                firing = firing_now
+              }
+            end
+          end
+          return q_size, q_int
+        end
+      end
+    end
+  end
+
+  local a = (anim_key ~= nil and state_queue_params[anim_key]) or override
+  if a ~= nil then
+    apply_aim_time_override(npc, st_npc, nil, a[3])
+    return a[1], a[2]
+  end
+  if st_npc then
+    st_npc._fq_cache = nil
+  end
+  restore_old_aim_time(npc, st_npc)
+  return 3, 1000
+end

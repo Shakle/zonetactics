@@ -1,0 +1,429 @@
+local armament_table = {}
+local ignore_table = {}
+
+FILE_NAME = "misc\\armament\\%s.ltx"
+FILE_CUSTOM_NAME = "misc\\armament\\custom\\%s.ltx"
+
+function getFilePath(faction)
+  -- Prefer the per-faction custom armament file when it exists; otherwise fall
+  -- back to the default. Note: config_file_exists returns a boolean, so the old
+  -- `is_file_custom_exist ~= nil` check was always true (a boolean is never nil)
+  -- and would resolve to the custom path even when the file was missing.
+  local custom_path = strformat(FILE_CUSTOM_NAME, faction)
+  if config_file_exists(custom_path) then
+    return custom_path
+  end
+  return strformat(FILE_NAME, faction)
+end
+
+local function spawn_wpn(section, npc, item, faction)
+  local ini = system_ini()
+  local wpn_section = section
+
+  if string.find(section, "|") then
+    local tbl = alun_utils.split(section, "|")
+    wpn_section = tbl[1]
+  end
+
+  if not wpn_section or not ini:section_exist(wpn_section) then
+    utils.error("Section is not exist: [%s] faction: %s, section: %s", wpn_section, faction, item.section)
+    return false
+  end
+
+  if wpn_section then
+    utils.spawn_item(wpn_section, npc)
+  else
+    wpn_section = "wpn_abakan_n"
+    utils.spawn_item(wpn_section, npc)
+    utils.error("ERROR: Can not detect weapon for spawn. faction: %s, section: %s", faction, item.section)
+  end
+
+  local ammo_class = alun_utils.parse_list(ini, wpn_section, "ammo_class")
+  if item.use_ap_ammo == 1 then
+    local ap_ammo = utils.find_ap_ammo(ammo_class)
+
+    if ap_ammo then
+      utils.spawn_item(ap_ammo, npc)
+    else
+      utils.spawn_item(ammo_class[1], npc)
+    end
+  else
+    utils.spawn_item(ammo_class[1], npc)
+  end
+
+  if item.silencer == 1 then
+    local silencer_name = alun_utils.parse_list(ini, wpn_section, "silencer_name")
+    local silencer_status = alun_utils.parse_list(ini, wpn_section, "silencer_status")
+    if tonumber(silencer_status[1]) == 2 and silencer_name[1] and ini:section_exist(silencer_name[1]) then
+      utils.spawn_item(silencer_name[1], npc)
+    end
+  end
+
+  local has_explicit_scope = false
+  if string.find(section, "|") then
+    local tbl = alun_utils.split(section, "|")
+    for i = 2, #tbl do
+      local sect = tbl[i]
+      if sect and ini:section_exist(sect) then
+        local addon_type = ini:r_string_ex(sect, "addon_type")
+        local repair_type = ini:r_string_ex(sect, "repair_type")
+        if ini:line_exist(sect, "scope_texture") or
+            addon_type == "base_scope" or addon_type == "colim_scope" or
+            addon_type == "scope" or addon_type == "optic" or
+            repair_type == "scope" then
+          has_explicit_scope = true
+          break
+        end
+      end
+    end
+  end
+
+  local scope_want = item.scope == 1
+  if faction ~= "zombied" and not has_explicit_scope and not scope_want and item.scope ~= -1 and ranks and ranks.get_obj_rank_name then
+    local scope_rates = {professional = 25, veteran = 35, expert = 45, master = 55, legend = 55, leader = 55}
+    local chance = scope_rates[ranks.get_obj_rank_name(npc)]
+    if chance and math.random(100) <= chance then
+      scope_want = true
+    end
+  end
+  if scope_want and not has_explicit_scope then
+    local scope_status = alun_utils.parse_list(ini, wpn_section, "scope_status")
+    if tonumber(scope_status and scope_status[1]) == 2 then
+      local scope_choices = alun_utils.parse_list(ini, wpn_section, "scopes_sect")
+      if not scope_choices or #scope_choices == 0 then
+        scope_choices = alun_utils.parse_list(ini, wpn_section, "scope_name")
+      end
+      if scope_choices and #scope_choices > 0 then
+        local valid_scopes = {}
+        for i = 1, #scope_choices do
+          local sec = scope_choices[i]
+          if sec and sec ~= "" and ini:section_exist(sec) then
+            valid_scopes[#valid_scopes + 1] = sec
+          end
+        end
+        if #valid_scopes > 0 then
+          local picked = valid_scopes[math.random(#valid_scopes)]
+          if type(npc.object) ~= "function" or not npc:object(picked) then
+            utils.spawn_item(picked, npc)
+          end
+        end
+      end
+    end
+  end
+
+  if item.grenade_launcher == 1 then
+    local gl_name = alun_utils.parse_list(ini, wpn_section, "grenade_launcher_name")
+    local gl_status = alun_utils.parse_list(ini, wpn_section, "grenade_launcher_status")
+    if tonumber(gl_status and gl_status[1]) == 2 and gl_name and gl_name[1] and ini:section_exist(gl_name[1]) then
+      utils.spawn_item(gl_name[1], npc)
+      local gl_ammo = alun_utils.parse_list(ini, wpn_section, "grenade_class")
+      if gl_ammo and gl_ammo[1] and ini:section_exist(gl_ammo[1]) then
+        utils.spawn_item(gl_ammo[1], npc)
+        utils.spawn_item(gl_ammo[1], npc)
+      end
+    end
+  end
+
+  if string.find(section, "|") then
+    local scope_textr = {}
+    local plnks = {}
+    local other = {}
+    local lsa = {}
+
+    local tbl = alun_utils.split(section, "|")
+    for i = 2, #tbl do
+      local sect = tbl[i]
+
+      -- r_string падает на несуществующей секции, поэтому опечатка в конфиге
+      -- вооружения раньше валила игру вместо записи в лог.
+      if not ini:section_exist(sect) then
+        utils.error("Addon section is not exist: [%s] faction: %s, section: %s", sect, faction, item.section)
+      else
+        local addon_type = ini:r_string_ex(sect, "addon_type")
+
+        if addon_type == "attachment" then
+          plnks[#plnks+1] = sect
+        elseif ini:line_exist(sect, "scope_texture") then
+          scope_textr[#scope_textr+1] = sect
+        elseif addon_type == "lsa" then
+          lsa[#lsa+1] = sect
+        else
+          other[#other+1] = sect
+        end
+      end
+    end
+
+    for i = 1, #plnks do
+      utils.spawn_item(plnks[i], npc)
+    end
+    for i = 1, #scope_textr do
+      utils.spawn_item(scope_textr[i], npc)
+    end
+    for i = 1, #other do
+      utils.spawn_item(other[i], npc)
+    end
+    for i = 1, #lsa do
+      utils.spawn_item(lsa[i], npc)
+    end
+  end
+  return true
+end
+
+local function armament(faction, npc)
+  local math_random = math.random
+  local g_pairs = pairs
+  local old_faction = faction
+
+  if armament_table[faction] == nil then
+    utils.warn("Ошибка при авто вооружении ГП: %s. Таблицы не существует %s", faction, armament_table[faction])
+
+    return
+  end
+
+  local npc_rank = npc:rank_as_text()
+
+  if string.find(npc:section(), "_leader") then
+    npc_rank = "leader"
+  end
+
+  if armament_table[faction][npc_rank] == nil or #armament_table[faction][npc_rank] == 0 then
+    utils.warn("Нету ни одной секции для вооружения НПС ГП %s ранга: %s, npc name: %s", faction, npc_rank, npc:name())
+    return
+  end
+  local item = armament_table[faction][npc_rank][math_random(#armament_table[faction][npc_rank])]
+
+  for _, random_items in g_pairs(item.one) do
+    local current_wpn = random_items[math_random(#random_items)]
+
+    spawn_wpn(current_wpn, npc, item, faction)
+  end
+
+  for _, random_items in g_pairs(item.random) do
+    local coff = math_random(100)
+    local current_value = 0
+    local current_wpn = nil
+
+    for _, wpn_chance in g_pairs(random_items) do
+      if not tonumber(wpn_chance.value) then
+        utils.error(
+          "Ошибка при спавне оружия '%s' для гп '%s' rank=[%s] возможно забыли поставить ',' после шанста спавна оружия. wpn_chance.value=[%s][%s]",
+          wpn_chance.key,
+          faction,
+          item.rank,
+          wpn_chance.value,
+          tonumber(wpn_chance.value)
+        )
+      end
+      current_value = current_value + wpn_chance.value
+
+      if not (current_wpn) and coff <= current_value then
+        current_wpn = wpn_chance.key
+      end
+    end
+
+    if not current_wpn then
+      utils.error(
+        "Не удалось определить оружие для спавна для гп '%s' rank=[%s] возможно сумма всех чисел меньше 100. Число для выборки=[%s] Общая сумма=[%s]",
+        faction,
+        item.rank,
+        coff,
+        current_value
+      )
+    end
+
+    spawn_wpn(current_wpn, npc, item, faction)
+  end
+
+  for _, item_props in g_pairs(item.items) do
+    local prob = math_random(100)
+    local item_prob = item_props.prob * 100
+    if prob <= item_prob then
+      for i = 1, item_props.count do
+        utils.spawn_item(item_props.section, npc)
+      end
+    end
+  end
+end
+
+local function npc_on_net_spawn(npc, se_obj)
+  if not npc then
+    return
+  end
+
+  if ignore_table.ignore_npc_names then
+    for _, ignored_section in pairs(ignore_table.ignore_npc_names) do
+      if string.match(npc:name(), ignored_section) then
+        return
+      end
+    end
+  end
+
+  local is_armament = utils.se_obj_load_var(npc:id(), npc:name(), "is_armament")
+
+  local npc_squad = get_object_squad(npc)
+  local faction = npc:character_community()
+
+  if faction == "trader" then
+    return
+  end
+
+  if IsSquad(npc_squad) then
+    if ignore_table.ignore_squad_names then
+      for _, ignored_section in pairs(ignore_table.ignore_squad_names) do
+        if string.match(npc_squad:name(), ignored_section) then
+          return
+        end
+      end
+    end
+  end
+
+  if is_armament then
+    return
+  end
+
+  armament(faction, npc)
+
+  utils.se_obj_save_var(npc:id(), npc:name(), "is_armament", true)
+end
+
+function armament_actor()
+  local actor_faction = sim_brain.actor_faction
+
+  armament(actor_faction, db.actor)
+end
+
+local function squad_on_npc_death(squad, se_npc)
+  utils.se_obj_save_var(se_npc.id, se_npc:name(), "is_armament", nil)
+end
+local function initializeSpawnPropsFile(faction)
+  local file_name = getFilePath(faction)
+
+  local props = ini_file(file_name)
+
+  if not props then
+    utils.error("ERROR in gm_armament.initializeSpawnPropsFile. Cannot find file '%s'", file_name)
+    return
+  end
+
+  armament_table[faction] = {}
+
+  local function iterator(section)
+    local g_tonumber = tonumber
+    local count = props:section_exist(section) and props:line_count(section) or 0
+    local rank = "novice"
+    local item = {
+      faction,
+      section,
+      silencer = 0,
+      scope = 0,
+      grenade_launcher = 0,
+      use_ap_ammo = 0,
+      random = {},
+      one = {},
+      items = {}
+    }
+
+    if not props:line_exist(section, "rank") then
+      utils.error("Ошибка при парсинге секции '%s' для гп '%s'. Поле rank является обязательным!", section, faction)
+      return
+    end
+
+    for i = 0, count - 1 do
+      local _, id, value = props:r_line(section, i, "", "")
+
+      if id == "rank" then
+        rank = value
+      elseif id == "silencer" or id == "scope" or id == "grenade_launcher" or id == "use_ap_ammo" then
+        item[id] = g_tonumber(value) or 0
+      elseif string.find(id, "random") then
+        local random_tbl = alun_utils.parse_list_str(value)
+        item.random[#item.random+1] = random_tbl
+        if id == "random_0" then item.primary = random_tbl end
+        local sum = 0
+        for _, wpn_chance in pairs(random_tbl) do
+          if not g_tonumber(wpn_chance.value) then
+            utils.error(
+              "Ошибка при парсинге секций для спавна оружия '%s' для гп '%s' секция '%s' поле '%s' возможно забыли поставить ',' после шанста спавна оружия. wpn_chance.value=[%s][%s]",
+              wpn_chance.key,
+              faction,
+              section,
+              id,
+              wpn_chance.value,
+              g_tonumber(wpn_chance.value)
+            )
+          end
+          sum = sum + g_tonumber(wpn_chance.value)
+        end
+        if sum ~= 100 then
+          utils.error(
+            "Ошибка при парсинге секций для спавна оружия для гп '%s' секция '%s' поле '%s' сумма всех чисел шанса должна быть = 100 в каждой строке свойства random. sum '%s'",
+            faction,
+            section,
+            id,
+            sum
+          )
+        end
+      elseif string.find(id, "one_of") then
+        item.one[#item.one+1] = alun_utils.split(value, ", ")
+      else
+        local item_props = alun_utils.split(value, ", ")
+        if item_props[2] == nil then
+          utils.error(
+            "Ошибка. Не указана вероятность спавна предмета '%s' кол-во: '%s', в секции: '%s' в файле: '%s'",
+            id,
+            item_props[2],
+            section,
+            file_name
+          )
+        end
+        local item_props_table = {
+          ["section"] = id,
+          ["count"] = item_props[1],
+          ["prob"] = item_props[2]
+        }
+        item.items[#item.items+1] = item_props_table
+      end
+    end
+
+    if armament_table[faction][rank] == nil then
+      armament_table[faction][rank] = {}
+    end
+    armament_table[faction][rank][#armament_table[faction][rank]+1] = item
+  end
+
+  props:section_for_each(iterator)
+end
+function initializeSpawnProps()
+  for _, faction in pairs(sim_tables.factions) do
+    if faction ~= "monster" then
+      initializeSpawnPropsFile(faction)
+    end
+  end
+
+  local ignore_ini = ini_file(strformat("misc\\armament\\ignore.ltx"))
+
+  if not ignore_ini then
+    return
+  end
+
+  local function iterator(section)
+    local count = ignore_ini:section_exist(section) and ignore_ini:line_count(section) or 0
+    local item = {}
+
+    for i = 0, count - 1 do
+      local _, id, _ = ignore_ini:r_line(section, i, "", "")
+
+      item[#item+1] = id
+    end
+
+    ignore_table[section] = item
+  end
+
+  ignore_ini:section_for_each(iterator)
+end
+
+function on_game_start()
+  RegisterScriptCallback("npc_on_net_spawn", npc_on_net_spawn)
+  RegisterScriptCallback("squad_on_npc_death", squad_on_npc_death)
+  initializeSpawnProps()
+end

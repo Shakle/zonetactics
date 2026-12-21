@@ -1,0 +1,1153 @@
+----------------------------------------------------------------------------------------------------------------------
+--[[
+	scheme_type: generic
+	author: Stohe
+	modified_by: Alundaio
+--]]
+----------------------------------------------------------------------------------------------------------------------
+
+--------------------
+local alife, level = alife, level
+--------------------
+
+local ini = ini_file("ai_tweaks\\xr_help_wounded.ltx")
+local HelpInCombat = ini:r_bool_ex("settings", "help_in_combat", true)
+local UseNewAnim = ini:r_bool_ex("settings", "use_new_anim", true)
+local AnimCombat = ini:r_float_ex("settings", "anim_combat_type") or 2
+local AnimFree = ini:r_float_ex("settings", "anim_free_type") or 1
+local HelpInCombatVisuals = alun_utils.collect_sections(ini, {"help_in_combat_visuals"})
+ini = nil
+
+local unsafe_help, cancel_help, is_help_state, refresh_patient_vertex, sweep_medkit_script
+
+function help_wounded(npc)
+  if not (db.actor) then
+    return
+  end
+  --state_mgr.set_state(npc,"guard")
+  --printf("%s Helping wounded.",npc:name())
+  local id = npc and npc:id()
+  local st = id and db.storage[id] and db.storage[id].help_wounded
+  if not (st) then
+    return
+  end
+
+  local selected_id = st.selected_id
+  local selected_npc =
+    selected_id and db.storage[selected_id] and db.storage[selected_id].object or
+    selected_id and level.object_by_id(selected_id)
+
+  -- Contact can start between the last evaluator update and the animation callback.
+  local patient_st = selected_id and db.storage[selected_id]
+  local npos, ppos = npc:position(), selected_npc and selected_npc:position()
+  local too_far = not (npos and ppos and npos:distance_to_sqr(ppos) <= 12.25)
+  local completed_kneel = (st.healing_id ~= nil and st.healing_id == selected_id) and not too_far
+  local valid_owner = patient_st and (not patient_st.wounded_already_selected or patient_st.wounded_already_selected == id)
+  if not (selected_npc and IsStalker(selected_npc) and selected_npc:alive() and IsWounded(selected_npc) and
+      npc:relation(selected_npc) < game_object.enemy and patient_st and patient_st.wounded and
+      not patient_st.wounded.not_for_help and valid_owner) or
+      too_far or (not completed_kneel and unsafe_help(npc, selected_npc)) then
+    cancel_help(npc, st, true)
+    return
+  end
+
+  -- reset scheme dependent variables
+  if (st.selected_id and db.storage[st.selected_id]) then
+    db.storage[st.selected_id].wounded_already_selected = nil
+  end
+  st.selected_id = nil
+  st.healing_id = nil
+  st.heal_started_at = nil
+  st.vertex_id = nil
+  st.vertex_position = nil
+  st.approach_vid = nil
+  st.approach_patient_pos = nil
+  st.approach_rot = nil
+  st.move_x = nil
+  st.move_y = nil
+  st.move_z = nil
+  st.move_at = nil
+  st.nearest_dist = nil
+  st.nearest_vertex = nil
+  st.nearest_position = nil
+  st.nearest_id = nil
+  st.index = 1
+
+  if not (selected_npc) then
+    return
+  end
+
+  xr_sound.set_sound_play(id, "wounded_medkit")
+
+  local se_medkit = alife():create(
+    "medkit_script",
+    selected_npc:position(),
+    selected_npc:level_vertex_id(),
+    selected_npc:game_vertex_id(),
+    selected_id
+  )
+
+  xr_wounded.unlock_medkit(selected_npc)
+  if xr_wounded.eat_medkit then
+    xr_wounded.eat_medkit(selected_npc, true)
+    local se_id = (type(se_medkit) == "userdata" or type(se_medkit) == "table") and se_medkit.id
+    local leftover = se_id and alife_object and alife_object(se_id)
+    if leftover and alife_release then
+      alife_release(leftover, true)
+    end
+  end
+
+  if type(npc.character_rank) == "function" and type(npc.set_character_rank) == "function" then
+    npc:set_character_rank(npc:character_rank() + math.random(10, 20))
+  end
+  if is_help_state(state_mgr.get_state(npc)) then
+    local sm = db.storage[id] and db.storage[id].state_mgr
+    if sm and sm.animation and type(sm.animation.set_state) == "function" then
+      sm.animation:set_state(nil, true)
+    end
+    state_mgr.set_state(npc, "idle", nil, nil, nil, {fast_set = true})
+  end
+  sweep_medkit_script(npc)
+end
+
+------------------------------------------
+-- Localized Functions
+------------------------------------------
+
+local function has_enemy(npc)
+  local be = npc:best_enemy()
+  if (be and be:alive() and npc:relation(be) >= game_object.enemy and not IsWounded(be)) then
+    return true
+  end
+  -- воюет в бою отряда и без цели движка (gw_squad_combat): тоже в бою
+  return gw_squad_combat.fighting_now(npc) or gw_squad_combat.squad_fighting(npc)
+end
+
+local MEDKIT_SECTIONS = {
+  "medkit", "medkit_army", "medkit_scientic",
+  "stimpack", "stimpack_army", "stimpack_scientic"
+}
+
+local function is_dedicated_medic(npc)
+  if not npc then return false end
+  local vis = type(npc.get_visual_name) == "function" and npc:get_visual_name() or nil
+  if vis and HelpInCombatVisuals[vis] then return true end
+  if type(get_object_squad) == "function" then
+    local sq = get_object_squad(npc)
+    local sec = sq and type(sq.section_name) == "function" and sq:section_name() or nil
+    if sec and (sec:find("_sim_squad_medic", 1, true) ~= nil or sec:find("_sim_squad_doctor", 1, true) ~= nil) then
+      return true
+    end
+  end
+  return false
+end
+
+local function has_medkit_item(npc)
+  if not npc or type(npc.object) ~= "function" then return false end
+  for i = 1, #MEDKIT_SECTIONS do
+    if npc:object(MEDKIT_SECTIONS[i]) ~= nil then return true end
+  end
+  return false
+end
+
+local function is_medic_or_has_medkit(npc)
+  return is_dedicated_medic(npc) or has_medkit_item(npc)
+end
+
+local function assess_combat_revive(npc, vo, live_be)
+  if type(get_object_squad) ~= "function" then return nil end
+  local sq = get_object_squad(npc)
+  if not (sq and type(sq.squad_members) == "function") then return nil end
+
+  local nid, vid = npc:id(), vo:id()
+  local npos, vpos = npc:position(), vo:position()
+  local other_able, in_squad = 0, {[nid] = true, [vid] = true}
+  local candidates = {}
+
+  for m in sq:squad_members() do
+    local mid = m and m.id
+    if mid and not in_squad[mid] then
+      in_squad[mid] = true
+      local mst = db.storage and db.storage[mid]
+      local mate = mst and mst.object
+      if mate and IsStalker(mate) and mate:alive() and not IsWounded(mate) and
+          (type(mate.critically_wounded) ~= "function" or not mate:critically_wounded()) then
+        local mpos = mate:position()
+        if mpos:distance_to_sqr(npos) <= 2025 or mpos:distance_to_sqr(vpos) <= 2025 then
+          other_able = other_able + 1
+          candidates[#candidates + 1] = mate
+        end
+      end
+    end
+  end
+
+  if db.OnlineStalkers then
+    for i = 1, #db.OnlineStalkers do
+      local fid = db.OnlineStalkers[i]
+      if fid and not in_squad[fid] then
+        local fst = db.storage and db.storage[fid]
+        local fo = fst and fst.object
+        if fo and IsStalker(fo) and fo:alive() and not IsWounded(fo) and
+            (type(fo.critically_wounded) ~= "function" or not fo:critically_wounded()) and
+            npc:relation(fo) < game_object.enemy then
+          local fpos = fo:position()
+          local near_npc = fpos:distance_to_sqr(npos) <= 1600
+          local near_vo = fpos:distance_to_sqr(vpos) <= 1600
+          local armed = (type(fo.active_item) == "function" and fo:active_item() ~= nil) or
+            (type(fo.best_enemy) == "function" and fo:best_enemy() ~= nil) or
+            fpos:distance_to_sqr(vpos) <= 1024
+          if (near_npc or near_vo) and armed then
+            other_able = other_able + 1
+            candidates[#candidates + 1] = fo
+          end
+        end
+      end
+    end
+  end
+
+  local point_blank = false
+  if live_be then
+    local lpos = live_be:position()
+    local d_npc = lpos:distance_to_sqr(npos)
+    local d_vo = lpos:distance_to_sqr(vpos)
+    local npc_sees_be = type(npc.see) ~= "function" or npc:see(live_be)
+    local be_sees_vo = type(live_be.see) == "function" and live_be:see(vo)
+    local los_range_sqr = other_able >= 3 and 72.25 or 169
+    if (d_npc <= 49 and npc_sees_be) or
+        (d_vo <= 42.25 and (d_vo < 20.25 or be_sees_vo)) or
+        (d_vo <= los_range_sqr and be_sees_vo and npc_sees_be) then
+      point_blank = true
+    end
+  end
+
+  local enemy_pressing = (live_be ~= nil and npos:distance_to_sqr(live_be:position()) <= 1225) or
+    gw_squad_combat.fighting_now(npc) or gw_squad_combat.squad_fighting(npc)
+
+  local better_helper = false
+  local npc_dedicated = is_dedicated_medic(npc)
+  local npc_medic = npc_dedicated or has_medkit_item(npc)
+  local bw = utils and type(utils.load_var) == "function" and utils.load_var(vo, "begin_wounded") or nil
+  local waited_long = type(bw) == "number" and type(time_global) == "function" and (time_global() - bw) >= 3500
+  local vo_lvid = type(vo.level_vertex_id) == "function" and vo:level_vertex_id() or nil
+  if other_able >= 2 and not waited_long and live_be and type(npc.see) == "function" and npc:see(live_be) then
+    local now = type(time_global) == "function" and time_global() or 0
+    for i = 1, #candidates do
+      local mate = candidates[i]
+      local mid = mate:id()
+      local mst = db.storage and db.storage[mid]
+      local mhw = mst and mst.help_wounded
+      local busy = (mhw and mhw.selected_id ~= nil) or
+        (mhw and mhw.help_wounded_enabled == false) or
+        (mhw and mhw.combat_retry_at and now < mhw.combat_retry_at) or
+        (gw_squad_combat.cover_reserved_now and gw_squad_combat.cover_reserved_now(mate)) or
+        (gw_squad_combat.recently_hit and gw_squad_combat.recently_hit(mid, 2200)) or
+        (vo_lvid and type(mate.accessible) == "function" and not mate:accessible(vo_lvid))
+      if not busy and mate:position():distance_to_sqr(vpos) <= 144 then
+        local mate_dedicated = is_dedicated_medic(mate)
+        local mate_medic = mate_dedicated or has_medkit_item(mate)
+        local mbe = type(mate.best_enemy) == "function" and mate:best_enemy() or nil
+        local mate_sees_enemy = (type(mate.see) == "function" and mate:see(live_be)) or
+          (mbe and mbe:alive() and not IsWounded(mbe) and
+            (type(mate.relation) ~= "function" or mate:relation(mbe) >= game_object.enemy) and
+            type(mate.see) == "function" and mate:see(mbe))
+        local mate_blind = not mate_sees_enemy
+        if (mate_dedicated and not npc_dedicated) or
+            (mate_medic and not npc_medic) or
+            (mate_blind and (mate_medic or not npc_medic)) then
+          better_helper = true
+          break
+        end
+      end
+    end
+  end
+
+  return {
+    other_able = other_able,
+    point_blank = point_blank,
+    enemy_pressing = enemy_pressing,
+    better_helper = better_helper,
+  }
+end
+
+local function combat_can_help(npc, vo, dist)
+  if gw_squad_combat.recently_hit and gw_squad_combat.recently_hit(npc:id(), 2200) then
+    return false
+  end
+  -- A hidden personal enemy says nothing about exposure to a teammate's
+  -- opponent. Allow moderate aid up to 12m (144) when not under fire or seen.
+  local be = npc:best_enemy()
+  local live_be = be and be:alive() and npc:relation(be) >= game_object.enemy and not IsWounded(be)
+  local sees_live = live_be and npc:alive() and type(npc.see) == "function" and npc:see(be) or false
+  local hot = (gw_squad_tactics and gw_squad_tactics.under_fire and
+    gw_squad_tactics.under_fire(npc:id(), time_global())) or
+    (live_be and (sees_live or (type(be.see) == "function" and be:see(npc))))
+
+  local info = assess_combat_revive(npc, vo, live_be and be or nil)
+  local other_able = info and info.other_able or 0
+  local massed = other_able >= 3
+  if gw_squad_combat.cover_reserved_now and gw_squad_combat.cover_reserved_now(npc) and
+      not (other_able >= 4 and not sees_live) then
+    return false
+  end
+  local hst = db.storage and db.storage[npc:id()] and db.storage[npc:id()].help_wounded
+  local already_selected = hst ~= nil and hst.selected_id == vo:id()
+  local move_cap = massed and 144 or 36
+  if not already_selected and dist > move_cap and not is_dedicated_medic(npc) and
+      gw_squad_combat and type(gw_squad_combat.get_role) == "function" and
+      gw_squad_combat.get_role(npc:id()) == "move" then
+    return false
+  end
+
+  if info then
+    if info.point_blank then return false end
+    local st = db.storage and db.storage[npc:id()] and db.storage[npc:id()].help_wounded
+    local committed = st ~= nil and st.selected_id == vo:id()
+    local hyst = committed and 4 or 0
+    local dedicated = is_dedicated_medic(npc)
+    local medic = dedicated or has_medkit_item(npc)
+    if info.other_able == 0 then
+      if info.enemy_pressing or hot then return false end
+      return dist < 16
+    elseif info.other_able == 1 then
+      -- 1 healthy mate covering: allow close combat aid (<=6m quiet / <=4m hot) or dedicated medic up to 10-14m.
+      local limit = dedicated and ((hot and 10 or 14) + hyst) or ((hot and 4 or 6) + (committed and 2 or 0))
+      return dist <= limit ^ 2
+    elseif info.other_able >= 3 then
+      if not committed and info.better_helper then return false end
+      local limit = dedicated and ((hot and 18 or 24) + hyst) or
+        (medic and ((hot and 14 or 20) + hyst) or ((hot and 12 or 18) + hyst))
+      if not committed and not medic and hot and sees_live and dist > 144 then
+        return false
+      end
+      return dist <= limit ^ 2
+    elseif info.other_able >= 2 then
+      if not committed and info.better_helper then return false end
+      local limit = dedicated and ((hot and 14 or 20) + hyst) or
+        (medic and ((hot and 10 or 16) + hyst) or ((hot and 6 or 12) + hyst))
+      if not committed and not medic and hot and sees_live and dist > 36 then
+        return false
+      end
+      return dist <= limit ^ 2
+    end
+  end
+
+  local max_d2 = hot and 9 or 144
+  if gw_squad_combat.squad_fighting(npc) then return dist < max_d2 end
+  if (live_be) then
+    if (dist < max_d2) then
+      return true
+    end
+
+    if (not be:see(npc)) then
+      return true
+    end
+    return false
+  end
+  -- в бою отряда без цели движка - до 12 м если не под огнём, иначе рядом (3 м)
+  if gw_squad_combat.fighting_now(npc) then
+    return dist < max_d2
+  end
+  return true
+end
+
+local function is_service_non_medic(npc)
+  if not npc then return false end
+  if xr_conditions and type(xr_conditions.is_npc_explorer) == "function" and
+      type(npc.name) == "function" and type(npc.character_community) == "function" and
+      xr_conditions.is_npc_explorer(nil, npc) then
+    return true
+  end
+  local nname = type(npc.name) == "function" and npc:name() or nil
+  if nname and nname:find("_explorer", 1, true) ~= nil then
+    return true
+  end
+  if type(get_object_squad) == "function" then
+    local sq = get_object_squad(npc)
+    local sec = sq and type(sq.section_name) == "function" and sq:section_name() or nil
+    if sec and (
+      sec:find("_sim_squad_explorer", 1, true) ~= nil or
+      sec:find("_sim_squad_trader", 1, true) ~= nil or
+      sec:find("_sim_squad_mechanic", 1, true) ~= nil or
+      sec:find("_sim_squad_barmen", 1, true) ~= nil or
+      sec:find("_sim_squad_medik", 1, true) ~= nil
+    ) then
+      return true
+    end
+  end
+  return false
+end
+
+local function is_help_anim_name(anm)
+  return anm == "cr_medical_1" or anm == "cr_medical_2" or anm == "help_wounded"
+end
+
+sweep_medkit_script = function(npc)
+  if not npc then return end
+  local nid = type(npc.id) == "function" and npc:id() or nil
+  local sm = nid and db and db.storage and db.storage[nid] and db.storage[nid].state_mgr or nil
+  local anim = sm and sm.animation or nil
+  if anim and type(anim.detach_item) == "function" then
+    anim:detach_item("medkit_script")
+  elseif anim and anim.pending_attach and anim.pending_attach["medkit_script"] then
+    local pid = anim.pending_attach["medkit_script"]
+    anim.pending_attach["medkit_script"] = nil
+    if type(RemoveTimeEvent) == "function" then
+      RemoveTimeEvent(pid, "delayed_attach")
+    end
+    local p_itm = level and type(level.object_by_id) == "function" and level.object_by_id(pid) or nil
+    if p_itm and type(p_itm.enable_attachable_item) == "function" then
+      p_itm:enable_attachable_item(false)
+    end
+    local se_p = type(alife_object) == "function" and alife_object(pid) or nil
+    if not se_p and type(alife) == "function" then
+      local sim = alife()
+      se_p = sim and type(sim.object) == "function" and sim:object(pid) or nil
+    end
+    if se_p then
+      if type(alife_release) == "function" then
+        alife_release(se_p, true)
+      elseif type(alife) == "function" then
+        local sim = alife()
+        if sim and type(sim.release) == "function" then
+          sim:release(se_p, true)
+        end
+      end
+    end
+  end
+  local released = {}
+  local function clear_itm(itm)
+    if not itm then return end
+    local iid = type(itm.id) == "function" and itm:id() or nil
+    if iid and released[iid] then return end
+    if type(itm.enable_attachable_item) == "function" then
+      itm:enable_attachable_item(false)
+    end
+    if iid then
+      released[iid] = true
+      local se_itm = type(alife_object) == "function" and alife_object(iid) or nil
+      if not se_itm and type(alife) == "function" then
+        local sim = alife()
+        se_itm = sim and type(sim.object) == "function" and sim:object(iid) or nil
+      end
+      if se_itm then
+        if type(alife_release) == "function" then
+          alife_release(se_itm, true)
+        elseif type(alife) == "function" then
+          local sim = alife()
+          if sim and type(sim.release) == "function" then
+            sim:release(se_itm, true)
+          end
+        end
+      end
+    end
+  end
+  if type(npc.iterate_inventory) == "function" then
+    npc:iterate_inventory(function(_, item)
+      if item and type(item.section) == "function" and item:section() == "medkit_script" then
+        clear_itm(item)
+      end
+    end, npc)
+  end
+  if type(npc.object) == "function" then
+    for _ = 1, 8 do
+      local itm = npc:object("medkit_script")
+      if not itm then break end
+      local iid = type(itm.id) == "function" and itm:id() or nil
+      if iid and released[iid] then break end
+      clear_itm(itm)
+      if not iid then break end
+    end
+  end
+end
+
+is_help_state = function(state)
+  return state == "help_victim_" .. AnimCombat or state == "help_victim_" .. AnimFree or state == "help_wounded"
+end
+
+local function copy_vec(v)
+  if not v then return nil end
+  if utils and type(utils.vector_copy_by_val) == "function" then
+    return utils.vector_copy_by_val(v)
+  end
+  if type(vector) == "function" then
+    return vector():set(v)
+  end
+  return {x = v.x, y = v.y, z = v.z}
+end
+
+refresh_patient_vertex = function(st, patient)
+  if not (st and patient) then return end
+  local ppos = patient:position()
+  if not ppos then return end
+  if not (st.vertex_id and st.vertex_position and st.vertex_position:distance_to_sqr(ppos) <= 2.25) then
+    if type(patient.level_vertex_id) == "function" then
+      st.vertex_id = patient:level_vertex_id()
+    end
+    st.vertex_position = copy_vec(ppos)
+  end
+end
+
+local function pick_approach_vertex(npc, patient, st)
+  local p_vid = st and st.vertex_id
+  local ppos = patient and patient:position()
+  local npos = npc and npc:position()
+  local rot = st and st.approach_rot or 0
+  if st and st.approach_vid and ppos and st.approach_patient_pos and
+      type(st.approach_patient_pos.distance_to_sqr) == "function" and
+      st.approach_patient_pos:distance_to_sqr(ppos) <= 2.25 and st.approach_cached_rot == rot then
+    return st.approach_vid
+  end
+  local best_cand, best_d2
+  if level and type(level.vertex_in_direction) == "function" and type(vector_rotate_y) == "function" and
+      utils and type(utils.level_vertex_position) == "function" and
+      p_vid and p_vid < (MAX_U32_TYPE_SIZE or 4294967295) and npos and ppos and type(ppos.y) == "number" then
+    local dx = (npos.x or 0) - (ppos.x or 0)
+    local dz = (npos.z or 0) - (ppos.z or 0)
+    local len = math.sqrt(dx * dx + dz * dz)
+    local dir = len > 0.01 and vector():set(dx / len, 0, dz / len) or vector():set(1, 0, 0)
+    if rot % 4 ~= 0 then
+      dir = vector_rotate_y(dir, (rot % 4) * 90)
+    end
+    local self_id = type(npc.id) == "function" and npc:id() or nil
+    local used = db and db.used_level_vertex_ids
+    for _, rad in ipairs({1.35, 1.9}) do
+      for _, ang in ipairs({0, 45, -45, 90, -90, 135, -135, 180}) do
+        local cand = level.vertex_in_direction(p_vid, vector_rotate_y(dir, ang), rad)
+        if cand and cand < (MAX_U32_TYPE_SIZE or 4294967295) and cand ~= p_vid and
+            (type(npc.accessible) ~= "function" or npc:accessible(cand)) and
+            (not used or not used[cand] or used[cand] == self_id) then
+          local cpos = utils.level_vertex_position(cand)
+          if cpos and type(cpos.y) == "number" then
+            local pd2 = cpos:distance_to_sqr(ppos)
+            if pd2 >= 0.64 and pd2 <= 6.25 and math.abs(cpos.y - ppos.y) <= 1.2 then
+              local nd2 = cpos:distance_to_sqr(npos)
+              if not best_d2 or nd2 < best_d2 then
+                best_cand, best_d2 = cand, nd2
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  local chosen = best_cand or p_vid
+  if st and ppos then
+    st.approach_vid = chosen
+    st.approach_patient_pos = copy_vec(ppos)
+    st.approach_cached_rot = rot
+  end
+  return chosen
+end
+
+-- Release only our own reservation; another helper may have taken it meanwhile.
+cancel_help = function(npc, st, interrupt)
+  local patient = st.selected_id and db.storage[st.selected_id]
+  if patient and patient.wounded_already_selected == npc:id() then
+    patient.wounded_already_selected = nil
+  end
+  st.selected_id, st.healing_id, st.heal_started_at = nil, nil, nil
+  st.vertex_id, st.vertex_position, st.sent_dest_vid = nil, nil, nil
+  st.approach_vid, st.approach_patient_pos, st.approach_rot, st.approach_cached_rot = nil, nil, nil, nil
+  st.move_x, st.move_y, st.move_z, st.move_at = nil, nil, nil, nil
+  st.nearest_dist, st.nearest_vertex, st.nearest_position, st.nearest_id, st.index = nil, nil, nil, nil, 1
+  if interrupt and type(time_global) == "function" and has_enemy(npc) then
+    st.combat_retry_at = time_global() + (is_dedicated_medic(npc) and 1500 or 2500)
+  end
+  local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+  local on_lad = lad_fn and lad_fn(npc) ~= nil
+  local in_help = is_help_state(state_mgr.get_state(npc))
+  local nid = type(npc.id) == "function" and npc:id() or nil
+  local sm = nid and db and db.storage and db.storage[nid] and db.storage[nid].state_mgr or nil
+  local anim_st = sm and sm.animation and sm.animation.states or nil
+  local in_help_anim = anim_st ~= nil and
+    (is_help_anim_name(anim_st.target_state) or is_help_anim_name(anim_st.current_state))
+  if not on_lad and (in_help or in_help_anim) then
+    if sm and sm.animation and type(sm.animation.set_state) == "function" then
+      sm.animation:set_state(nil, true)
+    end
+    if in_help then
+      state_mgr.set_state(npc, "idle", nil, nil, nil, {fast_set = true})
+    end
+  end
+  sweep_medkit_script(npc)
+end
+
+unsafe_help = function(npc, vo)
+  return has_enemy(npc) and not combat_can_help(npc, vo, npc:position():distance_to_sqr(vo:position()))
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- EVALUATORS
+----------------------------------------------------------------------------------------------------------------------
+class "evaluator_wounded_exist"(property_evaluator)
+function evaluator_wounded_exist:__init(name, storage, npc)
+  super(nil, name)
+  self.a = storage
+end
+
+local function consider_wounded_candidate(self, npc, id)
+  local vo = id and id ~= 0 and id ~= npc:id() and db.storage[id] and db.storage[id].object
+  if not (vo) then
+    return
+  end
+
+  local se_obj = alife_object(id)
+  if not se_obj then
+    return
+  end
+
+  if not (IsStalker(vo)) then
+    return
+  end
+
+  if not (vo:alive() and IsWounded(vo)) then
+    return
+  end
+
+  local hid = db.storage[id].wounded_already_selected
+  if hid then
+    local hst = type(hid) == "number" and db.storage[hid] or nil
+    local ho = hst and hst.object or nil
+    local valid_helper = ho and type(ho.alive) == "function" and ho:alive() and
+      hst.help_wounded and hst.help_wounded.selected_id == id
+    if valid_helper then
+      return
+    end
+    db.storage[id].wounded_already_selected = nil
+  end
+
+  if self.a.unreachable_until and self.a.unreachable_until[id] and
+      type(time_global) == "function" and time_global() < self.a.unreachable_until[id] then
+    return
+  end
+
+  if (npc:relation(vo) >= game_object.enemy) then
+    return
+  end
+
+  if (db.storage[id].wounded == nil or db.storage[id].wounded.not_for_help == true) then
+    return
+  end
+
+  local vo_position = utils.vector_copy_by_val(vo:position())
+  local dist = npc:position():distance_to_sqr(vo_position)
+  if (has_enemy(npc) and not combat_can_help(npc, vo, dist)) then
+    return
+  end
+
+  local max_d2 = 900
+  local marching = gw_squad_combat ~= nil and (
+    (type(gw_squad_combat.player_order_active) == "function" and gw_squad_combat.player_order_active(npc)) or
+    (type(gw_squad_combat.assault_march_active) == "function" and gw_squad_combat.assault_march_active(npc)) or
+    (type(gw_squad_combat.transit_march_active) == "function" and gw_squad_combat.transit_march_active(npc))
+  ) or false
+  if marching then
+    local at_objective = (type(gw_squad_combat.fighting_now) == "function" and gw_squad_combat.fighting_now(npc)) or false
+    local same_squad = false
+    if type(get_object_squad) == "function" then
+      local nsq = get_object_squad(npc)
+      local vsq = get_object_squad(vo)
+      same_squad = nsq ~= nil and vsq ~= nil and nsq.id ~= nil and nsq.id == vsq.id
+      if not at_objective and not same_squad and nsq and nsq.assigned_target_id and
+          nsq.assigned_target_id ~= nsq.id and type(alife_object) == "function" then
+        local tgt = alife_object(nsq.assigned_target_id)
+        local tpos = tgt and tgt.position
+        local npos = type(npc.position) == "function" and npc:position()
+        local same_lvl = true
+        if nsq.m_game_vertex_id ~= nil and tgt and tgt.m_game_vertex_id ~= nil and type(game_graph) == "function" then
+          local gg = game_graph()
+          if gg and (type(gg.valid_vertex_id) ~= "function" or
+              (gg:valid_vertex_id(nsq.m_game_vertex_id) and gg:valid_vertex_id(tgt.m_game_vertex_id))) then
+            same_lvl = gg:vertex(nsq.m_game_vertex_id):level_id() == gg:vertex(tgt.m_game_vertex_id):level_id()
+          end
+        end
+        if same_lvl and tpos and npos and type(npos.distance_to_sqr) == "function" and
+            npos:distance_to_sqr(tpos) <= 2025 then
+          at_objective = true
+        end
+      end
+    end
+    if not same_squad and not at_objective then
+      max_d2 = 100
+    end
+  end
+  local see = dist <= max_d2 --or npc:see(vo) or npc:memory_time(vo) <= 30000
+  if (see) and (self.a.nearest_dist == nil or dist < self.a.nearest_dist) then
+    local vertex = level.vertex_id(vo_position)
+    if not (vertex and vertex < MAX_U32_TYPE_SIZE and npc:accessible(vertex) and
+        utils.level_vertex_position(vertex):distance_to_sqr(vo_position) <= 16) and
+        type(vo.level_vertex_id) == "function" then
+      vertex = vo:level_vertex_id()
+    end
+    if vertex and vertex < MAX_U32_TYPE_SIZE and npc:accessible(vertex) and
+        utils.level_vertex_position(vertex):distance_to_sqr(vo_position) <= 16 then
+      self.a.nearest_dist = dist
+      self.a.nearest_vertex = vertex
+      self.a.nearest_position = vo_position
+      self.a.nearest_id = id
+    end
+  end
+end
+
+local function commit_nearest_candidate(self, npc)
+  if
+    (self.a.nearest_id and db.storage[self.a.nearest_id] and
+      db.storage[self.a.nearest_id].wounded_already_selected == nil)
+   then
+    if (self.a.selected_id and db.storage[self.a.selected_id]) then
+      db.storage[self.a.selected_id].wounded_already_selected = nil
+    end
+
+    local candidate = db.storage[self.a.nearest_id].object
+    local candidate_st = db.storage[self.a.nearest_id]
+    if not (candidate and IsStalker(candidate) and candidate:alive() and IsWounded(candidate) and
+        npc:relation(candidate) < game_object.enemy and candidate_st.wounded and not candidate_st.wounded.not_for_help) or
+        unsafe_help(npc, candidate) then
+      self.a.nearest_dist, self.a.nearest_vertex, self.a.nearest_position, self.a.nearest_id = nil, nil, nil, nil
+      self.a.index = 1
+      return false
+    end
+    self.a.selected_id = self.a.nearest_id
+    self.a.vertex_id = self.a.nearest_vertex
+    self.a.vertex_position = self.a.nearest_position
+
+    self.a.index = 1
+    self.a.nearest_dist = nil
+    self.a.nearest_vertex = nil
+    self.a.nearest_position = nil
+    self.a.nearest_id = nil
+
+    db.storage[self.a.selected_id].wounded_already_selected = npc:id()
+    return true
+  end
+
+  self.a.index = 1
+  self.a.nearest_dist = nil
+  self.a.nearest_vertex = nil
+  self.a.nearest_position = nil
+  self.a.nearest_id = nil
+  return false
+end
+
+function evaluator_wounded_exist:find_valid_target()
+  if (self.a.selected_id) then
+    local vo =
+      self.a.selected_id and self.a.selected_id ~= MAX_COUNT_ID_SIZE and self.a.selected_id ~= 0 and
+      db.storage[self.a.selected_id] and
+      db.storage[self.a.selected_id].object
+    local patient_st = self.a.selected_id and db.storage[self.a.selected_id]
+    if vo and IsStalker(vo) and vo:alive() and IsWounded(vo) and
+        self.object:relation(vo) < game_object.enemy and patient_st.wounded and not patient_st.wounded.not_for_help and
+        (not patient_st.wounded_already_selected or patient_st.wounded_already_selected == self.object:id()) then
+      if unsafe_help(self.object, vo) then
+        cancel_help(self.object, self.a, true)
+        return false
+      end
+      refresh_patient_vertex(self.a, vo)
+      return true
+    end
+    cancel_help(self.object, self.a, true)
+    return false
+  end
+
+  if not (db.OnlineStalkers) then
+    return false
+  end
+
+  if not (self.a.index) then
+    self.a.index = 1
+  end
+
+  local npc = self.object
+
+  local size = #db.OnlineStalkers
+  if (size == 0 or self.a.index > size) then
+    return commit_nearest_candidate(self, npc)
+  end
+
+  if (self.a.index == 1 and type(get_object_squad) == "function") then
+    local sq = get_object_squad(npc)
+    if (sq and type(sq.squad_members) == "function") then
+      for k in sq:squad_members() do
+        if (k and k.id) then
+          consider_wounded_candidate(self, npc, k.id)
+        end
+      end
+    end
+  end
+
+  if (not (self.a.nearest_id ~= nil and self.a.nearest_dist ~= nil and self.a.nearest_dist <= 144)) then
+    local stop = math.min(size, self.a.index + 23)
+    while self.a.index <= stop do
+      consider_wounded_candidate(self, npc, db.OnlineStalkers[self.a.index])
+      self.a.index = self.a.index + 1
+    end
+  end
+
+  if (self.a.index > size or (self.a.nearest_id ~= nil and self.a.nearest_dist ~= nil and self.a.nearest_dist <= 144)) then
+    return commit_nearest_candidate(self, npc)
+  end
+
+  return false
+end
+
+function evaluator_wounded_exist:evaluate()
+  --alun_utils.debug_write("eva_wounded_exist")
+  local npc = self.object
+  if not npc:alive() or self.a.help_wounded_enabled ~= true or IsWounded(npc) or is_service_non_medic(npc) then
+    if self.a.selected_id then cancel_help(npc, self.a, false) end
+    return false
+  end
+  if not self.a.selected_id then
+    local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+    if lad_fn and lad_fn(npc) ~= nil then
+      return false
+    end
+  end
+  if not self.a.selected_id and self.a.combat_retry_at and
+      type(time_global) == "function" and time_global() < self.a.combat_retry_at and
+      has_enemy(npc) then
+    return false
+  end
+
+  if xr_danger.has_danger(npc) then
+    local bd = type(npc.best_danger) == "function" and npc:best_danger()
+    if bd and bd:type() == danger_object.grenade then
+      if self.a.selected_id then cancel_help(npc, self.a, true) end
+      return false
+    end
+  end
+
+  local vis = npc:get_visual_name()
+  if not (HelpInCombat or HelpInCombatVisuals[vis]) then
+    if (has_enemy(npc)) then
+      if self.a.selected_id then cancel_help(npc, self.a, true) end
+      return false
+    end
+  end
+
+  if (self:find_valid_target()) then
+    return true
+  end
+
+  return false
+end
+
+----------------------------------------------------------------------------------------------------------------------
+--Actions
+----------------------------------------------------------------------------------------------------------------------
+class "action_help_wounded"(action_base)
+function action_help_wounded:__init(npc_name, action_name, storage)
+  super(nil, action_name)
+  self.a = storage
+end
+function action_help_wounded:initialize()
+  action_base.initialize(self)
+  local npc = self.object
+  if type(npc.use_smart_covers_only) == "function" then
+    npc:use_smart_covers_only(false)
+  end
+  npc:set_desired_position()
+  npc:set_desired_direction()
+  npc:set_path_type(game_object.level_path)
+  self.a.approach_vid, self.a.approach_patient_pos, self.a.approach_rot, self.a.approach_cached_rot, self.a.sent_dest_vid = nil, nil, nil, nil, nil
+  self.a.move_x, self.a.move_y, self.a.move_z, self.a.move_at = nil, nil, nil, nil
+  local patient = self.a.selected_id and db.storage[self.a.selected_id] and db.storage[self.a.selected_id].object
+  local dest = patient and pick_approach_vertex(npc, patient, self.a) or self.a.vertex_id
+  --npc:set_dest_level_vertex_id(self.a.vertex_id)
+  if dest == self.a.vertex_id then
+    self.a.vertex_id = utils.send_to_nearest_accessible_vertex(npc, dest, "xr_help_wounded")
+    self.a.approach_vid = self.a.vertex_id
+  else
+    self.a.approach_vid = utils.send_to_nearest_accessible_vertex(npc, dest, "xr_help_wounded")
+  end
+  self.a.sent_dest_vid = self.a.approach_vid
+
+  if (has_enemy(npc)) then
+    state_mgr.set_state(npc, "assault")
+  else
+    state_mgr.set_state(npc, "run")
+  end
+
+  db.storage[self.a.selected_id].wounded_already_selected = npc:id()
+end
+
+function action_help_wounded:execute()
+  action_base.execute(self)
+
+  local npc = self.object
+  local st = self.a
+
+  if not st.selected_id then return end
+  if is_service_non_medic(npc) then
+    cancel_help(npc, st, false)
+    return
+  end
+  local patient = db.storage[st.selected_id] and db.storage[st.selected_id].object
+  local patient_st = db.storage[st.selected_id]
+  if not (patient and IsStalker(patient) and patient:alive() and IsWounded(patient) and
+      npc:relation(patient) < game_object.enemy and patient_st.wounded and not patient_st.wounded.not_for_help and
+      (not patient_st.wounded_already_selected or patient_st.wounded_already_selected == npc:id())) then
+    cancel_help(npc, st, true)
+    return
+  end
+  refresh_patient_vertex(st, patient)
+  local npos, ppos = npc:position(), patient:position()
+  local d2 = npos and ppos and npos:distance_to_sqr(ppos) or 1e9
+  local dy = npos and ppos and math.abs((npos.y or 0) - (ppos.y or 0)) or 1e9
+  local near_heal = d2 <= 10.24 and dy <= 1.4
+  local tg = type(time_global) == "function" and time_global() or 0
+  local state = state_mgr.get_state(npc)
+  local actively_healing = st.healing_id ~= nil and st.healing_id == st.selected_id and
+    is_help_state(state) and near_heal
+  if actively_healing then
+    local be = npc:best_enemy()
+    local live_be = be and be:alive() and npc:relation(be) >= game_object.enemy and not IsWounded(be)
+    local bpos = live_be and be:position() or nil
+    local close_threat = bpos and npos and ppos and (
+      (bpos:distance_to_sqr(npos) <= 36 and (type(npc.see) ~= "function" or npc:see(be))) or
+      (bpos:distance_to_sqr(ppos) <= 36 and type(be.see) == "function" and be:see(patient)) or
+      (bpos:distance_to_sqr(npos) < 144 and type(be.see) == "function" and be:see(npc))
+    ) or false
+    local new_hit = (npc.health or 1) < 0.50 and gw_squad_combat and
+      type(gw_squad_combat.recently_hit) == "function" and
+      gw_squad_combat.recently_hit(npc:id(), 1200) or false
+    if close_threat or new_hit then
+      cancel_help(npc, st, true)
+      return
+    end
+  elseif unsafe_help(npc, patient) then
+    cancel_help(npc, st, true)
+    return
+  end
+  if is_help_state(state) then
+    local sm = db.storage[npc:id()] and db.storage[npc:id()].state_mgr
+    local has_anim_state = sm and sm.animation and sm.animation.states ~= nil
+    local anim_active = (not has_anim_state) or sm.animation.states.anim_marker ~= nil or
+      (type(npc.animation_count) == "function" and npc:animation_count() > 0) or
+      (st.heal_started_at ~= nil and tg - st.heal_started_at < 4000)
+    local timeout_ms = state == ("help_victim_" .. AnimCombat) and 6500 or
+      (state == ("help_victim_" .. AnimFree) and 9500 or 6500)
+    local timed_out = st.heal_started_at ~= nil and (tg - st.heal_started_at) >= timeout_ms
+    if st.healing_id == st.selected_id and near_heal and anim_active and st.heal_started_at and not timed_out then
+      return
+    end
+    if st.healing_id == st.selected_id and timed_out then
+      if near_heal then
+        help_wounded(npc)
+      end
+      if st.selected_id ~= nil then
+        if type(time_global) == "function" then
+          st.combat_retry_at = tg + 3000
+        end
+        cancel_help(npc, st, true)
+      end
+      return
+    end
+    st.healing_id, st.heal_started_at = nil, nil
+    if sm and sm.animation and type(sm.animation.set_state) == "function" then
+      sm.animation:set_state(nil, true)
+    end
+    sweep_medkit_script(npc)
+    state_mgr.set_state(npc, has_enemy(npc) and "assault" or "run", nil, nil, nil, {fast_set = true})
+  end
+
+  local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+  local on_lad = lad_fn and lad_fn(npc) ~= nil or false
+  local stalled_ms = 0
+  if npos then
+    local nx, ny, nz = npos.x or 0, npos.y or 0, npos.z or 0
+    if st.move_at == nil or ((nx - (st.move_x or nx)) ^ 2 + (nz - (st.move_z or nz)) ^ 2) >= 0.16 or
+        math.abs(ny - (st.move_y or ny)) >= 0.3 then
+      st.move_x, st.move_y, st.move_z, st.move_at = nx, ny, nz, tg
+    end
+    stalled_ms = tg - st.move_at
+  end
+  local path_failed = type(npc.is_builded_path_failed) == "function" and npc:is_builded_path_failed()
+  local dest_vid = pick_approach_vertex(npc, patient, st)
+  local lvid = type(npc.level_vertex_id) == "function" and npc:level_vertex_id() or nil
+  local at_target_vid = lvid ~= nil and (lvid == st.vertex_id or (dest_vid ~= nil and lvid == dest_vid))
+  local stalled_close = (stalled_ms >= 1100 or (path_failed and stalled_ms >= 500)) and d2 <= 9.61 and dy <= 1.3
+  local near_patient = (not on_lad) and ((d2 <= 4.0 and dy <= 1.25) or
+    (at_target_vid and d2 <= 7.84 and dy <= 1.25) or
+    stalled_close)
+  if near_patient then
+    st.move_at = nil
+    if type(npc.set_dest_level_vertex_id) == "function" and lvid ~= nil then
+      npc:set_dest_level_vertex_id(lvid)
+    end
+    st.healing_id = st.selected_id
+    st.heal_started_at = tg
+    local sm_start = db.storage[npc:id()] and db.storage[npc:id()].state_mgr
+    if sm_start then
+      if sm_start.animstate and sm_start.animstate.states and
+          (sm_start.animstate.states.current_state ~= nil or sm_start.animstate.states.target_state ~= nil) and
+          type(sm_start.animstate.set_state) == "function" then
+        sm_start.animstate:set_state(nil, true)
+      end
+      if sm_start.animation and sm_start.animation.states then
+        local ac, at = sm_start.animation.states.current_state, sm_start.animation.states.target_state
+        if ((ac ~= nil and not is_help_anim_name(ac)) or (at ~= nil and not is_help_anim_name(at))) and
+            type(sm_start.animation.set_state) == "function" then
+          sm_start.animation:set_state(nil, true)
+        end
+      end
+    end
+    local look
+    if ppos and npos and type(vector) == "function" then
+      local dx = (ppos.x or 0) - (npos.x or 0)
+      local dz = (ppos.z or 0) - (npos.z or 0)
+      local hd2 = dx * dx + dz * dz
+      if hd2 >= 0.04 then
+        local hl = math.sqrt(hd2)
+        look = {look_dir = vector():set(dx / hl, 0, dz / hl)}
+      else
+        look = nil
+      end
+    else
+      look = ppos and {look_position = ppos} or nil
+    end
+    if (UseNewAnim) then
+      --if not (npc:object("medkit_script")) then
+      --alife():create("medkit_script",npc:position(),npc:level_vertex_id(),npc:game_vertex_id(),npc:id())
+      --end
+
+      if (type(npc.best_weapon) == "function" and npc:best_weapon() ~= nil) then
+        state_mgr.set_state(npc, "help_victim_" .. AnimCombat, nil, nil, look, {fast_set = true})
+      else
+        state_mgr.set_state(npc, "help_victim_" .. AnimFree, nil, nil, look, {fast_set = true})
+      end
+    else
+      state_mgr.set_state(npc, "help_wounded", nil, nil, look, {fast_set = true})
+    end
+  else
+    if stalled_ms >= 2000 or (path_failed and stalled_ms >= 1400) then
+      if (st.approach_rot or 0) < 1 then
+        st.approach_rot = 1
+        st.approach_vid = nil
+        st.approach_cached_rot = nil
+        st.move_at = tg
+        dest_vid = pick_approach_vertex(npc, patient, st)
+      else
+        st.unreachable_until = st.unreachable_until or {}
+        st.unreachable_until[st.selected_id] = tg + 12000
+        cancel_help(npc, st, true)
+        if not on_lad and type(npc.set_dest_level_vertex_id) == "function" and lvid ~= nil then
+          npc:set_dest_level_vertex_id(lvid)
+        end
+        return
+      end
+    end
+    if (npc:path_type() ~= game_object.level_path) then
+      npc:set_path_type(game_object.level_path)
+    end
+    local want_vid = dest_vid or st.vertex_id
+    local cur_dest = type(npc.dest_level_vertex_id) == "function" and npc:dest_level_vertex_id() or st.sent_dest_vid
+    if st.sent_dest_vid ~= want_vid or path_failed or (cur_dest ~= nil and cur_dest ~= st.sent_dest_vid) then
+      dest_vid = utils.send_to_nearest_accessible_vertex(npc, want_vid, "xr_help_wounded:2")
+      st.sent_dest_vid = dest_vid
+    else
+      dest_vid = st.sent_dest_vid
+    end
+    st.approach_vid = dest_vid
+    local move_state = has_enemy(npc) and "assault" or "run"
+    if state ~= move_state then
+      state_mgr.set_state(npc, move_state, nil, nil, nil, {fast_set = true})
+    else
+      state_mgr.set_state(npc, move_state)
+    end
+  end
+end
+
+function action_help_wounded:finalize()
+  --state_mgr.set_state(self.object, "idle")
+  local st = self.a
+  cancel_help(self.object, st, false)
+  action_base.finalize(self)
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- BINDER
+----------------------------------------------------------------------------------------------------------------------
+function setup_generic_scheme(npc, ini, scheme, section, stype, temp)
+  local st = xr_logic.assign_storage_and_bind(npc, ini, "help_wounded", section, temp)
+end
+
+function add_to_binder(npc, char_ini, scheme, section, st, temp)
+  local manager = npc:motivation_action_manager()
+
+  if (npc:character_community() == "zombied" or npc:section() == "actor_visual_stalker") then
+    --temp.needs_configured = false
+    manager:add_evaluator(xr_evaluators_id.wounded_exist, property_evaluator_const(false))
+  else
+    manager:add_evaluator(xr_evaluators_id.wounded_exist, evaluator_wounded_exist("wounded_exist", st))
+  end
+
+  local wp = world_property
+
+  temp.action = action_help_wounded(npc:name(), "action_help_wounded", st)
+  temp.action:add_precondition(wp(stalker_ids.property_alive, true))
+  temp.action:add_precondition(wp(stalker_ids.property_anomaly, false))
+
+  temp.action:add_effect(wp(xr_evaluators_id.wounded_exist, false))
+
+  manager:add_action(xr_actions_id.wounded_exist, temp.action)
+end
+
+function configure_actions(npc, ini, scheme, section, stype, temp)
+  local wp = world_property
+
+  temp.action:add_precondition(wp(xr_evaluators_id.sidor_wounded_base, false))
+  temp.action:add_precondition(wp(xr_evaluators_id.wounded_exist, true))
+
+  local manager = npc:motivation_action_manager()
+  local action
+
+  local vis = npc:get_visual_name()
+  if (HelpInCombat or HelpInCombatVisuals[vis]) then
+    action = manager:action(stalker_ids.action_combat_planner)
+    action:add_precondition(wp(xr_evaluators_id.wounded_exist, false))
+    action = manager:action(stalker_ids.action_danger_planner)
+    if (action) then
+      action:add_precondition(wp(xr_evaluators_id.wounded_exist, false))
+    end
+  end
+
+  local p = {
+    xr_actions_id.state_mgr + 1,
+    xr_actions_id.state_mgr + 2,
+    xr_actions_id.alife
+  }
+  for i = 1, #p do
+    action = manager:action(p[i])
+    if (action) then
+      action:add_precondition(wp(xr_evaluators_id.wounded_exist, false))
+    else
+      printf("xr_help_wounded: no action id p[%s]", i)
+    end
+  end
+end
+
+function reset_generic_scheme(npc, scheme, section, stype, t)
+  if not (t) then
+    return
+  end
+
+  if not (t.help_wounded) then
+    return
+  end
+
+  cancel_help(npc, t.help_wounded, false)
+  t.help_wounded.help_wounded_enabled = t.ini:r_bool_ex(section, "help_wounded_enabled", true)
+end
+
+function is_under_help_wounded(npc)
+  local mgr = npc:motivation_action_manager()
+
+  if not mgr:initialized() then
+    return false
+  end
+
+  local current_action_id = mgr:current_action_id()
+  return current_action_id == xr_actions_id.wounded_exist
+end
