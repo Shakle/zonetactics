@@ -1,16 +1,12 @@
 MIT License
 
-Copyright (c) 2026 Global War Alternative Stalker AI contributors
+Copyright (c) 2026 Global War — Alternative Stalker AI contributors
 
-Based on OpenXRay (MIT License, Copyright (c) 2014-2025 OpenXRay and contributors)
-and Global War / xray-16 modifications (ChugunovRoman and contributors).
-
-This project is an unofficial, free, non-commercial fan modification for
-S.T.A.L.K.E.R. / Global War and contains no original GSC Game World game assets.
-When using this modification, please comply with the GSC Game World EULA and
-Fan Content Creation Guidelines:
-https://www.gsc-game.com/eula/
-https://www.gsc-game.com/guidelines/
+Based on OpenXRay (MIT License, Copyright © 2014-2025 OpenXRay and contributors)
+and Global War / xray-16 & launcher-gw (MIT License, Copyright (c) Chugunov Roman /
+Global War Developers and contributors).
+Base gamedata scripts derived from Global War (Global War Developers) and
+Call of Chernobyl (TeamEPIC / Alundaio).
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -29,3 +25,45 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+===============================================================================
+GSC Game World Fan Content Disclaimer / Правовое уведомление (RU / EN)
+===============================================================================
+
+EN:
+This modification is based on the S.T.A.L.K.E.R. universe, which is created
+and fully owned by GSC Game World. It is an unofficial, strictly free,
+non-commercial fan-made modification and has no official affiliation with or
+endorsement by GSC Game World, OpenXRay, or Global War Developers.
+
+This archive contains NO original GSC Game World game assets (no original
+textures, levels, sounds, models, or binaries).
+
+Please support the creators by purchasing the original S.T.A.L.K.E.R. games:
+  - GSC Game World: https://www.gsc-game.com/
+  - Steam:          https://store.steampowered.com/developer/GSCGameWorld
+  - GOG:            https://www.gog.com/en/games?developers=gsc-game-world
+
+When using this modification, please comply with the official GSC Game World
+EULA and Fan Content Creation Guidelines:
+  - EULA:       https://www.gsc-game.com/eula/
+  - Guidelines: https://www.gsc-game.com/guidelines/
+
+RU:
+Данная модификация основана на вселенной S.T.A.L.K.E.R., созданной и
+полностью принадлежащей GSC Game World. Это неофициальная, строго бесплатная,
+некоммерческая фанатская модификация; она не связана официально с
+GSC Game World, OpenXRay или Global War Developers и не одобрена ими.
+
+Архив НЕ содержит оригинальных игровых ассетов GSC Game World (оригинальных
+текстур, уровней, звуков, моделей или исполняемых файлов).
+
+Поддержите авторов, купив оригинальные игры серии S.T.A.L.K.E.R.:
+  - GSC Game World: https://www.gsc-game.com/
+  - Steam:          https://store.steampowered.com/developer/GSCGameWorld
+  - GOG:            https://www.gog.com/en/games?developers=gsc-game-world
+
+При использовании модификации соблюдайте официальные EULA и правила создания
+фанатского контента GSC Game World:
+  - EULA:       https://www.gsc-game.com/eula/
+  - Guidelines: https://www.gsc-game.com/guidelines/

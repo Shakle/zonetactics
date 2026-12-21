@@ -46,8 +46,42 @@ Option 1 (Launcher): Select your GW 0.5.5 folder -> "Install from .zip" -> toggl
 Option 2 (Manual Windows): Extract into your GW 0.5.5 root -> run Start-AltAI.bat for Alt-AI,
 or the official launcher for vanilla Global War.
 
-Credits & License
------------------
-MIT License. Built on OpenXRay (MIT) and Global War / xray-16 (ChugunovRoman and contributors).
-Contains NO original GSC Game World game assets. Free, non-commercial fan modification.
-See LICENSE and https://www.gsc-game.com/guidelines/.
+Credits & License / Авторы и лицензия
+-------------------------------------
+RU:
+Неофициальная, строго бесплатная, некоммерческая фанатская модификация для
+вселенной S.T.A.L.K.E.R. (права принадлежат GSC Game World). Не связана
+официально с GSC Game World, OpenXRay или Global War Developers и не одобрена
+ими. Архив НЕ содержит оригинальных игровых ассетов GSC Game World.
+
+Лицензия: MIT (см. файлы LICENSE и THIRD-PARTY-LICENSES.txt).
+Создано на базе OpenXRay (MIT, Copyright © 2014-2025 OpenXRay and contributors),
+Global War / xray-16 и launcher-gw (MIT, ChugunovRoman / Global War Developers)
+и Call of Chernobyl (TeamEPIC / Alundaio).
+
+Купить оригинальные игры S.T.A.L.K.E.R.:
+  - GSC Game World: https://www.gsc-game.com/
+  - Steam:          https://store.steampowered.com/developer/GSCGameWorld
+  - GOG:            https://www.gog.com/en/games?developers=gsc-game-world
+Правила GSC Game World:
+  - EULA:       https://www.gsc-game.com/eula/
+  - Guidelines: https://www.gsc-game.com/guidelines/
+
+EN:
+Unofficial, strictly free, non-commercial fan-made modification based on the
+S.T.A.L.K.E.R. universe (created and owned by GSC Game World). Has no official
+affiliation with or endorsement by GSC Game World, OpenXRay, or Global War
+Developers. Contains NO original GSC Game World game assets.
+
+License: MIT (see LICENSE and THIRD-PARTY-LICENSES.txt).
+Built on OpenXRay (MIT, Copyright © 2014-2025 OpenXRay and contributors),
+Global War / xray-16 & launcher-gw (MIT, ChugunovRoman / Global War Developers),
+and Call of Chernobyl (TeamEPIC / Alundaio).
+
+Purchase original S.T.A.L.K.E.R. games:
+  - GSC Game World: https://www.gsc-game.com/
+  - Steam:          https://store.steampowered.com/developer/GSCGameWorld
+  - GOG:            https://www.gog.com/en/games?developers=gsc-game-world
+GSC Game World policies:
+  - EULA:       https://www.gsc-game.com/eula/
+  - Guidelines: https://www.gsc-game.com/guidelines/
