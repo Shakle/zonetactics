@@ -1,3 +1,7 @@
+if package and package.config and package.config:sub(1, 1) == "/" then
+  package.path = package.path .. ";./gamedata/?.script;./gamedata/?.lua"
+end
+
 --  Pankzey
 --[[  General Scripting TIPS
 

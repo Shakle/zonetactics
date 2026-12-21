@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Build verified, offline-installable Global War Alt-AI release archives."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import zipfile
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DIST_DIR = REPO_ROOT / "dist"
+ADDON_PREFIX = "addons/alt_ai"
+PYTHON314 = Path("/opt/homebrew/bin/python3.14")
+LUAJIT = Path("/opt/homebrew/bin/luajit")
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def run_preflight() -> None:
+    py = str(PYTHON314) if PYTHON314.is_file() else sys.executable
+    subprocess.run([py, str(REPO_ROOT / "tools/audit_delta.py"), "--verify", str(REPO_ROOT), "--strict"], check=True)
+
+    luajit_bin = str(LUAJIT) if LUAJIT.is_file() else "luajit"
+    scripts_dir = REPO_ROOT / "gamedata/scripts"
+    count = 0
+    for script in sorted(scripts_dir.glob("*.script")):
+        subprocess.run([luajit_bin, "-bl", str(script)], stdout=subprocess.DEVNULL, check=True)
+        count += 1
+    print(f"LuaJIT bytecode check OK ({count} scripts)")
+
+    subprocess.run([luajit_bin, str(REPO_ROOT / "tests/test_gw_ai_medkits.lua"), str(scripts_dir)], check=True)
+
+
+def pack_zip(
+    out_path: Path,
+    base_manifest: dict,
+    platform_tag: str,
+    include_macos_overlay: bool,
+    macos_bin: Path | None,
+    win_bin_dir: Path | None,
+) -> tuple[str, int]:
+    entries: list[tuple[str, Path, int]] = []  # (arcname, disk_path, unix_mode)
+    files_sha256: dict[str, str] = {}
+
+    def add_addon_file(rel: str, disk_path: Path, mode: int = 0o644) -> None:
+        rel_posix = rel.replace("\\", "/")
+        arcname = f"{ADDON_PREFIX}/{rel_posix}"
+        files_sha256[rel_posix] = sha256_file(disk_path)
+        entries.append((arcname, disk_path, mode))
+
+    # Core gamedata overlay
+    gd_root = REPO_ROOT / "gamedata"
+    for p in sorted(gd_root.rglob("*")):
+        if p.is_file() and p.name != ".DS_Store":
+            rel = "gamedata/" + p.relative_to(gd_root).as_posix()
+            add_addon_file(rel, p)
+
+    # macOS shader/texture case fixes
+    if include_macos_overlay:
+        mac_root = REPO_ROOT / "macos-overlays/gamedata"
+        if mac_root.is_dir():
+            for p in sorted(mac_root.rglob("*")):
+                if p.is_file() and p.name != ".DS_Store":
+                    rel = "macos-overlays/gamedata/" + p.relative_to(mac_root).as_posix()
+                    add_addon_file(rel, p)
+
+    # Engine binary payload
+    if macos_bin is not None:
+        add_addon_file("bin/xr_3da", macos_bin, 0o755)
+    if win_bin_dir is not None:
+        for p in sorted(win_bin_dir.rglob("*")):
+            if p.is_file() and p.name != ".DS_Store":
+                rel = "bin/" + p.relative_to(win_bin_dir).as_posix()
+                add_addon_file(rel, p)
+
+    manifest = dict(base_manifest)
+    manifest["platform"] = platform_tag
+    manifest["files_sha256"] = dict(sorted(files_sha256.items()))
+    manifest_bytes = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+    # Root helper files
+    root_files: list[tuple[str, Path, int]] = [
+        ("README-INSTALL.txt", REPO_ROOT / "templates/README-INSTALL.txt", 0o644),
+        ("LICENSE", REPO_ROOT / "LICENSE", 0o644),
+        ("CHANGELOG.md", REPO_ROOT / "CHANGELOG.md", 0o644),
+        ("fsgame_alt_ai.ltx", REPO_ROOT / "templates/fsgame_alt_ai.ltx", 0o644),
+    ]
+    if platform_tag in ("windows-x64", "any"):
+        root_files.append(("Start-AltAI.bat", REPO_ROOT / "templates/Start-AltAI.bat", 0o644))
+    if platform_tag in ("macos-arm64", "any"):
+        root_files.append(("Start-AltAI-Mac.command", REPO_ROOT / "templates/Start-AltAI-Mac.command", 0o755))
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        zinfo = zipfile.ZipInfo(f"{ADDON_PREFIX}/addon.json")
+        zinfo.external_attr = (0o100644 << 16)
+        zinfo.compress_type = zipfile.ZIP_DEFLATED
+        zf.writestr(zinfo, manifest_bytes)
+
+        for arcname, disk_path, mode in entries:
+            zi = zipfile.ZipInfo(arcname)
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = ((0o100000 | mode) << 16)
+            zf.writestr(zi, disk_path.read_bytes())
+
+        for arcname, disk_path, mode in root_files:
+            zi = zipfile.ZipInfo(arcname)
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.external_attr = ((0o100000 | mode) << 16)
+            zf.writestr(zi, disk_path.read_bytes())
+
+    digest = sha256_file(out_path)
+    return digest, out_path.stat().st_size
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build Global War Alt-AI release zips.")
+    parser.add_argument("--macos-bin", type=Path, help="Path to compiled ARM64 xr_3da.")
+    parser.add_argument("--win-bin-dir", type=Path, help="Directory with compiled Windows x64 engine exe/dlls.")
+    parser.add_argument("--gamedata-only", action="store_true", help="Build cross-platform gamedata-only zip.")
+    parser.add_argument("--skip-checks", action="store_true", help="Skip preflight audit/LuaJIT/unit tests.")
+    args = parser.parse_args()
+
+    if not args.skip_checks:
+        run_preflight()
+
+    base_manifest = json.loads((REPO_ROOT / "addon.json").read_text(encoding="utf-8"))
+    version = base_manifest["version"]
+
+    built: list[tuple[str, str, int]] = []
+    if args.macos_bin:
+        if not args.macos_bin.is_file():
+            raise FileNotFoundError(f"macOS binary not found: {args.macos_bin}")
+        name = f"GW-AltAI-v{version}-macos-arm64.zip"
+        digest, size = pack_zip(DIST_DIR / name, base_manifest, "macos-arm64", True, args.macos_bin, None)
+        built.append((name, digest, size))
+        print(f"BUILT {name} ({size} bytes) sha256={digest}")
+
+    if args.win_bin_dir:
+        if not args.win_bin_dir.is_dir():
+            raise FileNotFoundError(f"Windows bin dir not found: {args.win_bin_dir}")
+        name = f"GW-AltAI-v{version}-win64.zip"
+        digest, size = pack_zip(DIST_DIR / name, base_manifest, "windows-x64", False, None, args.win_bin_dir)
+        built.append((name, digest, size))
+        print(f"BUILT {name} ({size} bytes) sha256={digest}")
+
+    if args.gamedata_only or (not args.macos_bin and not args.win_bin_dir):
+        name = f"GW-AltAI-v{version}-gamedata-only.zip"
+        digest, size = pack_zip(DIST_DIR / name, base_manifest, "any", True, None, None)
+        built.append((name, digest, size))
+        print(f"BUILT {name} ({size} bytes) sha256={digest}")
+
+    if built:
+        sums = "".join(f"{digest}  {name}\n" for name, digest, _ in built)
+        (DIST_DIR / "SHA256SUMS.txt").write_text(sums, encoding="utf-8")
+        print(f"Wrote {DIST_DIR / 'SHA256SUMS.txt'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

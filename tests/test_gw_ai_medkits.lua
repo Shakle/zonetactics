@@ -63,11 +63,15 @@ local function make_env(opts)
   local stored = {}
   local callbacks = {}
   local spawned = {}
+  local server_objects = {}
+  local next_se_id = 1000
+  local released_ids = {}
   local enough_ids = true
   local combat_cfg = opts.combat_cfg or {
     settings = {
       ensure_npc_medkits = true,
       ensure_npc_medkits_min = 1,
+      ensure_npc_medkits_keep_vanilla_loot = true,
     }
   }
   local ignore_cfg = opts.ignore_cfg or {
@@ -126,6 +130,32 @@ local function make_env(opts)
     alife = function()
       return {
         has_enough_ids = function(_, n) return enough_ids end,
+        create = function(_, sec, pos, lvid, gvid, parent_id)
+          next_se_id = next_se_id + 1
+          local sid = next_se_id
+          local se = {
+            id = sid,
+            parent_id = parent_id,
+            _section = sec,
+            section_name = function(self) return self._section end,
+          }
+          server_objects[sid] = se
+          spawned[#spawned + 1] = sec
+          local owner = opts.npc_by_id and opts.npc_by_id[parent_id]
+          if owner then
+            owner.inv[#owner.inv + 1] = sec
+          end
+          return se
+        end,
+        object = function(_, sid)
+          return server_objects[sid]
+        end,
+        release = function(_, se_obj, _no_assert)
+          if se_obj and se_obj.id then
+            released_ids[#released_ids + 1] = se_obj.id
+            server_objects[se_obj.id] = nil
+          end
+        end,
       }
     end,
     config_file_exists = function(path)
@@ -224,6 +254,9 @@ local function make_env(opts)
     function npc:character_community() return self.community end
     function npc:rank_as_text() return self.rank end
     function npc:section() return o.section or "sim_default_csky_3" end
+    function npc:position() return { x = 0, y = 0, z = 0 } end
+    function npc:level_vertex_id() return 1 end
+    function npc:game_vertex_id() return 1 end
     function npc:best_enemy() return self.enemy end
     function npc:iterate_inventory(fn, ctx)
       for _, sec in ipairs(self.inv) do
@@ -236,6 +269,8 @@ local function make_env(opts)
       local sname = npc.squad._name or "squad_default"
       npc.squad.name = function() return sname end
     end
+    opts.npc_by_id = opts.npc_by_id or {}
+    opts.npc_by_id[id] = npc
     return npc
   end
 
@@ -252,6 +287,8 @@ local function make_env(opts)
     callbacks = callbacks,
     spawned = spawned,
     stored = stored,
+    server_objects = server_objects,
+    released_ids = released_ids,
     set_time = function(t) now = t end,
     set_enough_ids = function(v) enough_ids = v end,
     reset_spawned = function()
@@ -469,6 +506,99 @@ test("10. gw_alt_ai_version.script exports VERSION 1.0.0 and LABEL Alt-AI v1.0.0
   assert(v.COMPAT_GW == "0.5.5")
   assert(v.LABEL == "Alt-AI v1.0.0", "LABEL mismatch: " .. tostring(v.LABEL))
   v.on_game_start()
+end)
+
+test("11. script-granted medkit is removed on death while vanilla medkit remains in corpse loot", function()
+  local h = make_env({
+    combat_cfg = {
+      settings = {
+        ensure_npc_medkits = true,
+        ensure_npc_medkits_min = 2,
+        ensure_npc_medkits_keep_vanilla_loot = true,
+      }
+    }
+  })
+  local m = h.load_mod("gw_ai_medkits.script")
+  m.on_game_start()
+  local vanilla_id = 500
+  h.server_objects[vanilla_id] = {
+    id = vanilla_id,
+    parent_id = 1,
+    _section = "medkit_army",
+    section_name = function(self) return self._section end,
+  }
+  local npc = h.new_npc({ id = 1, inv = { "medkit_army" } })
+  h.set_time(0)
+  h.emit("npc_on_net_spawn", npc)
+  h.set_time(2000)
+  h.emit("npc_on_update", npc)
+  assert(#h.spawned == 1 and h.spawned[1] == "medkit", "expected 1 top-up medkit")
+  local raw_ids = h.stored[h.skey(npc:id(), npc:name(), "gw_ai_medkit_ids")]
+  local granted_id = assert(tonumber(raw_ids), "expected tracked medkit id")
+  assert(h.server_objects[granted_id] ~= nil, "granted medkit should exist while alive")
+  h.emit("npc_on_death_callback", npc)
+  assert(h.server_objects[granted_id] == nil, "granted medkit must be removed on death")
+  assert(h.server_objects[vanilla_id] ~= nil, "vanilla medkit must stay in corpse loot")
+  assert(#h.released_ids == 1 and h.released_ids[1] == granted_id)
+  assert(h.stored[h.skey(npc:id(), npc:name(), "gw_ai_medkit_ids")] == nil)
+end)
+
+test("12. consumed, transferred, or recycled medkit IDs are never released on death", function()
+  local h = make_env({
+    combat_cfg = {
+      settings = {
+        ensure_npc_medkits = true,
+        ensure_npc_medkits_min = 3,
+        ensure_npc_medkits_keep_vanilla_loot = true,
+      }
+    }
+  })
+  local m = h.load_mod("gw_ai_medkits.script")
+  m.on_game_start()
+  local npc = h.new_npc({ id = 10, inv = {} })
+  h.set_time(0)
+  h.emit("npc_on_net_spawn", npc)
+  h.set_time(2000)
+  h.emit("npc_on_update", npc)
+  local ids = {}
+  for tok in h.stored[h.skey(npc:id(), npc:name(), "gw_ai_medkit_ids")]:gmatch("%d+") do
+    ids[#ids + 1] = tonumber(tok)
+  end
+  assert(#ids == 3, "expected 3 tracked ids")
+  -- ID 1: already consumed
+  h.server_objects[ids[1]] = nil
+  -- ID 2: transferred to another owner
+  h.server_objects[ids[2]].parent_id = 999
+  -- ID 3: recycled into a different section
+  h.server_objects[ids[3]]._section = "wpn_ak74"
+
+  h.emit("npc_on_death_callback", npc)
+  assert(#h.released_ids == 0, "must never release consumed/transferred/recycled IDs")
+  assert(h.server_objects[ids[2]] ~= nil, "transferred item must remain")
+  assert(h.server_objects[ids[3]] ~= nil, "recycled item must remain")
+end)
+
+test("13. keep_vanilla_loot=false leaves script-granted medkit in corpse loot", function()
+  local h = make_env({
+    combat_cfg = {
+      settings = {
+        ensure_npc_medkits = true,
+        ensure_npc_medkits_min = 1,
+        ensure_npc_medkits_keep_vanilla_loot = false,
+      }
+    }
+  })
+  local m = h.load_mod("gw_ai_medkits.script")
+  m.on_game_start()
+  local npc = h.new_npc({ id = 20, inv = {} })
+  h.set_time(0)
+  h.emit("npc_on_net_spawn", npc)
+  h.set_time(2000)
+  h.emit("npc_on_update", npc)
+  local granted_id = assert(tonumber(h.stored[h.skey(npc:id(), npc:name(), "gw_ai_medkit_ids")]))
+  h.emit("npc_on_death_callback", npc)
+  assert(#h.released_ids == 0, "must not release when keep_vanilla_loot=false")
+  assert(h.server_objects[granted_id] ~= nil, "granted medkit must stay when keep_vanilla_loot=false")
 end)
 
 print("ALL GW ALT-AI ADDON TESTS PASSED (" .. passed .. " cases)")
