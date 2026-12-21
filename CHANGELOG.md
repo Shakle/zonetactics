@@ -14,6 +14,7 @@ The format follows [Semantic Versioning](https://semver.org/).
 - Unit tests (`tests/test_gw_ai_medkits.lua`) verifying medkit guarantees, custom armament compatibility, cleaned `gm_armament.script`, and version metadata.
 - Legal and license notices (`LICENSE`, `THIRD-PARTY-LICENSES.txt`, and `templates/README-INSTALL.txt`) covering MIT terms, upstream attributions (OpenXRay, Global War / ChugunovRoman, Call of Chernobyl), and GSC Game World Fan Content Guidelines disclaimer and official store links.
 - Native Windows GUI launcher stub (`Start-AltAI.exe` via `misc/windows/Start-AltAI.cpp` + `.rc`) — launches the addon with no console window, handles non-ASCII/Cyrillic paths via a temporary virtual drive, and falls back to vanilla `bin\` DLLs so Windows players need no second launcher.
+- Original S.T.A.L.K.E.R.: Call of Pripyat ownership check before launching Alt-AI: Windows Registry check (Steam Classic `41700`, Steam Enhanced Edition `2427430`, Retail GSC, GOG Classic `1207660583`, GOG Enhanced Edition `1525093053`) in `Start-AltAI.exe` / `Start-AltAI.bat`, and auto-detection + folder picker in `GWD Launcher Mac.app` (and `Start-AltAI-Mac.command`) on macOS.
 
 ### Changed
 - Cleaned `gm_armament.script` by removing Clear Sky `check_csky_primary` / `csky_pending` loadout upgrades while preserving `config_file_exists` and `ini:section_exist` crash-safety fixes.

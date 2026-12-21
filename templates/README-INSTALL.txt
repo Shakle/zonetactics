@@ -4,8 +4,10 @@ Global War — Alternative Stalker AI (v1.0.0)
 RU — Установка (офлайн, без перезаписи ванильных файлов)
 -------------------------------------------------------
 Предварительно скачайте:
-1. Чистый Global War 0.5.5 (с установленными патчами 0.5.5-patch1..5).
-2. Архив аддона под вашу ОС:
+1. Установленную лицензионную копию S.T.A.L.K.E.R.: Зов Припяти (Steam, Enhanced Edition,
+   GOG или коробочная версия) — обязательное требование для запуска аддона.
+2. Чистый Global War 0.5.5 (с установленными патчами 0.5.5-patch1..5).
+3. Архив аддона под вашу ОС:
    - Windows: GW-AltAI-v1.0.0-win64.zip
    - macOS:   GW-AltAI-v1.0.0-macos-arm64.zip
 
@@ -14,8 +16,9 @@ Windows (2 шага — без второго лаунчера):
    (рядом с fsgame.ltx). Ванильные bin\ и gamedata\ НЕ перезаписываются —
    появятся папка addons\alt_ai\ и файл Start-AltAI.exe (плюс Start-AltAI.bat).
 2. Для игры с аддоном запускайте Start-AltAI.exe (без чёрного окна консоли;
-   резервный вариант — Start-AltAI.bat). В главном меню появится подпись
-   «| Alt-AI v1.0.0».
+   резервный вариант — Start-AltAI.bat). Пускач автоматически проверит наличие
+   оригинального S.T.A.L.K.E.R.: Зов Припяти в реестре Windows (Steam / GOG / Retail).
+   В главном меню появится подпись «| Alt-AI v1.0.0».
    Для игры в чистый Global War и установки патчей запускайте обычный
    официальный Global War Launcher как раньше.
 
@@ -25,7 +28,9 @@ macOS (через GWD Launcher Mac.app):
    GW-AltAI-v1.0.0-macos-arm64.zip.
 3. Лаунчер проверит addon.json и SHA-256 и аккуратно распакует аддон в addons/alt_ai/,
    не трогая ванильные bin/ и gamedata/.
-4. Переключайте галочку «Вкл / Выкл» в любой момент перед запуском:
+4. Если оригинальный S.T.A.L.K.E.R.: Зов Припяти не определился автоматически (Steam,
+   CrossOver, Whisky, Heroic), нажмите «Указать папку CoP» и выберите папку оригинала.
+5. Переключайте галочку «Вкл / Выкл» в любой момент перед запуском:
    - Выкл -> чистый Global War
    - Вкл  -> Global War + Alt-AI v1.0.0 (в главном меню будет подпись «| Alt-AI v1.0.0»)
 
@@ -45,17 +50,22 @@ macOS (через GWD Launcher Mac.app):
 EN — Quick Install (Offline, Non-Destructive Overlay)
 -----------------------------------------------------
 Pre-download:
-1. Clean Global War 0.5.5 (with patches 0.5.5-patch1..5).
-2. The Alt-AI archive for your platform (win64 or macos-arm64).
+1. An installed licensed copy of S.T.A.L.K.E.R.: Call of Pripyat (Steam, Enhanced Edition,
+   GOG, or retail) — required to launch Alt-AI.
+2. Clean Global War 0.5.5 (with patches 0.5.5-patch1..5).
+3. The Alt-AI archive for your platform (win64 or macos-arm64).
 
 Windows (2 steps — no second launcher needed):
 1. Extract GW-AltAI-v1.0.0-win64.zip into your Global War 0.5.5 root (next to fsgame.ltx).
    Vanilla bin\ and gamedata\ are untouched; addons\alt_ai\ and Start-AltAI.exe are added.
 2. Run Start-AltAI.exe to play with Alt-AI (no console window; Start-AltAI.bat is kept as fallback).
+   The launcher checks the Windows Registry for original Call of Pripyat (Steam / GOG / retail).
    Use the official Global War Launcher as usual for vanilla Global War and updates.
 
 macOS (via GWD Launcher Mac.app):
-Select your GW 0.5.5 folder -> "Install from .zip" -> toggle On/Off anytime before launch.
+Select your GW 0.5.5 folder -> "Install from .zip" -> if original Call of Pripyat is not
+auto-detected (Steam / CrossOver / Whisky / Heroic), pick its folder in the addon card ->
+toggle On/Off anytime before launch.
 
 Credits & License / Авторы и лицензия
 -------------------------------------
