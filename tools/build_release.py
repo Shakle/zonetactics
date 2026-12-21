@@ -178,7 +178,10 @@ def main() -> int:
         built.append((name, digest, size))
         print(f"BUILT {name} ({size} bytes) sha256={digest}")
 
-    if args.gamedata_only or (not args.macos_bin and not args.win_bin_dir):
+    if not args.macos_bin and not args.win_bin_dir and not args.gamedata_only:
+        parser.error("Specify at least one of --macos-bin, --win-bin-dir, or --gamedata-only.")
+
+    if args.gamedata_only:
         name = f"GW-AltAI-v{version}-gamedata-only.zip"
         digest, size = pack_zip(DIST_DIR / name, base_manifest, "any", True, None, None)
         built.append((name, digest, size))

@@ -8,7 +8,6 @@ RU — Установка (офлайн, без перезаписи ванил�
 2. Архив аддона под вашу ОС:
    - Windows: GW-AltAI-v1.0.0-win64.zip
    - macOS:   GW-AltAI-v1.0.0-macos-arm64.zip
-   (либо GW-AltAI-v1.0.0-gamedata-only.zip)
 
 Windows (2 шага — без второго лаунчера):
 1. Распакуйте GW-AltAI-v1.0.0-win64.zip прямо в корень папки Global War 0.5.5
@@ -47,7 +46,7 @@ EN — Quick Install (Offline, Non-Destructive Overlay)
 -----------------------------------------------------
 Pre-download:
 1. Clean Global War 0.5.5 (with patches 0.5.5-patch1..5).
-2. The Alt-AI archive for your platform (win64, macos-arm64, or gamedata-only).
+2. The Alt-AI archive for your platform (win64 or macos-arm64).
 
 Windows (2 steps — no second launcher needed):
 1. Extract GW-AltAI-v1.0.0-win64.zip into your Global War 0.5.5 root (next to fsgame.ltx).
