@@ -15,6 +15,7 @@ The format follows [Semantic Versioning](https://semver.org/).
 - Legal and license notices (`LICENSE`, `THIRD-PARTY-LICENSES.txt`, and `templates/README-INSTALL.txt`) covering MIT terms, upstream attributions (OpenXRay, Global War / ChugunovRoman, Call of Chernobyl), and GSC Game World Fan Content Guidelines disclaimer and official store links.
 - Native Windows GUI launcher stub (`Start-AltAI.exe` via `misc/windows/Start-AltAI.cpp` + `.rc`) — launches the addon with no console window, handles non-ASCII/Cyrillic paths via a temporary virtual drive, and falls back to vanilla `bin\` DLLs so Windows players need no second launcher.
 - Original S.T.A.L.K.E.R.: Call of Pripyat ownership check before launching Alt-AI: Windows Registry check (Steam Classic `41700`, Steam Enhanced Edition `2427430`, Retail GSC, GOG Classic `1207660583`, GOG Enhanced Edition `1525093053`) in `Start-AltAI.exe` / `Start-AltAI.bat`, and auto-detection + folder picker in `GWD Launcher Mac.app` (and `Start-AltAI-Mac.command`) on macOS.
+- Official addon branding **Тактика Зоны (Zone Tactics) 1.0.0** and localized amber main-menu badge above the game version (`st_gw_addon_menu_badge` in `rus`/`eng/st_gw_squad_reports.xml`, `gw_alt_ai_version.script`, `ui_main_menu.script`).
 - Detailed documentation bundled in release archives: `docs/PATCH-NOTES.md` (feature breakdown & release note summary) and `docs/DEVELOPER-GUIDE.md` (full C++ engine diff map, Lua/config inventory, new API signatures, and porting guide).
 
 ### Changed

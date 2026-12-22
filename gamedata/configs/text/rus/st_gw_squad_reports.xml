@@ -42,4 +42,7 @@
     <string id="st_gw_report_captured_partial">
         <text>Точка «%s» взята. Подтверждённые потери нашего отряда: %s.</text>
     </string>
+    <string id="st_gw_addon_menu_badge">
+        <text>Тактика Зоны %s</text>
+    </string>
 </string_table>

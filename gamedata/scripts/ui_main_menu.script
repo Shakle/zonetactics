@@ -70,11 +70,24 @@ function main_menu:InitControls()
 
   local _ver = xml:InitStatic("static_version", self)
   local mm = _G.main_menu.get_main_menu()
-  local ver_text = "STALKER: " .. (_G.GAME_VERSION)
-  if _G.gw_alt_ai_version and _G.gw_alt_ai_version.LABEL then
-    ver_text = ver_text .. " | " .. _G.gw_alt_ai_version.LABEL
+  _ver:TextControl():SetText("STALKER: " .. (_G.GAME_VERSION))
+
+  if _G.gw_alt_ai_version then
+    local badge_text = (type(_G.gw_alt_ai_version.get_menu_label) == "function")
+      and _G.gw_alt_ai_version.get_menu_label()
+      or _G.gw_alt_ai_version.LABEL
+    if badge_text and badge_text ~= "" then
+      local addon_ver = xml:InitStatic("static_version", self)
+      local pos = _ver.GetWndPos and _ver:GetWndPos() or nil
+      local bx = pos and pos.x or 14
+      local by = (pos and pos.y or 740) - 24
+      addon_ver:SetWndPos(vector2():set(bx, by))
+      local tc = addon_ver:TextControl()
+      tc:SetText(badge_text)
+      tc:SetTextColor(GetARGB(255, 245, 196, 92))
+      self.gw_addon_ver = addon_ver
+    end
   end
-  _ver:TextControl():SetText(ver_text)
 
   -- Message Window
   self.msg_wnd = xml:InitFrame("msg_wnd:background", self)

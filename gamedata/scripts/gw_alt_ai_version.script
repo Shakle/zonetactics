@@ -1,10 +1,24 @@
 ADDON_ID = "gw-alt-ai"
+NAME = "Zone Tactics"
 VERSION = "1.0.0"
 COMPAT_GW = "0.5.5"
-LABEL = "Alt-AI v" .. VERSION
+LABEL = NAME .. " " .. VERSION
+
+function get_menu_label()
+  if game and type(game.translate_string) == "function" then
+    local tpl = game.translate_string("st_gw_addon_menu_badge")
+    if type(tpl) == "string" and tpl ~= "" and tpl ~= "st_gw_addon_menu_badge" then
+      if string.find(tpl, "%%s") then
+        return string.format(tpl, VERSION)
+      end
+      return tpl .. " " .. VERSION
+    end
+  end
+  return LABEL
+end
 
 function on_game_start()
   if printf then
-    printf("[GW-AltAI] %s active (compat GW %s)", LABEL, COMPAT_GW)
+    printf("[ZoneTactics] %s active (compat GW %s)", LABEL, COMPAT_GW)
   end
 end

@@ -42,4 +42,7 @@
     <string id="st_gw_report_captured_partial">
         <text>Point "%s" secured. Confirmed losses in our squad: %s.</text>
     </string>
+    <string id="st_gw_addon_menu_badge">
+        <text>Zone Tactics %s</text>
+    </string>
 </string_table>
