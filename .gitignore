@@ -1,4 +1,5 @@
 .DS_Store
 dist/
+win64-bin/
 *.pyc
 __pycache__/
