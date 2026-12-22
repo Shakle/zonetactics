@@ -47,6 +47,11 @@ macOS (через GWD Launcher Mac.app):
 - Временные тактические укрытия (gw_tactical_smart_cover) не пишутся в .scop, чтобы сохранения
   оставались совместимыми между аддоном и ванилой.
 
+Документация в архиве:
+- PATCH-NOTES.md     — подробное описание всех систем аддона и готовые пункты для патч-ноута.
+- DEVELOPER-GUIDE.md — техническая карта изменений движка (C++), скриптов (Lua) и конфигов,
+                       инструкция по переиспользованию наработок в других модах.
+
 EN — Quick Install (Offline, Non-Destructive Overlay)
 -----------------------------------------------------
 Pre-download:
@@ -66,6 +71,11 @@ macOS (via GWD Launcher Mac.app):
 Select your GW 0.5.5 folder -> "Install from .zip" -> if original Call of Pripyat is not
 auto-detected (Steam / CrossOver / Whisky / Heroic), pick its folder in the addon card ->
 toggle On/Off anytime before launch.
+
+Documentation included:
+- PATCH-NOTES.md     — detailed feature breakdown and release note highlights.
+- DEVELOPER-GUIDE.md — technical reference of C++ engine patches, Lua scripts, configs,
+                       and how to reuse/port components into other mods.
 
 Credits & License / Авторы и лицензия
 -------------------------------------

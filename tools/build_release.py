@@ -88,9 +88,11 @@ def pack_zip(
                 rel = "bin/" + p.relative_to(win_bin_dir).as_posix()
                 add_addon_file(rel, p)
 
-    # License and third-party notices inside addons/alt_ai/ (covered by files_sha256)
+    # License, third-party notices, and documentation inside addons/alt_ai/ (covered by files_sha256)
     add_addon_file("LICENSE", REPO_ROOT / "LICENSE")
     add_addon_file("THIRD-PARTY-LICENSES.txt", REPO_ROOT / "THIRD-PARTY-LICENSES.txt")
+    add_addon_file("docs/PATCH-NOTES.md", REPO_ROOT / "docs/PATCH-NOTES.md")
+    add_addon_file("docs/DEVELOPER-GUIDE.md", REPO_ROOT / "docs/DEVELOPER-GUIDE.md")
 
     manifest = dict(base_manifest)
     manifest["platform"] = platform_tag
@@ -100,6 +102,8 @@ def pack_zip(
     # Root helper files
     root_files: list[tuple[str, Path, int]] = [
         ("README-INSTALL.txt", REPO_ROOT / "templates/README-INSTALL.txt", 0o644),
+        ("PATCH-NOTES.md", REPO_ROOT / "docs/PATCH-NOTES.md", 0o644),
+        ("DEVELOPER-GUIDE.md", REPO_ROOT / "docs/DEVELOPER-GUIDE.md", 0o644),
         ("LICENSE", REPO_ROOT / "LICENSE", 0o644),
         ("THIRD-PARTY-LICENSES.txt", REPO_ROOT / "THIRD-PARTY-LICENSES.txt", 0o644),
         ("CHANGELOG.md", REPO_ROOT / "CHANGELOG.md", 0o644),
