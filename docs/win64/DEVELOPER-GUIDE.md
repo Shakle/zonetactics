@@ -20,7 +20,7 @@ README-INSTALL.txt              # Инструкция прямо рядом с 
 addons/zonetactics/             # Единственная папка аддона (при переносе только addons/ — 0 файлов в корне)
 ├── addon.json                  # Манифест (id, version, platform, files_sha256)
 ├── Start-ZT.exe                # Нативный Win32 GUI-пускач без консоли
-├── Start-ZT.bat                # Резервный batch-пускач с проверкой реестра
+├── Start-ZT.bat                # Резервный batch-пускач
 ├── Start-ZT-Debug.bat          # Пускач со спавнером (-dbg, клавиша S в главном меню)
 ├── fsgame_zt.ltx               # Справочный шаблон оверлея для fsgame.ltx
 ├── README-INSTALL.txt          # Краткая инструкция установки (RU/EN)
@@ -130,7 +130,6 @@ addons/zonetactics/             # Единственная папка аддон
 ### 3.9. Инфраструктура сборки и запуска (`misc/windows/`, `.github/workflows/`)
 - **`misc/windows/Start-ZT.cpp` + `Start-ZT.rc`:** нативный Win32 GUI-пускач (`/SUBSYSTEM:WINDOWS`, иконка `stalker_cop.ico`, 0 окон консоли):
   - сам находит `fsgame.ltx` в родительской папке Global War (на 1–2 уровня выше), проверяет `bin\xrEngine.exe` и `gamedata` внутри папки аддона и задаёт рабочую директорию процесса на корень Global War;
-  - проверяет установленный оригинальный **S.T.A.L.K.E.R.: Call of Pripyat** в реестре Windows (Steam `41700` / Enhanced `2427430`, Retail GSC, GOG `1207660583` / Enhanced `1525093053`, 64- и 32-битные ветки);
   - для путей с кириллицей монтирует временный виртуальный диск через `DefineDosDeviceW` и размонтирует его после выхода из игры;
   - добавляет `addons\zonetactics\bin` перед ванильным `bin` в `PATH` (наши DLL в приоритете, недостающие системные — из ванилы) и передаёт `-addon_gamedata "addons\zonetactics\gamedata"`.
 - **`Start-ZT.bat` / `Start-ZT-Debug.bat`:** резервный batch-пускач и отдельный пускач со спавнером (`-dbg`, клавиша `S` в главном меню).

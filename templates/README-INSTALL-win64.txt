@@ -4,10 +4,8 @@ Global War — Тактика Зоны (Zone Tactics) 1.0.0 (Windows x64)
 RU — Установка (офлайн, без перезаписи ванильных файлов)
 -------------------------------------------------------
 Предварительно скачайте:
-1. Установленную лицензионную копию S.T.A.L.K.E.R.: Зов Припяти (Steam, Enhanced Edition,
-   GOG или коробочная версия) — обязательное требование для запуска аддона.
-2. Чистый Global War 0.5.5 (с установленными патчами 0.5.5-patch1..5).
-3. Архив аддона GW-ZT-1.0.0-win64.zip.
+1. Чистый Global War 0.5.5 (с установленными патчами 0.5.5-patch1..5).
+2. Архив аддона GW-ZT-1.0.0-win64.zip.
 
 Установка (2 шага — полностью изолированная папка, 0 файлов в корне):
 1. Откройте GW-ZT-1.0.0-win64.zip и перетащите папку addons в папку Global War 0.5.5
@@ -19,9 +17,8 @@ RU — Установка (офлайн, без перезаписи ванил�
    Для запуска со спавнером (-dbg, клавиша S в главном меню) запускайте
    Start-ZT-Debug.bat — логи боя и движка (appdata\logs\openxray_*.log и
    squad_debug.log) пишутся всегда автоматически даже в обычном Start-ZT.exe.
-   Пускач сам найдёт fsgame.ltx в корне Global War, подключит все файлы
-   игры (database, gamedata, appdata с сейвами) и проверит наличие
-   оригинального S.T.A.L.K.E.R.: Зов Припяти в реестре Windows.
+   Пускач сам найдёт fsgame.ltx в корне Global War и подключит все файлы
+   игры (database, gamedata, appdata с сейвами).
    В главном меню над версией игры появится янтарная строка «Тактика Зоны 1.0.0».
    Для игры в чистый Global War запускайте официальный Global War Launcher.
    Для полного удаления аддона достаточно удалить папку addons\zonetactics\.
@@ -55,10 +52,8 @@ RU — Установка (офлайн, без перезаписи ванил�
 EN — Quick Install (Offline, Non-Destructive Overlay)
 -----------------------------------------------------
 Pre-download:
-1. An installed licensed copy of S.T.A.L.K.E.R.: Call of Pripyat (Steam, Enhanced Edition,
-   GOG, or retail) — required to launch Zone Tactics (ZT).
-2. Clean Global War 0.5.5 (with patches 0.5.5-patch1..5).
-3. The Windows x64 addon archive GW-ZT-1.0.0-win64.zip.
+1. Clean Global War 0.5.5 (with patches 0.5.5-patch1..5).
+2. The Windows x64 addon archive GW-ZT-1.0.0-win64.zip.
 
 Install (2 steps — fully isolated folder, zero root files):
 1. Open GW-ZT-1.0.0-win64.zip and drag the addons folder into your Global War 0.5.5 root
@@ -69,8 +64,7 @@ Install (2 steps — fully isolated folder, zero root files):
    Start-ZT.bat is kept as fallback). Use Start-ZT-Debug.bat to launch with the spawner
    (-dbg, key S in the main menu). Logs (appdata\logs\openxray_*.log and squad_debug.log)
    are always written automatically even in normal Start-ZT.exe mode. It uses all Global
-   War files (database, gamedata, appdata/saves) and checks the Windows Registry for
-   original Call of Pripyat.
+   War files (database, gamedata, appdata/saves).
    Use the official Global War Launcher for vanilla Global War and updates.
    To uninstall completely, just delete addons\zonetactics\.
 

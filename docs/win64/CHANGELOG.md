@@ -15,7 +15,6 @@ The format follows [Semantic Versioning](https://semver.org/).
 - Legal and license notices (`LICENSE`, `THIRD-PARTY-LICENSES.txt`, and `README-INSTALL.txt`) covering MIT terms, upstream attributions (OpenXRay, Global War / ChugunovRoman, Call of Chernobyl), and GSC Game World Fan Content Guidelines disclaimer and official store links.
 - Native Windows GUI launcher stub (`addons\zonetactics\Start-ZT.exe` via `misc/windows/Start-ZT.cpp` + `.rc`) — self-contained inside `addons\zonetactics\` with zero files added to the Global War root, auto-locates parent `fsgame.ltx`, sets CWD to the game root — launches the addon with no console window, handles non-ASCII/Cyrillic paths via a temporary virtual drive, and falls back to vanilla `bin\` DLLs so players need no second launcher.
 - Separate debug launcher (`addons\zonetactics\Start-ZT-Debug.bat`) launching with `-dbg` (spawner on key `S` in the main menu). Logs (`appdata\logs\openxray_*.log`, `squad_debug.log`) are always written automatically.
-- Original S.T.A.L.K.E.R.: Call of Pripyat ownership check via Windows Registry (Steam Classic `41700`, Steam Enhanced Edition `2427430`, Retail GSC, GOG Classic `1207660583`, GOG Enhanced Edition `1525093053`) in `Start-ZT.exe` and `Start-ZT.bat`.
 - Windows x64 `Release | x64` (shared DLL) engine build preserving all Lua exports and full `XRAY_EXCEPTIONS=1` Luabind diagnostics.
 - Detailed documentation included in the release archive: `PATCH-NOTES.md` and `DEVELOPER-GUIDE.md`.
 

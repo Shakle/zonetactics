@@ -4,10 +4,8 @@ Global War — Тактика Зоны (Zone Tactics) 1.0.0 (macOS ARM64)
 RU — Установка (офлайн, без перезаписи ванильных файлов)
 -------------------------------------------------------
 Предварительно скачайте:
-1. Установленную лицензионную копию S.T.A.L.K.E.R.: Зов Припяти (Steam, Enhanced Edition,
-   GOG или коробочная версия) — обязательное требование для запуска аддона.
-2. Чистый Global War 0.5.5 (с установленными патчами 0.5.5-patch1..5).
-3. Архив аддона GW-ZT-1.0.0-macos-arm64.zip.
+1. Чистый Global War 0.5.5 (с установленными патчами 0.5.5-patch1..5).
+2. Архив аддона GW-ZT-1.0.0-macos-arm64.zip.
 
 Установка (через GWD Launcher Mac.app):
 1. Откройте GWD Launcher Mac.app, выберите (или добавьте локально) папку Global War 0.5.5.
@@ -15,9 +13,7 @@ RU — Установка (офлайн, без перезаписи ванил�
    GW-ZT-1.0.0-macos-arm64.zip.
 3. Лаунчер проверит addon.json и SHA-256 и аккуратно распакует аддон
    в addons/zonetactics/, не трогая корень, bin/ и gamedata/.
-4. Если оригинальный S.T.A.L.K.E.R.: Зов Припяти не определился автоматически (Steam,
-   CrossOver, Whisky, Heroic), нажмите «Указать папку CoP» и выберите папку оригинала.
-5. Переключайте галочку «Вкл / Выкл» в любой момент перед запуском:
+4. Переключайте галочку «Вкл / Выкл» в любой момент перед запуском:
    - Выкл -> чистый Global War
    - Вкл  -> Global War + Тактика Зоны 1.0.0 (над версией игры появится янтарная строка «Тактика Зоны 1.0.0»)
 
@@ -57,15 +53,11 @@ RU — Установка (офлайн, без перезаписи ванил�
 EN — Quick Install (Offline, Non-Destructive Overlay)
 -----------------------------------------------------
 Pre-download:
-1. An installed licensed copy of S.T.A.L.K.E.R.: Call of Pripyat (Steam, Enhanced Edition,
-   GOG, or retail) — required to launch Zone Tactics (ZT).
-2. Clean Global War 0.5.5 (with patches 0.5.5-patch1..5).
-3. The macOS ARM64 addon archive GW-ZT-1.0.0-macos-arm64.zip.
+1. Clean Global War 0.5.5 (with patches 0.5.5-patch1..5).
+2. The macOS ARM64 addon archive GW-ZT-1.0.0-macos-arm64.zip.
 
 Install (via GWD Launcher Mac.app):
-Select your GW 0.5.5 folder -> "Install from .zip" -> if original Call of Pripyat is not
-auto-detected (Steam / CrossOver / Whisky / Heroic), pick its folder in the addon card ->
-toggle On/Off anytime before launch.
+Select your GW 0.5.5 folder -> "Install from .zip" -> toggle On/Off anytime before launch.
 
 Direct CLI launch (and spawner mode):
 - Normal launch: addons/zonetactics/Start-ZT-Mac.command

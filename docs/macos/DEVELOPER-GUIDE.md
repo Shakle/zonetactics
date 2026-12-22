@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | Аддон (данные и релизный упаковщик) | `gw-zt-addon/` (репозиторий аддона) | Чистая дельта `gamedata/` (173 файла), `macos-overlays/gamedata/` (13 файлов), метаданные `addon.json`, тесты, шаблоны запуска, документация |
 | Движок (C++ форк `ChugunovRoman/xray-16`) | `macos-native/engine-src/` | Overlay VFS, AI/физика/навигация/SmartCover/UI/OpenGL-правки (145 файлов, `+5150 / -778` строк), CI-скрипт сборки ARM64 |
-| Лаунчер (форк `launcher-gw`) | `macos-native/launcher-src/` | Tauri v2 лаунчер `GWD Launcher Mac.app` с установкой `.zip` по SHA-256, переключателем «Вкл/Выкл» и проверкой оригинального Call of Pripyat |
+| Лаунчер (форк `launcher-gw`) | `macos-native/launcher-src/` | Tauri v2 лаунчер `GWD Launcher Mac.app` с установкой `.zip` по SHA-256 и переключателем «Вкл/Выкл» |
 
 ### Структура готового релизного архива (`GW-ZT-1.0.0-macos-arm64.zip`)
 
@@ -128,7 +128,7 @@ addons/zonetactics/             # Единственная папка аддон
 - **`xrRenderGL/glHW.cpp`, `glUploadContext.{cpp,hpp}`, `glState.cpp`, `glBufferUtils.cpp`, `glTexture.cpp`, `xrRender/ShaderResourceTraits.h`, `dxImGuiRender.cpp`, `xrRender_R2/*`:** совместимость OpenGL-рендера на macOS / Apple Silicon и правки работы с ресурсами/ImGui.
 
 ### 3.9. Инфраструктура сборки и запуска (`.github/workflows/`)
-- **`GWD Launcher Mac.app` (`launcher-src`):** нативная установка `.zip` по SHA-256 в `addons/zonetactics/`, автопоиск и ручной выбор папки оригинального Call of Pripyat, переключатель «Вкл / Выкл», проброс `-dbg` для спавнера.
+- **`GWD Launcher Mac.app` (`launcher-src`):** нативная установка `.zip` по SHA-256 в `addons/zonetactics/`, переключатель «Вкл / Выкл», проброс `-dbg` для спавнера.
 - **`Start-ZT-Mac.command` / `Start-ZT-Debug-Mac.command`:** резервный CLI-пускач и отдельный пускач со спавнером (`-dbg`).
 - **`.github/workflows/build-zt.yml`** — сборка под macOS ARM64 (`ReleaseMasterGold`).
 

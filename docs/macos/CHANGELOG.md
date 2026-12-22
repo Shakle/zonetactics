@@ -13,7 +13,6 @@ The format follows [Semantic Versioning](https://semver.org/).
 - Bidirectional save compatibility: `CSE_SmartCover::can_save()` omits runtime-only `gw_tactical_smart_cover` objects from `.scop` saves so saves remain loadable in vanilla Global War.
 - Unit tests (`tests/test_gw_ai_medkits.lua`) verifying medkit guarantees, custom armament compatibility, cleaned `gm_armament.script`, and version metadata.
 - Legal and license notices (`LICENSE`, `THIRD-PARTY-LICENSES.txt`, and `README-INSTALL.txt`) covering MIT terms, upstream attributions (OpenXRay, Global War / ChugunovRoman, Call of Chernobyl), and GSC Game World Fan Content Guidelines disclaimer and official store links.
-- Original S.T.A.L.K.E.R.: Call of Pripyat auto-detection + folder picker in `GWD Launcher Mac.app` and `Start-ZT-Mac.command`.
 - Separate debug CLI launcher (`addons/zonetactics/Start-ZT-Debug-Mac.command`) launching with `-dbg` (spawner on key `S` in the main menu). Logs (`appdata/logs/openxray_*.log`, `squad_debug.log`) are always written automatically.
 - macOS-only GL shader, font (`Arial` + `[hud_font_menu]`), and texture case fixes under `macos-overlays/gamedata/`.
 - Detailed documentation included in the release archive: `PATCH-NOTES.md` and `DEVELOPER-GUIDE.md`.
