@@ -1,4 +1,4 @@
--- Unit tests for gw_ai_medkits.script, cleaned gm_armament.script, and gw_alt_ai_version.script.
+-- Unit tests for gw_ai_medkits.script, cleaned gm_armament.script, and gw_zt_version.script.
 local scripts_dir = assert(arg[1], "scripts directory required")
 
 local function read_file(path)
@@ -498,10 +498,10 @@ test("9. cleaned gm_armament.script removes check_csky_primary/csky_pending and 
   assert(#h.spawned == 0, "saved csky NPC must not be upgraded")
 end)
 
-test("10. gw_alt_ai_version.script exports Zone Tactics 1.0.0 and localized menu badge", function()
+test("10. gw_zt_version.script exports Zone Tactics 1.0.0 and localized menu badge", function()
   local h = make_env()
-  local v = h.load_mod("gw_alt_ai_version.script")
-  assert(v.ADDON_ID == "gw-alt-ai")
+  local v = h.load_mod("gw_zt_version.script")
+  assert(v.ADDON_ID == "gw-zt")
   assert(v.NAME == "Zone Tactics", "NAME mismatch: " .. tostring(v.NAME))
   assert(v.VERSION == "1.0.0", "VERSION mismatch: " .. tostring(v.VERSION))
   assert(v.COMPAT_GW == "0.5.5")
@@ -619,4 +619,4 @@ test("13. keep_vanilla_loot=false leaves script-granted medkit in corpse loot", 
   assert(h.server_objects[granted_id] ~= nil, "granted medkit must stay when keep_vanilla_loot=false")
 end)
 
-print("ALL GW ALT-AI ADDON TESTS PASSED (" .. passed .. " cases)")
+print("ALL GW ZT ADDON TESTS PASSED (" .. passed .. " cases)")

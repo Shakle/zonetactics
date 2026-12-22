@@ -10,24 +10,24 @@
 
 | Слой | Расположение при разработке | Назначение |
 | --- | --- | --- |
-| Аддон (данные и релизный упаковщик) | `gw-alt-ai-addon/` | Чистая дельта `gamedata/` (170 файлов), `macos-overlays/gamedata/` (12 файлов), метаданные `addon.json`, тесты, шаблоны запуска, документация |
-| Движок (C++ форк `ChugunovRoman/xray-16`) | `macos-native/engine-src/` | Overlay VFS, AI/физика/навигация/SmartCover/UI/OpenGL-правки (145 файлов, `+5150 / -778` строк), `Start-AltAI.cpp/.rc`, CI/локальные скрипты сборки |
+| Аддон (данные и релизный упаковщик) | `gw-zt-addon/` (репозиторий аддона) | Чистая дельта `gamedata/` (170 файлов), `macos-overlays/gamedata/` (12 файлов), метаданные `addon.json`, тесты, шаблоны запуска, документация |
+| Движок (C++ форк `ChugunovRoman/xray-16`) | `macos-native/engine-src/` | Overlay VFS, AI/физика/навигация/SmartCover/UI/OpenGL-правки (145 файлов, `+5150 / -778` строк), `Start-ZT.cpp/.rc`, CI/локальные скрипты сборки |
 | Лаунчер (только для macOS, форк `launcher-gw`) | `macos-native/launcher-src/` | Tauri v2 лаунчер `GWD Launcher Mac.app` с установкой `.zip` по SHA-256, переключателем «Вкл/Выкл» и проверкой оригинального Call of Pripyat |
 
 ### Структура готового релизного архива (`.zip`)
 
 ```text
 ├── README-INSTALL.txt          # Краткая инструкция установки (RU/EN)
-├── PATCH-NOTES.md              # Подробное описание и патч-ноут v1.0.0
+├── PATCH-NOTES.md              # Подробное описание и патч-ноут 1.0.0
 ├── DEVELOPER-GUIDE.md          # Эта техническая документация
 ├── CHANGELOG.md                # История версий (SemVer)
 ├── LICENSE                     # MIT + атрибуции + дисклеймер GSC
 ├── THIRD-PARTY-LICENSES.txt    # Лицензии OpenXRay, launcher-gw и библиотек
-├── fsgame_alt_ai.ltx           # Справочный шаблон оверлея для fsgame.ltx
-├── Start-AltAI.exe             # (Windows) нативный Win32 GUI-пускач без консоли
-├── Start-AltAI.bat             # (Windows) резервный batch-пускач с проверкой реестра
-├── Start-AltAI-Mac.command     # (macOS) резервный CLI-пускач
-└── addons/alt_ai/
+├── fsgame_zt.ltx           # Справочный шаблон оверлея для fsgame.ltx
+├── Start-ZT.exe             # (Windows) нативный Win32 GUI-пускач без консоли
+├── Start-ZT.bat             # (Windows) резервный batch-пускач с проверкой реестра
+├── Start-ZT-Mac.command     # (macOS) резервный CLI-пускач
+└── addons/zt/
     ├── addon.json              # Манифест (id, version, platform, files_sha256)
     ├── LICENSE
     ├── THIRD-PARTY-LICENSES.txt
@@ -51,7 +51,7 @@
   - флаг командной строки `-addon_gamedata <path>` (можно передавать несколько раз — порядок важен);
   - строки `$addon_gamedata*` в `fsgame*.ltx`.
 - При монтировании (`MountAllOverlays` → `WalkOverlayDir` → `RegisterOverlayFile`) файлы регистрируются поверх `$game_data$` и разрешаются в `r_open_impl`, `file_list`, `rescan_path` и `_destroy`.
-- **Приоритет слоёв:** `addons/alt_ai/gamedata/` (или последний `-addon_gamedata`) → ванильная `gamedata/` → архивы `database/*.db`.
+- **Приоритет слоёв:** `addons/zt/gamedata/` (или последний `-addon_gamedata`) → ванильная `gamedata/` → архивы `database/*.db`.
 
 ---
 
@@ -133,13 +133,13 @@
 - **`xrRenderGL/glHW.cpp`, `glUploadContext.{cpp,hpp}`, `glState.cpp`, `glBufferUtils.cpp`, `glTexture.cpp`, `xrRender/ShaderResourceTraits.h`, `dxImGuiRender.cpp`, `xrRender_R2/*`:** совместимость OpenGL-рендера на macOS / Apple Silicon и правки работы с ресурсами/ImGui.
 
 ### 3.9. Инфраструктура сборки и запуска (`misc/windows/`, `.github/workflows/`)
-- **`misc/windows/Start-AltAI.cpp` + `Start-AltAI.rc`:** нативный Win32 GUI-пускач (`/SUBSYSTEM:WINDOWS`, иконка `stalker_cop.ico`, 0 окон консоли):
-  - проверяет наличие `fsgame.ltx`, `addons\alt_ai\bin\xrEngine.exe`, `addons\alt_ai\gamedata`;
+- **`misc/windows/Start-ZT.cpp` + `Start-ZT.rc`:** нативный Win32 GUI-пускач (`/SUBSYSTEM:WINDOWS`, иконка `stalker_cop.ico`, 0 окон консоли):
+  - проверяет наличие `fsgame.ltx`, `addons\zt\bin\xrEngine.exe`, `addons\zt\gamedata`;
   - проверяет установленный оригинальный **S.T.A.L.K.E.R.: Call of Pripyat** в реестре Windows (Steam `41700` / Enhanced `2427430`, Retail GSC, GOG `1207660583` / Enhanced `1525093053`, 64- и 32-битные ветки);
   - для путей с кириллицей монтирует временный виртуальный диск через `DefineDosDeviceW` и размонтирует его после выхода из игры;
-  - добавляет `addons\alt_ai\bin` перед ванильным `bin` в `PATH` (наши DLL в приоритете, недостающие системные — из ванилы).
-- **`misc/windows/build_alt_ai_local.ps1` (`tools/build_win64_local.ps1`)** — локальная сборка на Windows через Git + VS 2022 Build Tools (`UseSentry=false`, `BugTrap.dll`).
-- **`.github/workflows/build-alt-ai.yml`** — CI-сборка под Windows x64 (`Release Master Gold`) и macOS ARM64 (`ReleaseMasterGold`).
+  - добавляет `addons\zt\bin` перед ванильным `bin` в `PATH` (наши DLL в приоритете, недостающие системные — из ванилы).
+- **`misc/windows/build_zt_local.ps1` (`tools/build_win64_local.ps1`)** — локальная сборка на Windows через Git + VS 2022 Build Tools (`UseSentry=false`, `BugTrap.dll`).
+- **`.github/workflows/build-zt.yml`** — CI-сборка под Windows x64 (`Release Master Gold`) и macOS ARM64 (`ReleaseMasterGold`).
 
 ---
 
@@ -164,7 +164,7 @@
 | `gw_ai_medkits.script` | ~8 КБ | Скриптовая выдача аптечек NPC + удаление неиспользованных при смерти | `ai_tweaks/gw_squad_combat.ltx` | Нет (чистый Lua) |
 | `gw_lair_trace.script` | ~3 КБ | Диагностический лог гарнизонов у логов мутантов (не меняет состояние) | — | Нет |
 | `gw_squad_roster.script` | ~1.6 КБ | Подсчёт живого состава отряда для ПДА | — | Нет |
-| `gw_alt_ai_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.0"`, `LABEL = "Zone Tactics 1.0.0"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.0` / `Zone Tactics 1.0.0`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
+| `gw_zt_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.0"`, `LABEL = "Zone Tactics 1.0.0"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.0` / `Zone Tactics 1.0.0`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
 
 ### 4.2. Изменённые ванильные скрипты (по группам)
 - **Боевые схемы и поведение:** `ai_stalker.script`, `rx_ff.script`, `xr_combat*.script`, `xr_cover.script`, `xr_danger.script`, `xr_eat_medkit.script`, `xr_help_wounded.script`, `xr_wounded.script`, `xrs_facer.script`, `xrs_kill_wounded.script`, `axr_fight_from_cover.script`, `axr_stalker_panic.script`, `post_combat_idle.script`, `xr_camper.script`, `xr_corpse_detection.script`, `xr_gather_items.script`.
@@ -222,7 +222,7 @@
 
 ## 6. Инструменты аудита, сборки и проверки
 
-В репозитории аддона (`gw-alt-ai-addon/`):
+В репозитории аддона (`gw-zt-addon/`):
 - `tools/audit_delta.py --verify <path> --strict` — строгая проверка чистоты дельты против `0.5.5-patch1..5` (использует Python 3.14 с поддержкой zstd zip method 93).
 - `tools/build_release.py` — прогон префлайта (`audit_delta --strict`, `luajit -bl` по 122 скриптам, 13 юнит-тестов `tests/test_gw_ai_medkits.lua`) и упаковка платформенных `.zip` + `addon.json` (`files_sha256`) + `SHA256SUMS.txt`.
 - `tools/build_win64_local.ps1` и `tools/BUILD-WIN64.md` — локальная сборка Windows x64 в VM/на ПК (только Git + VS 2022 Build Tools).

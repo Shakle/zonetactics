@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 GW_GAME_ROOT="$(CDPATH= cd "$(dirname "$0")" && pwd -P)"
-ADDON_DIR="$GW_GAME_ROOT/addons/alt_ai"
+ADDON_DIR="$GW_GAME_ROOT/addons/zt"
 
 if [ ! -f "$ADDON_DIR/bin/xr_3da" ]; then
     printf 'ERROR: %s/bin/xr_3da not found.\n' "$ADDON_DIR" >&2
@@ -79,7 +79,7 @@ def is_valid_cop(candidate: Path) -> bool:
     # Reject Global War / Call of Chernobyl folders
     if ci_file_nonempty(cand_real, "Stalker-CoC.exe") or ci_file_nonempty(cand_real, "openxray_plus.ltx"):
         return False
-    if (ci_dir(cand_real, "database", "maps") or ci_dir(cand_real, "database", "config")) and ci_dir(cand_real, "addons", "alt_ai"):
+    if (ci_dir(cand_real, "database", "maps") or ci_dir(cand_real, "database", "config")) and (ci_dir(cand_real, "addons", "zt") or ci_dir(cand_real, "addons", "alt_ai")):
         return False
 
     # Classic CoP
@@ -201,15 +201,15 @@ if [ ! -d "$GW_RUNTIME_ROOT" ]; then
     fi
 fi
 
-ln -sfn "$ADDON_DIR" "$GW_RUNTIME_ROOT/addon_alt_ai"
-cp -p "$ADDON_DIR/bin/xr_3da" "$GW_RUNTIME_ROOT/bin/xr_3da_alt_ai"
-chmod u+x "$GW_RUNTIME_ROOT/bin/xr_3da_alt_ai"
+ln -sfn "$ADDON_DIR" "$GW_RUNTIME_ROOT/addon_zt"
+cp -p "$ADDON_DIR/bin/xr_3da" "$GW_RUNTIME_ROOT/bin/xr_3da_zt"
+chmod u+x "$GW_RUNTIME_ROOT/bin/xr_3da_zt"
 
-ARGS=(-fsltx fsgame.ltx -ltx user.ltx -nosplash -addon_gamedata addon_alt_ai/gamedata)
+ARGS=(-fsltx fsgame.ltx -ltx user.ltx -nosplash -addon_gamedata addon_zt/gamedata)
 if [ -d "$ADDON_DIR/macos-overlays/gamedata" ]; then
-    ARGS+=(-addon_gamedata addon_alt_ai/macos-overlays/gamedata)
+    ARGS+=(-addon_gamedata addon_zt/macos-overlays/gamedata)
 fi
 
 cd "$GW_RUNTIME_ROOT"
 export SDL_VIDEO_MAC_FULLSCREEN_SPACES=0
-exec "$GW_RUNTIME_ROOT/bin/xr_3da_alt_ai" "${ARGS[@]}" "$@"
+exec "$GW_RUNTIME_ROOT/bin/xr_3da_zt" "${ARGS[@]}" "$@"

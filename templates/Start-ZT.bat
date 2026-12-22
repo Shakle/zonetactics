@@ -2,14 +2,14 @@
 setlocal
 cd /d "%~dp0"
 
-if not exist "addons\alt_ai\bin\xrEngine.exe" (
-    echo [ERROR] addons\alt_ai\bin\xrEngine.exe not found.
-    echo Download the Windows x64 engine package for Global War Alt-AI and extract it into this folder.
+if not exist "addons\zt\bin\xrEngine.exe" (
+    echo [ERROR] addons\zt\bin\xrEngine.exe not found.
+    echo Download the Windows x64 engine package for Global War — Zone Tactics (ZT) and extract it into this folder.
     pause
     exit /b 1
 )
-if not exist "addons\alt_ai\gamedata" (
-    echo [ERROR] addons\alt_ai\gamedata not found.
+if not exist "addons\zt\gamedata" (
+    echo [ERROR] addons\zt\gamedata not found.
     pause
     exit /b 1
 )
@@ -47,7 +47,7 @@ if "%COP_FOUND%"=="0" reg query "HKCU\SOFTWARE\GOG.com\Games\1525093053" /v exe 
 
 if "%COP_FOUND%"=="0" (
     echo [ERROR] Original S.T.A.L.K.E.R.: Call of Pripyat installation not detected.
-    echo Global War Alt-AI requires a valid copy of the original game ^(Steam, GOG, or retail^).
+    echo Global War — Zone Tactics (ZT) requires a valid copy of the original game ^(Steam, GOG, or retail^).
     echo Steam: https://store.steampowered.com/app/41700/
     echo GOG:   https://www.gog.com/en/games?developers=gsc-game-world
     echo.
@@ -57,6 +57,6 @@ if "%COP_FOUND%"=="0" (
     exit /b 1
 )
 
-set "PATH=%~dp0addons\alt_ai\bin;%~dp0bin;%PATH%"
-start "" "addons\alt_ai\bin\xrEngine.exe" -addon_gamedata addons\alt_ai\gamedata %*
+set "PATH=%~dp0addons\zt\bin;%~dp0bin;%PATH%"
+start "" "addons\zt\bin\xrEngine.exe" -addon_gamedata addons\zt\gamedata %*
 endlocal

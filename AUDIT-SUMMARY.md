@@ -1,4 +1,4 @@
-# Global War Alt-AI Delta Audit Summary
+# Global War Zone Tactics (ZT) Delta Audit Summary
 
 - Generated: `2026-12-21T19:58:03`
 - Official patch files indexed (`0.5.5-patch1..5`): `1074`

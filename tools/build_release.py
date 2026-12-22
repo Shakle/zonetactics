@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build verified, offline-installable Global War Alt-AI release archives."""
+"""Build verified, offline-installable Global War Zone Tactics (ZT) release archives."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ import zipfile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = REPO_ROOT / "dist"
-ADDON_PREFIX = "addons/alt_ai"
+ADDON_PREFIX = "addons/zt"
 PYTHON314 = Path("/opt/homebrew/bin/python3.14")
 LUAJIT = Path("/opt/homebrew/bin/luajit")
 
@@ -81,14 +81,14 @@ def pack_zip(
     if win_bin_dir is not None:
         for p in sorted(win_bin_dir.rglob("*")):
             if p.is_file() and p.name != ".DS_Store":
-                if p.name.lower() == "start-altai.exe":
+                if p.name.lower() == "start-zt.exe":
                     if win_launcher_exe is None:
                         win_launcher_exe = p
                     continue
                 rel = "bin/" + p.relative_to(win_bin_dir).as_posix()
                 add_addon_file(rel, p)
 
-    # License, third-party notices, and documentation inside addons/alt_ai/ (covered by files_sha256)
+    # License, third-party notices, and documentation inside addons/zt/ (covered by files_sha256)
     add_addon_file("LICENSE", REPO_ROOT / "LICENSE")
     add_addon_file("THIRD-PARTY-LICENSES.txt", REPO_ROOT / "THIRD-PARTY-LICENSES.txt")
     add_addon_file("docs/PATCH-NOTES.md", REPO_ROOT / "docs/PATCH-NOTES.md")
@@ -107,14 +107,16 @@ def pack_zip(
         ("LICENSE", REPO_ROOT / "LICENSE", 0o644),
         ("THIRD-PARTY-LICENSES.txt", REPO_ROOT / "THIRD-PARTY-LICENSES.txt", 0o644),
         ("CHANGELOG.md", REPO_ROOT / "CHANGELOG.md", 0o644),
-        ("fsgame_alt_ai.ltx", REPO_ROOT / "templates/fsgame_alt_ai.ltx", 0o644),
+        ("fsgame_zt.ltx", REPO_ROOT / "templates/fsgame_zt.ltx", 0o644),
     ]
     if platform_tag in ("windows-x64", "any"):
-        root_files.append(("Start-AltAI.bat", REPO_ROOT / "templates/Start-AltAI.bat", 0o644))
-    if platform_tag == "windows-x64" and win_launcher_exe is not None:
-        root_files.append(("Start-AltAI.exe", win_launcher_exe, 0o755))
+        root_files.append(("Start-ZT.bat", REPO_ROOT / "templates/Start-ZT.bat", 0o644))
+    if platform_tag == "windows-x64":
+        if win_launcher_exe is None:
+            raise FileNotFoundError("Missing Start-ZT.exe for windows-x64 archive (pass --win-launcher-exe or place it in --win-bin-dir).")
+        root_files.append(("Start-ZT.exe", win_launcher_exe, 0o755))
     if platform_tag in ("macos-arm64", "any"):
-        root_files.append(("Start-AltAI-Mac.command", REPO_ROOT / "templates/Start-AltAI-Mac.command", 0o755))
+        root_files.append(("Start-ZT-Mac.command", REPO_ROOT / "templates/Start-ZT-Mac.command", 0o755))
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
@@ -140,10 +142,10 @@ def pack_zip(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build Global War Alt-AI release zips.")
+    parser = argparse.ArgumentParser(description="Build Global War Zone Tactics (ZT) release zips.")
     parser.add_argument("--macos-bin", type=Path, help="Path to compiled ARM64 xr_3da.")
     parser.add_argument("--win-bin-dir", type=Path, help="Directory with compiled Windows x64 engine exe/dlls.")
-    parser.add_argument("--win-launcher-exe", type=Path, help="Path to compiled Windows GUI stub Start-AltAI.exe.")
+    parser.add_argument("--win-launcher-exe", type=Path, help="Path to compiled Windows GUI stub Start-ZT.exe.")
     parser.add_argument("--gamedata-only", action="store_true", help="Build cross-platform gamedata-only zip.")
     parser.add_argument("--skip-checks", action="store_true", help="Skip preflight audit/LuaJIT/unit tests.")
     args = parser.parse_args()
@@ -158,7 +160,7 @@ def main() -> int:
     if args.macos_bin:
         if not args.macos_bin.is_file():
             raise FileNotFoundError(f"macOS binary not found: {args.macos_bin}")
-        name = f"GW-AltAI-v{version}-macos-arm64.zip"
+        name = f"GW-ZT-{version}-macos-arm64.zip"
         digest, size = pack_zip(DIST_DIR / name, base_manifest, "macos-arm64", True, args.macos_bin, None)
         built.append((name, digest, size))
         print(f"BUILT {name} ({size} bytes) sha256={digest}")
@@ -169,7 +171,7 @@ def main() -> int:
     if args.win_bin_dir:
         if not args.win_bin_dir.is_dir():
             raise FileNotFoundError(f"Windows bin dir not found: {args.win_bin_dir}")
-        name = f"GW-AltAI-v{version}-win64.zip"
+        name = f"GW-ZT-{version}-win64.zip"
         digest, size = pack_zip(
             DIST_DIR / name,
             base_manifest,
@@ -186,7 +188,7 @@ def main() -> int:
         parser.error("Specify at least one of --macos-bin, --win-bin-dir, or --gamedata-only.")
 
     if args.gamedata_only:
-        name = f"GW-AltAI-v{version}-gamedata-only.zip"
+        name = f"GW-ZT-{version}-gamedata-only.zip"
         digest, size = pack_zip(DIST_DIR / name, base_manifest, "any", True, None, None)
         built.append((name, digest, size))
         print(f"BUILT {name} ({size} bytes) sha256={digest}")

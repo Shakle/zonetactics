@@ -124,14 +124,14 @@ try {
     & msbuild /m /t:XR_3DA /p:Configuration="Release Master Gold" /p:Platform="x64" /p:UseSentry=$useSentryArg /p:GwBuildPlugins=false "src\engine.sln"
     if ($LASTEXITCODE -ne 0) { throw "msbuild failed" }
 
-    # 9. Build Start-AltAI.exe (GUI launcher stub, zero console window)
-    Write-Host "==> Building Start-AltAI.exe..."
+    # 9. Build Start-ZT.exe (GUI launcher stub, zero console window)
+    Write-Host "==> Building Start-ZT.exe..."
     New-Item -ItemType Directory -Force -Path "res" | Out-Null
-    & rc.exe /nologo /I . /fo "misc\windows\Start-AltAI.res" "misc\windows\Start-AltAI.rc"
+    & rc.exe /nologo /I . /fo "misc\windows\Start-ZT.res" "misc\windows\Start-ZT.rc"
     if ($LASTEXITCODE -ne 0) { throw "rc.exe failed" }
     & cl.exe /nologo /utf-8 /O2 /MT /W4 /EHsc /DUNICODE /D_UNICODE `
-        "misc\windows\Start-AltAI.cpp" "misc\windows\Start-AltAI.res" `
-        /Fe:"res\Start-AltAI.exe" `
+        "misc\windows\Start-ZT.cpp" "misc\windows\Start-ZT.res" `
+        /Fe:"res\Start-ZT.exe" `
         /link /SUBSYSTEM:WINDOWS user32.lib kernel32.lib advapi32.lib
     if ($LASTEXITCODE -ne 0) { throw "cl.exe failed" }
 
@@ -150,10 +150,10 @@ try {
     } | ForEach-Object {
         Copy-Item -Force $_.FullName -Destination $OutDir
     }
-    Copy-Item -Force (Join-Path $WorkDir "res\Start-AltAI.exe") -Destination $OutDir
+    Copy-Item -Force (Join-Path $WorkDir "res\Start-ZT.exe") -Destination $OutDir
 
     # 11. Validate required artifacts (Release Master Gold uses XRAY_STATIC_BUILD monolithic xrEngine.exe)
-    foreach ($req in @("xrEngine.exe", "Start-AltAI.exe", "SDL2.dll", "BugTrap.dll")) {
+    foreach ($req in @("xrEngine.exe", "Start-ZT.exe", "SDL2.dll", "BugTrap.dll")) {
         $reqPath = Join-Path $OutDir $req
         if (-not (Test-Path $reqPath)) {
             throw "Required output binary missing: $reqPath"
@@ -176,7 +176,7 @@ try {
         Write-Host "Copied to: $CopyOutTo"
     }
     Write-Host ""
-    Write-Host "Next step on macOS to pack GW-AltAI-v1.0.0-win64.zip:"
+    Write-Host "Next step on macOS to pack GW-ZT-1.0.0-win64.zip:"
     Write-Host '  /opt/homebrew/bin/python3.14 "/Volumes/WD 512GB/gw-alt-ai-addon/tools/build_release.py" --win-bin-dir "/Volumes/WD 512GB/gw-alt-ai-addon/win64-bin" --macos-bin "/Volumes/WD 512GB/Global-War-Mac/macos-native/prebuilt/bin/xr_3da"'
 }
 finally {

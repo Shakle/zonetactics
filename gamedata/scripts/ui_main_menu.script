@@ -72,10 +72,10 @@ function main_menu:InitControls()
   local mm = _G.main_menu.get_main_menu()
   _ver:TextControl():SetText("STALKER: " .. (_G.GAME_VERSION))
 
-  if _G.gw_alt_ai_version then
-    local badge_text = (type(_G.gw_alt_ai_version.get_menu_label) == "function")
-      and _G.gw_alt_ai_version.get_menu_label()
-      or _G.gw_alt_ai_version.LABEL
+  if _G.gw_zt_version then
+    local badge_text = (type(_G.gw_zt_version.get_menu_label) == "function")
+      and _G.gw_zt_version.get_menu_label()
+      or _G.gw_zt_version.LABEL
     if badge_text and badge_text ~= "" then
       local addon_ver = xml:InitStatic("static_version", self)
       local pos = _ver.GetWndPos and _ver:GetWndPos() or nil

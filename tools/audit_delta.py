@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit and extract the clean Global War Alternative Stalker AI gamedata delta."""
+"""Audit and extract the clean Global War Zone Tactics (ZT) gamedata delta."""
 
 from __future__ import annotations
 
@@ -205,7 +205,7 @@ def write_reports(dest: Path, buckets: dict[str, list[dict]], patch_count: int) 
     (dest / "audit-report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     lines = [
-        "# Global War Alt-AI Delta Audit Summary",
+        "# Global War Zone Tactics (ZT) Delta Audit Summary",
         "",
         f"- Generated: `{report['generated_at']}`",
         f"- Official patch files indexed (`0.5.5-patch1..5`): `{patch_count}`",
@@ -277,7 +277,7 @@ def verify_dest(dest: Path) -> list[str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Audit and extract clean Alt-AI gamedata delta.")
+    parser = argparse.ArgumentParser(description="Audit and extract clean Zone Tactics (ZT) gamedata delta.")
     parser.add_argument("--game-root", type=Path, default=DEFAULT_GAME_ROOT)
     parser.add_argument("--patches-dir", type=Path, default=DEFAULT_PATCHES_DIR)
     parser.add_argument("--backups-dir", type=Path, default=DEFAULT_BACKUPS_DIR)

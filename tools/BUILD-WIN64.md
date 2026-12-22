@@ -1,4 +1,4 @@
-# Локальная сборка Windows x64 (`xrEngine.exe` + DLL + `Start-AltAI.exe`)
+# Локальная сборка Windows x64 (`xrEngine.exe` + DLL + `Start-ZT.exe`)
 
 Для локальной сборки в Windows 11 виртуалке нужны **только Git и Visual Studio 2022 Build Tools**.
 CMake, 7-Zip и ручная установка NuGet **не нужны** — скрипт собирает с `BugTrap.dll` (уже в репозитории) и сам докачивает `nuget.exe`.
@@ -12,7 +12,7 @@ winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--wait
 
 После установки закройте и заново откройте PowerShell (чтобы обновился `PATH`).
 
-## Шаг 2 — собрать движок и `Start-AltAI.exe`
+## Шаг 2 — собрать движок и `Start-ZT.exe`
 
 Укажите путь к общей папке Mac (например, `Z:\` или `\\Mac\Home\...` — либо скопируйте `engine-src` и `build_win64_local.ps1` на диск `C:`):
 
@@ -29,12 +29,12 @@ powershell -ExecutionPolicy Bypass -File "X:\gw-alt-ai-addon\tools\build_win64_l
 - подтянет сабмодули через `git`;
 - загрузит `VsDevCmd.bat -arch=amd64`;
 - скачает `nuget.exe` (если его нет) и выполнит `nuget restore`;
-- соберёт `XR_3DA` (`Release Master Gold | x64`, `UseSentry=false`) и `Start-AltAI.exe`;
+- соберёт `XR_3DA` (`Release Master Gold | x64`, `UseSentry=false`) и `Start-ZT.exe`;
 - соберёт готовые `.exe`/`.dll` в `C:\gw-build\win64-bin` и скопирует в `win64-bin`.
 
 Для быстрой повторной пересборки без повторного копирования исходников добавьте `-SkipCopy`.
 
-## Шаг 3 — упаковать `GW-AltAI-v1.0.0-win64.zip` на Mac
+## Шаг 3 — упаковать `GW-ZT-1.0.0-win64.zip` на Mac
 
 ```bash
 /opt/homebrew/bin/python3.14 "/Volumes/WD 512GB/gw-alt-ai-addon/tools/build_release.py" \
@@ -42,4 +42,4 @@ powershell -ExecutionPolicy Bypass -File "X:\gw-alt-ai-addon\tools\build_win64_l
   --macos-bin "/Volumes/WD 512GB/Global-War-Mac/macos-native/prebuilt/bin/xr_3da"
 ```
 
-Готовый архив появится в `dist/GW-AltAI-v1.0.0-win64.zip` (с `Start-AltAI.exe` в корне, `xrEngine.exe` + DLL в `addons/alt_ai/bin/` и обновлённым `SHA256SUMS.txt`).
+Готовый архив появится в `dist/GW-ZT-1.0.0-win64.zip` (с `Start-ZT.exe` в корне, `xrEngine.exe` + DLL в `addons/zt/bin/` и обновлённым `SHA256SUMS.txt`).

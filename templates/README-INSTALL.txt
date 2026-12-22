@@ -8,15 +8,15 @@ RU — Установка (офлайн, без перезаписи ванил�
    GOG или коробочная версия) — обязательное требование для запуска аддона.
 2. Чистый Global War 0.5.5 (с установленными патчами 0.5.5-patch1..5).
 3. Архив аддона под вашу ОС:
-   - Windows: GW-AltAI-v1.0.0-win64.zip
-   - macOS:   GW-AltAI-v1.0.0-macos-arm64.zip
+   - Windows: GW-ZT-1.0.0-win64.zip
+   - macOS:   GW-ZT-1.0.0-macos-arm64.zip
 
 Windows (2 шага — без второго лаунчера):
-1. Распакуйте GW-AltAI-v1.0.0-win64.zip прямо в корень папки Global War 0.5.5
+1. Распакуйте GW-ZT-1.0.0-win64.zip прямо в корень папки Global War 0.5.5
    (рядом с fsgame.ltx). Ванильные bin\ и gamedata\ НЕ перезаписываются —
-   появятся папка addons\alt_ai\ и файл Start-AltAI.exe (плюс Start-AltAI.bat).
-2. Для игры с аддоном запускайте Start-AltAI.exe (без чёрного окна консоли;
-   резервный вариант — Start-AltAI.bat). Пускач автоматически проверит наличие
+   появятся папка addons\zt\ и файл Start-ZT.exe (плюс Start-ZT.bat).
+2. Для игры с аддоном запускайте Start-ZT.exe (без чёрного окна консоли;
+   резервный вариант — Start-ZT.bat). Пускач автоматически проверит наличие
    оригинального S.T.A.L.K.E.R.: Зов Припяти в реестре Windows (Steam / GOG / Retail).
    В главном меню над версией игры появится янтарная строка «Тактика Зоны 1.0.0».
    Для игры в чистый Global War и установки патчей запускайте обычный
@@ -24,9 +24,9 @@ Windows (2 шага — без второго лаунчера):
 
 macOS (через GWD Launcher Mac.app):
 1. Откройте GWD Launcher Mac.app, выберите (или добавьте локально) папку Global War 0.5.5.
-2. В блоке «Альтернативная логика сталкеров» нажмите «Установить из .zip» и выберите
-   GW-AltAI-v1.0.0-macos-arm64.zip.
-3. Лаунчер проверит addon.json и SHA-256 и аккуратно распакует аддон в addons/alt_ai/,
+2. В блоке «Тактика Зоны (Zone Tactics)» нажмите «Установить из .zip» и выберите
+   GW-ZT-1.0.0-macos-arm64.zip.
+3. Лаунчер проверит addon.json и SHA-256 и аккуратно распакует аддон в addons/zt/,
    не трогая ванильные bin/ и gamedata/.
 4. Если оригинальный S.T.A.L.K.E.R.: Зов Припяти не определился автоматически (Steam,
    CrossOver, Whisky, Heroic), нажмите «Указать папку CoP» и выберите папку оригинала.
@@ -56,14 +56,14 @@ EN — Quick Install (Offline, Non-Destructive Overlay)
 -----------------------------------------------------
 Pre-download:
 1. An installed licensed copy of S.T.A.L.K.E.R.: Call of Pripyat (Steam, Enhanced Edition,
-   GOG, or retail) — required to launch Alt-AI.
+   GOG, or retail) — required to launch Zone Tactics (ZT).
 2. Clean Global War 0.5.5 (with patches 0.5.5-patch1..5).
-3. The Alt-AI archive for your platform (win64 or macos-arm64).
+3. The Zone Tactics (ZT) archive for your platform (win64 or macos-arm64).
 
 Windows (2 steps — no second launcher needed):
-1. Extract GW-AltAI-v1.0.0-win64.zip into your Global War 0.5.5 root (next to fsgame.ltx).
-   Vanilla bin\ and gamedata\ are untouched; addons\alt_ai\ and Start-AltAI.exe are added.
-2. Run Start-AltAI.exe to play with Alt-AI (no console window; Start-AltAI.bat is kept as fallback).
+1. Extract GW-ZT-1.0.0-win64.zip into your Global War 0.5.5 root (next to fsgame.ltx).
+   Vanilla bin\ and gamedata\ are untouched; addons\zt\ and Start-ZT.exe are added.
+2. Run Start-ZT.exe to play with Zone Tactics (ZT) (no console window; Start-ZT.bat is kept as fallback).
    The launcher checks the Windows Registry for original Call of Pripyat (Steam / GOG / retail).
    Use the official Global War Launcher as usual for vanilla Global War and updates.
 
