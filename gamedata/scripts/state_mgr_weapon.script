@@ -409,11 +409,11 @@ local function weapon_queue_prefix(bw, ini)
     if cid and clsid then
       if cid == clsid.wpn_pm or cid == clsid.wpn_pm_s or cid == clsid.wpn_hpsa or cid == clsid.wpn_hpsa_s or
           cid == clsid.wpn_walther or cid == clsid.wpn_walther_s or cid == clsid.wpn_usp45 or cid == clsid.wpn_usp45_s or
-          cid == clsid.wpn_fort or cid == clsid.wpn_fort_s then
+          cid == clsid.wpn_fort then
         return "pstl_"
       end
       if cid == clsid.wpn_shotgun or cid == clsid.wpn_shotgun_s or
-          cid == clsid.wpn_auto_shotgun or cid == clsid.wpn_auto_shotgun_s or
+          cid == clsid.wpn_auto_shotgun_s or
           cid == clsid.wpn_bm16 or cid == clsid.wpn_bm16_s then
         return "shtg_"
       end

@@ -1795,6 +1795,9 @@ end
 
 -- CALifeSmartTerrainTask
 function se_smart_terrain:get_alife_task()
+  if not self.smart_alife_task and self.m_game_vertex_id ~= nil and self.m_level_vertex_id ~= nil then
+    self.smart_alife_task = CALifeSmartTerrainTask(self.m_game_vertex_id, self.m_level_vertex_id)
+  end
   return self.smart_alife_task
 end
 

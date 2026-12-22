@@ -33,15 +33,16 @@ local pistol_classes, sniper_classes, shotgun_classes, rifle_classes, rpg_classe
 -- Карты классов строятся один раз, без временных таблиц на каждом бойце и наблюдении.
 local function configure_classes()
   local function fill(dst, names)
+    if not clsid then return end
     for _, name in ipairs(names) do
-      local id = clsid and clsid[name]
-      if id ~= nil then dst[id] = true end
+      local ok, id = pcall(function() return clsid[name] end)
+      if ok and id ~= nil then dst[id] = true end
     end
   end
   pistol_classes, sniper_classes, shotgun_classes, rifle_classes, rpg_classes = {}, {}, {}, {}, {}
   fill(pistol_classes, {"wpn_pm", "wpn_pm_s", "wpn_walther", "wpn_walther_s", "wpn_usp45", "wpn_usp45_s", "wpn_hpsa", "wpn_hpsa_s"})
   fill(sniper_classes, {"wpn_svu", "wpn_svu_s", "wpn_svd", "wpn_svd_s", "wpn_vintorez", "wpn_vintorez_s"})
-  fill(shotgun_classes, {"wpn_bm16", "wpn_bm16_s", "wpn_shotgun", "wpn_shotgun_s", "wpn_auto_shotgun", "wpn_auto_shotgun_s"})
+  fill(shotgun_classes, {"wpn_bm16", "wpn_bm16_s", "wpn_shotgun", "wpn_shotgun_s", "wpn_auto_shotgun_s"})
   fill(rifle_classes, {"wpn_ak74", "wpn_ak74_s", "wpn_groza", "wpn_groza_s", "wpn_lr300", "wpn_lr300_s"})
   fill(rpg_classes, {"wpn_rpg7", "wpn_rpg7_s"})
 end

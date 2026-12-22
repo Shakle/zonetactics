@@ -31,7 +31,7 @@ local function is_post_tube_shotgun(wpn)
   end
   local cid = clsid and type(wpn.clsid) == "function" and wpn:clsid() or nil
   if cid ~= nil and (cid == clsid.wpn_shotgun or cid == clsid.wpn_shotgun_s or
-      cid == clsid.wpn_auto_shotgun or cid == clsid.wpn_auto_shotgun_s or
+      cid == clsid.wpn_auto_shotgun_s or
       cid == clsid.wpn_bm16 or cid == clsid.wpn_bm16_s) then
     return true
   end

@@ -1546,7 +1546,8 @@ function set_target(squad, targetId, player_order, source)
       end
     end
     if not squad.online and cse_alife_online_offline_group and
-        type(cse_alife_online_offline_group.update) == "function" then
+        type(cse_alife_online_offline_group.update) == "function" and
+        (not IsSmart(target) or (target.b_registred and target.smart_alife_task ~= nil)) then
       cse_alife_online_offline_group.update(squad)
     end
     if not squad.online and squad.current_action == 0 then
