@@ -124,6 +124,12 @@ def pack_zip(
             zi.external_attr = ((0o100000 | mode) << 16)
             zf.writestr(zi, disk_path.read_bytes())
 
+        # Convenience copy of installation instructions right next to addons/ at the archive root.
+        readme_zi = zipfile.ZipInfo("README-INSTALL.txt")
+        readme_zi.compress_type = zipfile.ZIP_DEFLATED
+        readme_zi.external_attr = ((0o100000 | 0o644) << 16)
+        zf.writestr(readme_zi, (REPO_ROOT / "templates/README-INSTALL.txt").read_bytes())
+
     digest = sha256_file(out_path)
     return digest, out_path.stat().st_size
 

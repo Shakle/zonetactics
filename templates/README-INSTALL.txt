@@ -12,9 +12,10 @@ RU — Установка (офлайн, без перезаписи ванил�
    - macOS:   GW-ZT-1.0.0-macos-arm64.zip
 
 Windows (2 шага — полностью изолированная папка, 0 файлов в корне):
-1. Распакуйте GW-ZT-1.0.0-win64.zip прямо в папку Global War 0.5.5
+1. Откройте GW-ZT-1.0.0-win64.zip и перетащите папку addons в папку Global War 0.5.5
    (рядом с fsgame.ltx). В корне НЕ появится ни одного лишнего файла —
    всё содержимое аддона ляжет в одну папку addons\zonetactics\.
+   (Если распаковать архив целиком, рядом добавится только эта инструкция README-INSTALL.txt.)
 2. Откройте addons\zonetactics\ и запускайте Start-ZT.exe (при желании
    создайте ярлык на рабочий стол; резервный вариант — Start-ZT.bat).
    Пускач сам найдёт fsgame.ltx в корне Global War, подключит все файлы
@@ -63,8 +64,10 @@ Pre-download:
 3. The Zone Tactics (ZT) archive for your platform (win64 or macos-arm64).
 
 Windows (2 steps — fully isolated folder, zero root files):
-1. Extract GW-ZT-1.0.0-win64.zip into your Global War 0.5.5 root (next to fsgame.ltx).
-   No files are added to the game root; everything lives inside addons\zonetactics\.
+1. Open GW-ZT-1.0.0-win64.zip and drag the addons folder into your Global War 0.5.5 root
+   (next to fsgame.ltx). Zero extra files are added to the game root; everything lives
+   inside addons\zonetactics\. (Extracting the whole archive also works and only adds
+   README-INSTALL.txt.)
 2. Open addons\zonetactics\ and run Start-ZT.exe (feel free to make a desktop shortcut;
    Start-ZT.bat is kept as fallback). It uses all Global War files (database, gamedata,
    appdata/saves) and checks the Windows Registry for original Call of Pripyat.

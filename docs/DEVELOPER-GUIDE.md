@@ -17,7 +17,8 @@
 ### Структура готового релизного архива (`.zip`)
 
 ```text
-addons/zonetactics/             # Единственная папка аддона (0 файлов в корне игры)
+README-INSTALL.txt              # Инструкция прямо рядом с папкой addons/ (в архиве)
+addons/zonetactics/             # Единственная папка аддона (при установке через лаунчер — 0 файлов в корне)
 ├── addon.json                  # Манифест (id, version, platform, files_sha256)
 ├── Start-ZT.exe                # (Windows) нативный Win32 GUI-пускач без консоли
 ├── Start-ZT.bat                # (Windows) резервный batch-пускач с проверкой реестра
