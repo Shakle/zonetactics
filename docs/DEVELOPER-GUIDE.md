@@ -17,26 +17,21 @@
 ### Структура готового релизного архива (`.zip`)
 
 ```text
+addons/zonetactics/             # Единственная папка аддона (0 файлов в корне игры)
+├── addon.json                  # Манифест (id, version, platform, files_sha256)
+├── Start-ZT.exe                # (Windows) нативный Win32 GUI-пускач без консоли
+├── Start-ZT.bat                # (Windows) резервный batch-пускач с проверкой реестра
+├── Start-ZT-Mac.command        # (macOS) резервный CLI-пускач
+├── fsgame_zt.ltx               # Справочный шаблон оверлея для fsgame.ltx
 ├── README-INSTALL.txt          # Краткая инструкция установки (RU/EN)
 ├── PATCH-NOTES.md              # Подробное описание и патч-ноут 1.0.0
 ├── DEVELOPER-GUIDE.md          # Эта техническая документация
 ├── CHANGELOG.md                # История версий (SemVer)
 ├── LICENSE                     # MIT + атрибуции + дисклеймер GSC
 ├── THIRD-PARTY-LICENSES.txt    # Лицензии OpenXRay, launcher-gw и библиотек
-├── fsgame_zt.ltx           # Справочный шаблон оверлея для fsgame.ltx
-├── Start-ZT.exe             # (Windows) нативный Win32 GUI-пускач без консоли
-├── Start-ZT.bat             # (Windows) резервный batch-пускач с проверкой реестра
-├── Start-ZT-Mac.command     # (macOS) резервный CLI-пускач
-└── addons/zt/
-    ├── addon.json              # Манифест (id, version, platform, files_sha256)
-    ├── LICENSE
-    ├── THIRD-PARTY-LICENSES.txt
-    ├── docs/
-    │   ├── PATCH-NOTES.md
-    │   └── DEVELOPER-GUIDE.md
-    ├── bin/                    # xrEngine.exe + DLL (Win64) или xr_3da (macOS ARM64)
-    ├── gamedata/               # 170 файлов скриптов и конфигов аддона
-    └── macos-overlays/gamedata/# (macOS) 12 GL-шейдеров и кейс-фиксов текстур
+├── bin/                        # xrEngine.exe + DLL (Win64) или xr_3da (macOS ARM64)
+├── gamedata/                   # 170 файлов скриптов и конфигов аддона
+└── macos-overlays/gamedata/    # (macOS) 12 GL-шейдеров и кейс-фиксов текстур
 ```
 
 ---
@@ -51,7 +46,7 @@
   - флаг командной строки `-addon_gamedata <path>` (можно передавать несколько раз — порядок важен);
   - строки `$addon_gamedata*` в `fsgame*.ltx`.
 - При монтировании (`MountAllOverlays` → `WalkOverlayDir` → `RegisterOverlayFile`) файлы регистрируются поверх `$game_data$` и разрешаются в `r_open_impl`, `file_list`, `rescan_path` и `_destroy`.
-- **Приоритет слоёв:** `addons/zt/gamedata/` (или последний `-addon_gamedata`) → ванильная `gamedata/` → архивы `database/*.db`.
+- **Приоритет слоёв:** `addons/zonetactics/gamedata/` (или последний `-addon_gamedata`) → ванильная `gamedata/` → архивы `database/*.db`.
 
 ---
 
@@ -134,10 +129,10 @@
 
 ### 3.9. Инфраструктура сборки и запуска (`misc/windows/`, `.github/workflows/`)
 - **`misc/windows/Start-ZT.cpp` + `Start-ZT.rc`:** нативный Win32 GUI-пускач (`/SUBSYSTEM:WINDOWS`, иконка `stalker_cop.ico`, 0 окон консоли):
-  - проверяет наличие `fsgame.ltx`, `addons\zt\bin\xrEngine.exe`, `addons\zt\gamedata`;
+  - сам находит `fsgame.ltx` в родительской папке Global War (на 1–2 уровня выше), проверяет `bin\xrEngine.exe` и `gamedata` внутри папки аддона и задаёт рабочую директорию процесса на корень Global War;
   - проверяет установленный оригинальный **S.T.A.L.K.E.R.: Call of Pripyat** в реестре Windows (Steam `41700` / Enhanced `2427430`, Retail GSC, GOG `1207660583` / Enhanced `1525093053`, 64- и 32-битные ветки);
   - для путей с кириллицей монтирует временный виртуальный диск через `DefineDosDeviceW` и размонтирует его после выхода из игры;
-  - добавляет `addons\zt\bin` перед ванильным `bin` в `PATH` (наши DLL в приоритете, недостающие системные — из ванилы).
+  - добавляет `addons\zonetactics\bin` перед ванильным `bin` в `PATH` (наши DLL в приоритете, недостающие системные — из ванилы) и передаёт `-addon_gamedata "addons\zonetactics\gamedata"`.
 - **`misc/windows/build_zt_local.ps1` (`tools/build_win64_local.ps1`)** — локальная сборка на Windows через Git + VS 2022 Build Tools (`UseSentry=false`, `BugTrap.dll`).
 - **`.github/workflows/build-zt.yml`** — CI-сборка под Windows x64 (`Release Master Gold`) и macOS ARM64 (`ReleaseMasterGold`).
 

@@ -13,7 +13,7 @@ import zipfile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DIST_DIR = REPO_ROOT / "dist"
-ADDON_PREFIX = "addons/zt"
+ADDON_PREFIX = "addons/zonetactics"
 PYTHON314 = Path("/opt/homebrew/bin/python3.14")
 LUAJIT = Path("/opt/homebrew/bin/luajit")
 
@@ -88,35 +88,28 @@ def pack_zip(
                 rel = "bin/" + p.relative_to(win_bin_dir).as_posix()
                 add_addon_file(rel, p)
 
-    # License, third-party notices, and documentation inside addons/zt/ (covered by files_sha256)
+    # Helper launchers, docs, and licenses — ALL isolated inside addons/zonetactics/ (zero root files)
+    add_addon_file("README-INSTALL.txt", REPO_ROOT / "templates/README-INSTALL.txt")
+    add_addon_file("PATCH-NOTES.md", REPO_ROOT / "docs/PATCH-NOTES.md")
+    add_addon_file("DEVELOPER-GUIDE.md", REPO_ROOT / "docs/DEVELOPER-GUIDE.md")
+    add_addon_file("CHANGELOG.md", REPO_ROOT / "CHANGELOG.md")
     add_addon_file("LICENSE", REPO_ROOT / "LICENSE")
     add_addon_file("THIRD-PARTY-LICENSES.txt", REPO_ROOT / "THIRD-PARTY-LICENSES.txt")
-    add_addon_file("docs/PATCH-NOTES.md", REPO_ROOT / "docs/PATCH-NOTES.md")
-    add_addon_file("docs/DEVELOPER-GUIDE.md", REPO_ROOT / "docs/DEVELOPER-GUIDE.md")
+    add_addon_file("fsgame_zt.ltx", REPO_ROOT / "templates/fsgame_zt.ltx")
+
+    if platform_tag in ("windows-x64", "any"):
+        add_addon_file("Start-ZT.bat", REPO_ROOT / "templates/Start-ZT.bat")
+    if platform_tag == "windows-x64":
+        if win_launcher_exe is None:
+            raise FileNotFoundError("Missing Start-ZT.exe for windows-x64 archive (pass --win-launcher-exe or place it in --win-bin-dir).")
+        add_addon_file("Start-ZT.exe", win_launcher_exe, 0o755)
+    if platform_tag in ("macos-arm64", "any"):
+        add_addon_file("Start-ZT-Mac.command", REPO_ROOT / "templates/Start-ZT-Mac.command", 0o755)
 
     manifest = dict(base_manifest)
     manifest["platform"] = platform_tag
     manifest["files_sha256"] = dict(sorted(files_sha256.items()))
     manifest_bytes = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-
-    # Root helper files
-    root_files: list[tuple[str, Path, int]] = [
-        ("README-INSTALL.txt", REPO_ROOT / "templates/README-INSTALL.txt", 0o644),
-        ("PATCH-NOTES.md", REPO_ROOT / "docs/PATCH-NOTES.md", 0o644),
-        ("DEVELOPER-GUIDE.md", REPO_ROOT / "docs/DEVELOPER-GUIDE.md", 0o644),
-        ("LICENSE", REPO_ROOT / "LICENSE", 0o644),
-        ("THIRD-PARTY-LICENSES.txt", REPO_ROOT / "THIRD-PARTY-LICENSES.txt", 0o644),
-        ("CHANGELOG.md", REPO_ROOT / "CHANGELOG.md", 0o644),
-        ("fsgame_zt.ltx", REPO_ROOT / "templates/fsgame_zt.ltx", 0o644),
-    ]
-    if platform_tag in ("windows-x64", "any"):
-        root_files.append(("Start-ZT.bat", REPO_ROOT / "templates/Start-ZT.bat", 0o644))
-    if platform_tag == "windows-x64":
-        if win_launcher_exe is None:
-            raise FileNotFoundError("Missing Start-ZT.exe for windows-x64 archive (pass --win-launcher-exe or place it in --win-bin-dir).")
-        root_files.append(("Start-ZT.exe", win_launcher_exe, 0o755))
-    if platform_tag in ("macos-arm64", "any"):
-        root_files.append(("Start-ZT-Mac.command", REPO_ROOT / "templates/Start-ZT-Mac.command", 0o755))
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
@@ -126,12 +119,6 @@ def pack_zip(
         zf.writestr(zinfo, manifest_bytes)
 
         for arcname, disk_path, mode in entries:
-            zi = zipfile.ZipInfo(arcname)
-            zi.compress_type = zipfile.ZIP_DEFLATED
-            zi.external_attr = ((0o100000 | mode) << 16)
-            zf.writestr(zi, disk_path.read_bytes())
-
-        for arcname, disk_path, mode in root_files:
             zi = zipfile.ZipInfo(arcname)
             zi.compress_type = zipfile.ZIP_DEFLATED
             zi.external_attr = ((0o100000 | mode) << 16)

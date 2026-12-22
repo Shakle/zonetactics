@@ -11,23 +11,25 @@ RU — Установка (офлайн, без перезаписи ванил�
    - Windows: GW-ZT-1.0.0-win64.zip
    - macOS:   GW-ZT-1.0.0-macos-arm64.zip
 
-Windows (2 шага — без второго лаунчера):
-1. Распакуйте GW-ZT-1.0.0-win64.zip прямо в корень папки Global War 0.5.5
-   (рядом с fsgame.ltx). Ванильные bin\ и gamedata\ НЕ перезаписываются —
-   появятся папка addons\zt\ и файл Start-ZT.exe (плюс Start-ZT.bat).
-2. Для игры с аддоном запускайте Start-ZT.exe (без чёрного окна консоли;
-   резервный вариант — Start-ZT.bat). Пускач автоматически проверит наличие
-   оригинального S.T.A.L.K.E.R.: Зов Припяти в реестре Windows (Steam / GOG / Retail).
+Windows (2 шага — полностью изолированная папка, 0 файлов в корне):
+1. Распакуйте GW-ZT-1.0.0-win64.zip прямо в папку Global War 0.5.5
+   (рядом с fsgame.ltx). В корне НЕ появится ни одного лишнего файла —
+   всё содержимое аддона ляжет в одну папку addons\zonetactics\.
+2. Откройте addons\zonetactics\ и запускайте Start-ZT.exe (при желании
+   создайте ярлык на рабочий стол; резервный вариант — Start-ZT.bat).
+   Пускач сам найдёт fsgame.ltx в корне Global War, подключит все файлы
+   игры (database, gamedata, appdata с сейвами) и проверит наличие
+   оригинального S.T.A.L.K.E.R.: Зов Припяти в реестре Windows.
    В главном меню над версией игры появится янтарная строка «Тактика Зоны 1.0.0».
-   Для игры в чистый Global War и установки патчей запускайте обычный
-   официальный Global War Launcher как раньше.
+   Для игры в чистый Global War запускайте официальный Global War Launcher.
+   Для полного удаления аддона достаточно удалить папку addons\zonetactics\.
 
 macOS (через GWD Launcher Mac.app):
 1. Откройте GWD Launcher Mac.app, выберите (или добавьте локально) папку Global War 0.5.5.
 2. В блоке «Тактика Зоны (Zone Tactics)» нажмите «Установить из .zip» и выберите
    GW-ZT-1.0.0-macos-arm64.zip.
-3. Лаунчер проверит addon.json и SHA-256 и аккуратно распакует аддон в addons/zt/,
-   не трогая ванильные bin/ и gamedata/.
+3. Лаунчер проверит addon.json и SHA-256 и аккуратно распакует аддон
+   в addons/zonetactics/, не трогая корень, bin/ и gamedata/.
 4. Если оригинальный S.T.A.L.K.E.R.: Зов Припяти не определился автоматически (Steam,
    CrossOver, Whisky, Heroic), нажмите «Указать папку CoP» и выберите папку оригинала.
 5. Переключайте галочку «Вкл / Выкл» в любой момент перед запуском:
@@ -60,12 +62,14 @@ Pre-download:
 2. Clean Global War 0.5.5 (with patches 0.5.5-patch1..5).
 3. The Zone Tactics (ZT) archive for your platform (win64 or macos-arm64).
 
-Windows (2 steps — no second launcher needed):
+Windows (2 steps — fully isolated folder, zero root files):
 1. Extract GW-ZT-1.0.0-win64.zip into your Global War 0.5.5 root (next to fsgame.ltx).
-   Vanilla bin\ and gamedata\ are untouched; addons\zt\ and Start-ZT.exe are added.
-2. Run Start-ZT.exe to play with Zone Tactics (ZT) (no console window; Start-ZT.bat is kept as fallback).
-   The launcher checks the Windows Registry for original Call of Pripyat (Steam / GOG / retail).
-   Use the official Global War Launcher as usual for vanilla Global War and updates.
+   No files are added to the game root; everything lives inside addons\zonetactics\.
+2. Open addons\zonetactics\ and run Start-ZT.exe (feel free to make a desktop shortcut;
+   Start-ZT.bat is kept as fallback). It uses all Global War files (database, gamedata,
+   appdata/saves) and checks the Windows Registry for original Call of Pripyat.
+   Use the official Global War Launcher for vanilla Global War and updates.
+   To uninstall completely, just delete addons\zonetactics\.
 
 macOS (via GWD Launcher Mac.app):
 Select your GW 0.5.5 folder -> "Install from .zip" -> if original Call of Pripyat is not

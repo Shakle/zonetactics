@@ -1,7 +1,20 @@
 #!/bin/bash
 set -euo pipefail
-GW_GAME_ROOT="$(CDPATH= cd "$(dirname "$0")" && pwd -P)"
-ADDON_DIR="$GW_GAME_ROOT/addons/zt"
+SCRIPT_DIR="$(CDPATH= cd "$(dirname "$0")" && pwd -P)"
+if [ -f "$SCRIPT_DIR/bin/xr_3da" ] || [ -d "$SCRIPT_DIR/gamedata" ]; then
+    ADDON_DIR="$SCRIPT_DIR"
+    if [ -f "$(dirname "$ADDON_DIR")/fsgame.ltx" ]; then
+        GW_GAME_ROOT="$(dirname "$ADDON_DIR")"
+    elif [ -f "$(dirname "$(dirname "$ADDON_DIR")")/fsgame.ltx" ]; then
+        GW_GAME_ROOT="$(dirname "$(dirname "$ADDON_DIR")")"
+    else
+        printf 'ERROR: fsgame.ltx not found in parent Global War folder (expected addons/zonetactics/Start-ZT-Mac.command).\n' >&2
+        exit 1
+    fi
+else
+    GW_GAME_ROOT="$SCRIPT_DIR"
+    ADDON_DIR="$GW_GAME_ROOT/addons/zonetactics"
+fi
 
 if [ ! -f "$ADDON_DIR/bin/xr_3da" ]; then
     printf 'ERROR: %s/bin/xr_3da not found.\n' "$ADDON_DIR" >&2
@@ -79,7 +92,7 @@ def is_valid_cop(candidate: Path) -> bool:
     # Reject Global War / Call of Chernobyl folders
     if ci_file_nonempty(cand_real, "Stalker-CoC.exe") or ci_file_nonempty(cand_real, "openxray_plus.ltx"):
         return False
-    if (ci_dir(cand_real, "database", "maps") or ci_dir(cand_real, "database", "config")) and (ci_dir(cand_real, "addons", "zt") or ci_dir(cand_real, "addons", "alt_ai")):
+    if (ci_dir(cand_real, "database", "maps") or ci_dir(cand_real, "database", "config")) and (ci_dir(cand_real, "addons", "zonetactics") or ci_dir(cand_real, "addons", "zt") or ci_dir(cand_real, "addons", "alt_ai")):
         return False
 
     # Classic CoP

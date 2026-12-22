@@ -42,4 +42,4 @@ powershell -ExecutionPolicy Bypass -File "X:\gw-alt-ai-addon\tools\build_win64_l
   --macos-bin "/Volumes/WD 512GB/Global-War-Mac/macos-native/prebuilt/bin/xr_3da"
 ```
 
-Готовый архив появится в `dist/GW-ZT-1.0.0-win64.zip` (с `Start-ZT.exe` в корне, `xrEngine.exe` + DLL в `addons/zt/bin/` и обновлённым `SHA256SUMS.txt`).
+Готовый архив появится в `dist/GW-ZT-1.0.0-win64.zip` (всё изолировано внутри `addons/zonetactics/`: `Start-ZT.exe` в `addons/zonetactics/Start-ZT.exe`, `xrEngine.exe` + DLL в `addons/zonetactics/bin/` и обновлённым `SHA256SUMS.txt`).
