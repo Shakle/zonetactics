@@ -99,12 +99,14 @@ def pack_zip(
 
     if platform_tag in ("windows-x64", "any"):
         add_addon_file("Start-ZT.bat", REPO_ROOT / "templates/Start-ZT.bat")
+        add_addon_file("Start-ZT-Debug.bat", REPO_ROOT / "templates/Start-ZT-Debug.bat")
     if platform_tag == "windows-x64":
         if win_launcher_exe is None:
             raise FileNotFoundError("Missing Start-ZT.exe for windows-x64 archive (pass --win-launcher-exe or place it in --win-bin-dir).")
         add_addon_file("Start-ZT.exe", win_launcher_exe, 0o755)
     if platform_tag in ("macos-arm64", "any"):
         add_addon_file("Start-ZT-Mac.command", REPO_ROOT / "templates/Start-ZT-Mac.command", 0o755)
+        add_addon_file("Start-ZT-Debug-Mac.command", REPO_ROOT / "templates/Start-ZT-Debug-Mac.command", 0o755)
 
     manifest = dict(base_manifest)
     manifest["platform"] = platform_tag

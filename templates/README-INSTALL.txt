@@ -18,6 +18,9 @@ Windows (2 шага — полностью изолированная папка
    (Если распаковать архив целиком, рядом добавится только эта инструкция README-INSTALL.txt.)
 2. Откройте addons\zonetactics\ и запускайте Start-ZT.exe (при желании
    создайте ярлык на рабочий стол; резервный вариант — Start-ZT.bat).
+   Для запуска со спавнером (-dbg, клавиша S в главном меню) запускайте
+   Start-ZT-Debug.bat — логи боя и движка (appdata\logs\openxray_*.log и
+   squad_debug.log) пишутся всегда автоматически даже в обычном Start-ZT.exe.
    Пускач сам найдёт fsgame.ltx в корне Global War, подключит все файлы
    игры (database, gamedata, appdata с сейвами) и проверит наличие
    оригинального S.T.A.L.K.E.R.: Зов Припяти в реестре Windows.
@@ -52,8 +55,10 @@ macOS (через GWD Launcher Mac.app):
 
 Официальный лаунчер, текстуры и оружейные паки:
 - Патчи 0.5.5-patch1..5, проверка целостности, Редактор фракций, профили клавиш и настройки
-  (user.ltx, alife.ltx) работают автоматически. Флаги командной строки из лаунчера (-dbg,
-  -noprefetch, -no_staging и т.д.) передавайте через ярлык Start-ZT.exe (например, Start-ZT.exe -dbg).
+  (user.ltx, alife.ltx) работают автоматически. Для спавнера (-dbg) используйте
+  Start-ZT-Debug.bat (или Start-ZT-Debug-Mac.command на macOS), а остальные флаги
+  командной строки из лаунчера (-noprefetch, -no_staging и т.д.) передавайте через
+  ярлык Start-ZT.exe. Логи пишутся всегда автоматически в appdata\logs\.
 - Текстуры, модели, звуки, погода, шейдеры, HUD, броня и оружейные паки (configs/weapons/,
   configs/items/, configs/misc/armament/, configs/misc/trade/) работают без конфликтов.
 - Если крупный оружейный пак правит configs/system.ltx (новые #include) или
@@ -79,7 +84,9 @@ Windows (2 steps — fully isolated folder, zero root files):
    inside addons\zonetactics\. (Extracting the whole archive also works and only adds
    README-INSTALL.txt.)
 2. Open addons\zonetactics\ and run Start-ZT.exe (feel free to make a desktop shortcut;
-   Start-ZT.bat is kept as fallback). It uses all Global War files (database, gamedata,
+   Start-ZT.bat is kept as fallback). Use Start-ZT-Debug.bat to launch with the spawner
+   (-dbg, key S in the main menu). Logs (appdata\logs\openxray_*.log and squad_debug.log)
+   are always written automatically even in normal Start-ZT.exe mode. It uses all Global War files (database, gamedata,
    appdata/saves) and checks the Windows Registry for original Call of Pripyat.
    Use the official Global War Launcher for vanilla Global War and updates.
    To uninstall completely, just delete addons\zonetactics\.
@@ -91,8 +98,10 @@ toggle On/Off anytime before launch.
 
 Official launcher settings, textures, and weapon packs:
 - Patches 0.5.5-patch1..5, integrity checks, Faction Editor, key profiles, and saved launcher
-  settings (user.ltx, alife.ltx) work automatically. Command-line flags (-dbg, -noprefetch,
-  -no_staging, etc.) can be added to a Start-ZT.exe shortcut (e.g. Start-ZT.exe -dbg).
+  settings (user.ltx, alife.ltx) work automatically. Use Start-ZT-Debug.bat (or
+  Start-ZT-Debug-Mac.command on macOS) for the spawner (-dbg); other command-line flags
+  (-noprefetch, -no_staging, etc.) can be added to a Start-ZT.exe shortcut. Logs are
+  always written automatically to appdata\logs\.
 - Texture, model, sound, weather, shader, HUD, armor, and weapon packs (configs/weapons/,
   configs/items/, configs/misc/armament/, configs/misc/trade/) work without conflicts.
 - If a weapon pack edits configs/system.ltx (new #includes) or configs/creatures/damages.ltx,
