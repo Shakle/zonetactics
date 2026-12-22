@@ -120,8 +120,8 @@ try {
         & powershell -NoProfile -ExecutionPolicy Bypass -File "misc\windows\build_sentry_native.ps1" -Platform x64 -Configuration "Release Master Gold"
         if ($LASTEXITCODE -ne 0) { throw "build_sentry_native.ps1 failed" }
     }
-    Write-Host "==> Building XR_3DA (Release Master Gold | x64, UseSentry=$useSentryArg)..."
-    & msbuild /m /t:XR_3DA /p:Configuration="Release Master Gold" /p:Platform="x64" /p:UseSentry=$useSentryArg "src\engine.sln"
+    Write-Host "==> Building XR_3DA (Release Master Gold | x64, UseSentry=$useSentryArg, GwBuildPlugins=false)..."
+    & msbuild /m /t:XR_3DA /p:Configuration="Release Master Gold" /p:Platform="x64" /p:UseSentry=$useSentryArg /p:GwBuildPlugins=false "src\engine.sln"
     if ($LASTEXITCODE -ne 0) { throw "msbuild failed" }
 
     # 9. Build Start-AltAI.exe (GUI launcher stub, zero console window)
@@ -152,8 +152,8 @@ try {
     }
     Copy-Item -Force (Join-Path $WorkDir "res\Start-AltAI.exe") -Destination $OutDir
 
-    # 11. Validate required artifacts
-    foreach ($req in @("xrEngine.exe", "xrCore.dll", "xrGame.dll", "Start-AltAI.exe")) {
+    # 11. Validate required artifacts (Release Master Gold uses XRAY_STATIC_BUILD monolithic xrEngine.exe)
+    foreach ($req in @("xrEngine.exe", "Start-AltAI.exe", "SDL2.dll", "BugTrap.dll")) {
         $reqPath = Join-Path $OutDir $req
         if (-not (Test-Path $reqPath)) {
             throw "Required output binary missing: $reqPath"
@@ -161,11 +161,10 @@ try {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($CopyOutTo)) {
-        Write-Host "==> Mirroring binaries to $CopyOutTo..."
+        Write-Host "==> Copying binaries to $CopyOutTo..."
         New-Item -ItemType Directory -Force -Path $CopyOutTo | Out-Null
-        & robocopy $OutDir $CopyOutTo /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
-        if ($LASTEXITCODE -ge 8) {
-            throw "robocopy to CopyOutTo failed with exit code $LASTEXITCODE"
+        Get-ChildItem -Path $OutDir -File | ForEach-Object {
+            Copy-Item -Force $_.FullName -Destination (Join-Path $CopyOutTo $_.Name)
         }
     }
 
