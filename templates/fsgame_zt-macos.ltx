@@ -1,0 +1,7 @@
+; Reference overlay fsgame configuration for Global War — Zone Tactics (ZT) on macOS ARM64.
+; Note: GWD Launcher Mac.app and addons/zonetactics/Start-ZT-Mac.command keep vanilla fsgame.ltx
+; untouched and pass `-addon_gamedata addons/zonetactics/gamedata` (plus macos-overlays).
+; If you prefer using -fsltx fsgame_zt.ltx, copy the contents of vanilla fsgame.ltx
+; and append the lines below:
+$addon_gamedata$ = true| false| $fs_root$| addons/zonetactics/gamedata/
+$addon_gamedata_mac$ = true| false| $fs_root$| addons/zonetactics/macos-overlays/gamedata/

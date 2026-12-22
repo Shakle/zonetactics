@@ -1,0 +1,226 @@
+# Global War — Тактика Зоны (Zone Tactics) 1.0.0 — Документация для разработчиков и моддеров (macOS ARM64)
+
+Техническая карта аддона: архитектура, где что лежит, какой код движка и скриптов менялся, зачем и почему, а также как безопасно перенести отдельные наработки в другие моды на базе OpenXRay / Global War / Call of Chernobyl.
+
+---
+
+## 1. Архитектура и структура файлов
+
+Проект разделён на 3 независимых слоя:
+
+| Слой | Расположение при разработке | Назначение |
+| --- | --- | --- |
+| Аддон (данные и релизный упаковщик) | `gw-zt-addon/` (репозиторий аддона) | Чистая дельта `gamedata/` (173 файла), `macos-overlays/gamedata/` (13 файлов), метаданные `addon.json`, тесты, шаблоны запуска, документация |
+| Движок (C++ форк `ChugunovRoman/xray-16`) | `macos-native/engine-src/` | Overlay VFS, AI/физика/навигация/SmartCover/UI/OpenGL-правки (145 файлов, `+5150 / -778` строк), CI-скрипт сборки ARM64 |
+| Лаунчер (форк `launcher-gw`) | `macos-native/launcher-src/` | Tauri v2 лаунчер `GWD Launcher Mac.app` с установкой `.zip` по SHA-256, переключателем «Вкл/Выкл» и проверкой оригинального Call of Pripyat |
+
+### Структура готового релизного архива (`GW-ZT-1.0.0-macos-arm64.zip`)
+
+```text
+README-INSTALL.txt              # Инструкция прямо рядом с папкой addons/ (в архиве)
+addons/zonetactics/             # Единственная папка аддона (при установке через лаунчер — 0 файлов в корне)
+├── addon.json                  # Манифест (id, version, platform, files_sha256)
+├── Start-ZT-Mac.command        # Резервный CLI-пускач
+├── Start-ZT-Debug-Mac.command  # CLI-пускач со спавнером (-dbg, клавиша S в главном меню)
+├── fsgame_zt.ltx               # Справочный шаблон оверлея для fsgame.ltx
+├── README-INSTALL.txt          # Краткая инструкция установки (RU/EN)
+├── PATCH-NOTES.md              # Подробное описание и патч-ноут 1.0.0
+├── DEVELOPER-GUIDE.md          # Эта техническая документация
+├── CHANGELOG.md                # История версий (SemVer)
+├── LICENSE                     # MIT + атрибуции + дисклеймер GSC
+├── THIRD-PARTY-LICENSES.txt    # Лицензии OpenXRay, launcher-gw и библиотек
+├── bin/                        # xr_3da (macOS ARM64)
+├── gamedata/                   # 173 файла скриптов и конфигов аддона
+└── macos-overlays/gamedata/    # 13 GL-шейдеров, шрифтов и кейс-фиксов текстур
+```
+
+---
+
+## 2. Изолированный Overlay VFS (`src/xrCore/LocatorAPI.cpp`)
+
+**Зачем:** не перезаписывать ванильные `bin/` и `gamedata/`, чтобы официальная проверка целостности, патчи Global War и кастомные файлы игрока оставались нетронутыми.
+
+**Как работает:**
+- Без правки заголовка `LocatorAPI.h` (ABI сохранён) внутри `CLocatorAPI::IndexState` добавлены `overlay_roots` и `overlay_real_paths`, а также тип записи `VFS_OVERLAY_FILE`.
+- Источники оверлеев:
+  - флаг командной строки `-addon_gamedata <path>` (можно передавать несколько раз — порядок важен);
+  - строки `$addon_gamedata*` в `fsgame*.ltx`.
+- При монтировании (`MountAllOverlays` → `WalkOverlayDir` → `RegisterOverlayFile`) файлы регистрируются поверх `$game_data$` и разрешаются в `r_open_impl`, `file_list`, `rescan_path` и `_destroy`.
+- **Приоритет слоёв:** `addons/zonetactics/macos-overlays/gamedata/` → `addons/zonetactics/gamedata/` → ванильная `gamedata/` → архивы `database/*.db`.
+
+---
+
+## 3. Карта C++ изменений движка (`engine-src`)
+
+Всего изменено **145 файлов** (`+5150 / -778` строк относительно базового `dc4d8a9` ветки `globalwar`).
+
+### 3.1. Новые C++ → Lua API и хуки движка
+
+| Сигнатура / команда | Файл | Зачем нужно |
+| --- | --- | --- |
+| `level.ray_pick_cover(start, dir, range)` | `src/xrGame/level_script.cpp` | Луч по твёрдой геометрии укрытий для оценки позиций («окно» / «угол» / открыто) |
+| `level.ray_pick_tree(start, dir, range)` | `src/xrGame/level_script.cpp` | Луч только по деревьям/стволам (растительность/укрытия в лесу) |
+| `level.ray_vision_transparency(start, dir, range)` | `src/xrGame/level_script.cpp` | Оценка прозрачности линии зрения через листву/сетку |
+| `level.is_sheer_island(lvid)` | `src/xrGame/level_script.cpp` | Проверка, является ли ячейка графа изолированным отвесным «островом» |
+| `level.is_sheer_link(from_lvid, to_lvid)` | `src/xrGame/level_script.cpp` | Проверка, является ли связь между ячейками отвесным перепадом |
+| `npc:head_target_orientation()` | `src/xrGame/script_game_object3.cpp`, `script_game_object_script2.cpp` | Возвращает целевую ориентацию головы (`yaw`, `pitch`) для контроля наведения |
+| `npc:smart_cover_entered()` | `src/xrGame/script_game_object_smart_covers.cpp`, `script_game_object_script2.cpp` | Факт реального входа NPC в анимационное SmartCover-укрытие |
+| `BeforeHealthDamage(victim, hit, available_health, damage)` | `src/xrGame/addon_api_character.cpp`, `src/gw_plugins/events_meta.json` | Перехват смертельного урона до смерти (используется `gw_combat_wounds.script` для шанса ранения) |
+| `demo_set_cam_lookat` (консольная команда) | `src/xrGame/console_commands.cpp`, `src/xrEngine/FDemoRecord.*` | Точное наведение камеры `demo_record` (используется в автотестах/QA) |
+
+### 3.2. `src/xrCore/` (8 файлов, `+840 / -132`)
+- **`LocatorAPI.cpp` (`+351 / -5`):** реализация Overlay VFS (`-addon_gamedata` / `$addon_gamedata*`).
+- **`Threading/TaskManager.cpp`, `TaskManager.hpp`, `ThreadUtil.cpp`, `ThreadUtil.h`:** переработана lock-free очередь Vyukov bounded MPMC с корректными memory-order барьерами (`Release`/`Acquire`) для безопасности на ARM64 и исправлен дренаж detached-потоков при завершении.
+- **`Platform/HwProfile_Apple.cpp`, `xrCore.cpp`, `xrDebug.cpp`:** поддержка macOS/Apple Silicon и стабильность отладки.
+
+### 3.3. `src/xrServerEntities/` (2 файла, `+9 / -1`)
+- **`xrServer_Objects_Alife_Smartcovers.cpp`:** `CSE_SmartCover::can_save()` возвращает `false`, если `s_name == "gw_tactical_smart_cover"`.
+  - **Почему:** временные укрытия создаются скриптом в рантайме и никогда не переиспользуются; без этого они попадали в `.scop`, делая сохранения несовместимыми с чистым Global War.
+
+### 3.4. `src/xrAICore/` (8 файлов, `+635 / -43`) и `src/xrCDB/` (1 файл, `+111 / -2`)
+- **`Navigation/level_graph.cpp` (`+511 / -36`), `level_graph*.{h,cpp}`, `path_manager_level*.h`:**
+  - 3D-взвешенная манхэттенская эвристика (`XZ + Y`) вместо плоской;
+  - итеративный DSU для выделения изолированных отвесных «островов» по не-отвесным связям;
+  - BFS в пространстве компонент для разблокировки только тех отвесных рёбер, что ведут к защищённым смартам и переходам между локациями;
+  - ограниченный отфильтрованный A* и сырой bounded-BFS (≤ 250 хопов) как fallback.
+- **`xrCDB/xrCDB_ray.cpp` (`+111 / -2`):** фильтрация лучей для укрытий и листвы (используется `level.ray_pick_*`).
+
+### 3.5. `src/xrEngine/` (8 файлов, `+169 / -30`)
+- **`Feel_Vision.cpp` (`+110 / -26`):** приоритизация только что попавших во фрустум объектов (`mesh_point_pending`), чтобы свежие противники не ждали полного обхода курсора `m_trace_cursor`.
+- **`FDemoRecord.cpp/.h`, `device.cpp`, `EngineThreading.cpp`, `IGame_Level.cpp`, `x_ray.cpp`, `Render.h`:** команда `demo_set_cam_lookat`, стабильность цикла кадра и потоков.
+
+### 3.6. `src/xrGame/` (96 файлов, `+2905 / -540`)
+
+Разделено по подсистемам:
+
+1. **Движение, многоэтажки и обход препятствий:**
+   - **`movement_manager_physic.cpp` (`+599 / -125`):** ключевой фикс многоэтажных локаций — `ground_snap()` вычисляет высоту AI-пола по плоскости текущей ячейки или **связанной соседней ячейки**, а не через `CLevelGraph::vertex()` по высоте (который возвращал нижний этаж, если плоскость соседа была на миллиметр выше, и проваливал NPC сквозь перекрытие).
+   - **`movement_manager_level.cpp` (`+85 / -1`), `movement_manager.{h,cpp}`, `detail_path_manager_smooth.cpp`, `stalker_movement_manager_*`, `static_obstacles_avoider.cpp`, `doors_actor.cpp`, `ClimableObject.cpp`, `PHMovementControl.cpp`:** улучшено сглаживание пути, проход через двери и лестницы, анти-застревание и обработка препятствий.
+
+2. **Бой, стрельба, память, зрение и оружие:**
+   - **`ai/stalker/ai_stalker_fire.cpp` (`+111 / -31`):**
+     - бонус точности за установленный оптический прицел (раньше точность NPC зависела только от ранга и позы);
+     - простреливаемые материалы (камыш, кусты, сетка, вода, `fake`) не блокируют лучи `m_can_kill_member` / `m_can_kill_enemy` / `pick_distance`;
+     - кэш `npc_ff_pick_cache_ms = 35` мс для проверок дружественного огня.
+   - **`stalker_combat_planner.cpp` (`+71 / -1`), `stalker_combat_actions.cpp` (`+67 / -10`), `stalker_planner.cpp` (`+44 / -13`), `stalker_combat_action_base.cpp`, `stalker_kill_wounded_*`, `stalker_death_actions.cpp`, `stalker_property_evaluators.cpp`:** согласованное управление боевыми действиями со скриптовой схемой `gw_squad_combat`.
+   - **`enemy_manager.cpp` (`+61`), `memory_manager.cpp` (`+57 / -2`), `agent_enemy_manager.cpp` (`+29 / -21`), `VisionBatch.cpp` (`+46 / -30`), `visual_memory_manager.cpp`:** стабильная регистрация/передача врагов и пакетное обновление зрения.
+   - **`WeaponMagazined.cpp` (`+78 / -32`), `Weapon*.cpp`, `object_handler_planner_weapon.cpp` (`+55 / -6`), `object_actions.cpp` (`+46 / -11`), `CustomMonster.cpp` (`+133 / -34`), `ai_space.cpp` (`+129`):** отмена отложенного одиночного выстрела при прекращении огня NPC, плавное управление оружием, вспомогательные запросы AI-пространства.
+
+3. **Анимационные укрытия (`SmartCover`):**
+   - **`smart_cover_animation_selector.cpp` (`+110 / -6`):**
+     - «склеивание» микропауз (`< 0.15 с`) в `shoot_1` анимациях бойниц (50–72 мс) в единое окно стрельбы без разрыва очереди;
+     - сохранение локального кадра стрельбы между повторными циклами `shoot`/`look` даже после сброса blend;
+     - вызов `controller->stop()` перед новым якорем, чтобы root motion не накапливался.
+   - **`stalker_movement_manager_smart_cover.cpp` (`+60`), `smart_cover_loophole_planner_actions.cpp`, `smart_cover_object.cpp`, `cover_manager.cpp`:** надёжный вход/выход и работа с временными тактическими укрытиями.
+
+4. **A-Life, зоны и сохранения:**
+   - **`alife_online_offline_group.cpp`, `alife_storage_manager.cpp`, `CustomZone.cpp`, `ZoneCampfire.cpp`, `level_changer.cpp`, `GameObject.cpp`, `EntityCondition.cpp`, `entity_alive.cpp`.**
+
+5. **Интерфейс карты КПК (`ui/`):**
+   - **`ui/UIMapWnd.cpp` (`+117 / -21`), `UIMap.cpp` (`+56 / -1`), `map_location.cpp`, `map_spot.cpp`:**
+     - при клике по перекрывающимся меткам перебираются все метки под курсором (верхняя, затем от меньшей площади к большей) — отряд внутри кольца аномалии больше не блокируется;
+     - границы всплывающего меню считаются в координатах окна карты, чтобы меню не обрезалось у нижнего края.
+
+### 3.7. `src/xrPhysics/` (5 файлов, `+91 / -20`)
+- **`PHSimpleCharacter.cpp`, `PHSimpleCharacter.h`, `PHWorld.cpp`, `PHAICharacter.cpp`, `ElevatorState.cpp`:** стабильность контактов персонажей с геометрией и лестницами.
+
+### 3.8. `src/Layers/` (14 файлов, `+366 / -8`)
+- **`xrRenderGL/glHW.cpp`, `glUploadContext.{cpp,hpp}`, `glState.cpp`, `glBufferUtils.cpp`, `glTexture.cpp`, `xrRender/ShaderResourceTraits.h`, `dxImGuiRender.cpp`, `xrRender_R2/*`:** совместимость OpenGL-рендера на macOS / Apple Silicon и правки работы с ресурсами/ImGui.
+
+### 3.9. Инфраструктура сборки и запуска (`.github/workflows/`)
+- **`GWD Launcher Mac.app` (`launcher-src`):** нативная установка `.zip` по SHA-256 в `addons/zonetactics/`, автопоиск и ручной выбор папки оригинального Call of Pripyat, переключатель «Вкл / Выкл», проброс `-dbg` для спавнера.
+- **`Start-ZT-Mac.command` / `Start-ZT-Debug-Mac.command`:** резервный CLI-пускач и отдельный пускач со спавнером (`-dbg`).
+- **`.github/workflows/build-zt.yml`** — сборка под macOS ARM64 (`ReleaseMasterGold`).
+
+---
+
+## 4. Карта Lua-скриптов и конфигов (`gamedata/` — 173 файла)
+
+### 4.1. Новые модули аддона
+
+| Скрипт | Размер | Назначение | Конфиг | Зависимость от C++ |
+| --- | ---: | --- | --- | --- |
+| `gw_squad_combat.script` | ~1.15 МБ | Ядро отрядного боя, ролей, оповещения, оценки позиций и схемы `squad_combat` | `ai_tweaks/gw_squad_combat.ltx` | Высокая (`ray_pick_*`, `smart_cover_entered`, `head_target_orientation`, `is_sheer_*`) |
+| `gw_squad_tactics.script` | ~108 КБ | Общие решения: подтверждённый огонь, давление, цели, фланги, огневые рубежи | `ai_tweaks/gw_squad_combat.ltx` | Высокая |
+| `gw_smart_cover.script` | ~90 КБ | Создание/ведение временных `gw_tactical_smart_cover` укрытий | `ai_tweaks/gw_smart_cover_models.ltx` | Высокая (`can_save()`, `smart_cover_entered`, `smart_cover_animation_selector.cpp`) |
+| `gw_smart_cover_profiles.script` | ~6 КБ | Боевые позы и локальные координаты для временных укрытий | — | Средняя |
+| `smart_covers_loophole_*.script` (4 шт.) | по ~2.6 КБ | Профили бойниц (`crouch`/`stand`, `front_left`/`front_right`) | `smart_cover.ltx` | Средняя |
+| `gw_zombied.script` | ~61 КБ | 3-стадийное поднятие и динамика орды зомбированных | `creatures/m_stalker_zombied.ltx` | Низкая (в основном чистый Lua; луч видимости опционален) |
+| `gw_hit_fx.script` | ~42 КБ | Кровь, искры, хедшоты, пыль, кровотечение и 3D-звуки попаданий | `ai_tweaks/gw_hit_fx.ltx` | Минимальная (Lua + частицы/звуки) |
+| `gw_squad_hunt.script` | ~20 КБ | Дозачистка точки после потери визуального контакта | `ai_tweaks/gw_squad_combat.ltx` | Средняя |
+| `gw_squad_reports.script` | ~16 КБ | Текстовые доклады рядовых отрядов (без смены тактики) | `text/{rus,eng}/st_gw_squad_reports.xml` | Минимальная |
+| `gw_garrison_balance.script` | ~13 КБ | Балансировка расселения гарнизонов по смартам | `misc/simulation_objects_props.ltx` | Минимальная |
+| `gw_squad_refill.script` | ~10 КБ | Пополнение спокойных отрядов на своих точках | — | Минимальная |
+| `gw_combat_wounds.script` | ~10 КБ | Шанс ранения вместо смерти при попадании не в голову | `ai_tweaks/gw_squad_combat.ltx` | Гибрид (`BeforeHealthDamage` + fallback по дельте HP) |
+| `gw_ai_medkits.script` | ~8 КБ | Скриптовая выдача аптечек NPC + удаление неиспользованных при смерти | `ai_tweaks/gw_squad_combat.ltx` | Нет (чистый Lua) |
+| `gw_lair_trace.script` | ~3 КБ | Диагностический лог гарнизонов у логов мутантов (не меняет состояние) | — | Нет |
+| `gw_squad_roster.script` | ~1.6 КБ | Подсчёт живого состава отряда для ПДА | — | Нет |
+| `gw_zt_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.0"`, `LABEL = "Zone Tactics 1.0.0"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.0` / `Zone Tactics 1.0.0`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
+
+### 4.2. Изменённые ванильные скрипты (по группам)
+- **Боевые схемы и поведение:** `ai_stalker.script`, `rx_ff.script`, `xr_combat*.script`, `xr_cover.script`, `xr_danger.script`, `xr_eat_medkit.script`, `xr_help_wounded.script`, `xr_wounded.script`, `xrs_facer.script`, `xrs_kill_wounded.script`, `axr_fight_from_cover.script`, `axr_stalker_panic.script`, `post_combat_idle.script`, `xr_camper.script`, `xr_corpse_detection.script`, `xr_gather_items.script`.
+- **Менеджеры состояний, анимаций и движения:** `state_lib.script`, `state_mgr*.script` (8 файлов), `move_mgr.script`, `xr_reach_task.script`, `xr_walker.script`, `xr_patrol.script`, `xr_smartcover.script`, `xr_animpoint*.script`, `ph_door.script`, `smart_covers.script`.
+- **A-Life, симуляция и КПК:** `sim_brain.script`, `sim_combat_manager.script`, `sim_factions.script`, `sim_garrison_pack.script`, `sim_offline_control.script`, `sim_smart.script`, `sim_smart_capture.script`, `sim_squad*.script`, `gulag_general.script`, `smart_terrain.script`, `pda.script`, `pda_pda_flagger.script`, `ui_pda_factions_tab.script`, `ui_smart_*.script`, `surge_manager.script`, `psi_storm_manager.script`, `trade_manager.script`, `release_ids_manager.script`, `gw_location_pack_data.script`.
+- **Служебные правки совместимости:**
+  - `_g.script` — добавлен POSIX-only guard для `package.path`; строка `VERSION = "DEV"` сохранена для парсинга лаунчером.
+  - `gm_armament.script` — удалено принудительное переоснащение «Чистого Неба» (`csky_pending` / `check_csky_primary`), оставлены защиты `config_file_exists` и `ini:section_exist`.
+  - `ui_main_menu.script` — добавлена отдельная янтарная строка `Тактика Зоны 1.0.0` / `Zone Tactics 1.0.0` над версией игры.
+  - `xr_motivator.script`, `bind_stalker_ext.script`, `bind_monster.script`, `bind_campfire.script` — подключение коллбэков систем аддона.
+  - Удалены незарегистрированные обращения `clsid.wpn_auto_shotgun` / `clsid.wpn_fort_s` (`gw_squad_tactics.script`, `gw_squad_combat.script`, `post_combat_idle.script`, `state_mgr_weapon.script`, `xr_reach_task.script`); устранена гонка `new_game()` с `smart_alife_task` (`sim_squad.script`, `smart_terrain.script`).
+
+### 4.3. Конфиги (`gamedata/configs/`)
+- **`ai_tweaks/*.ltx` (8 файлов):** `gw_squad_combat.ltx`, `gw_hit_fx.ltx`, `gw_smart_cover_models.ltx`, `simulation_objects.ltx`, `xr_danger.ltx`, `xr_eat_medkit.ltx`, `xr_gather_items.ltx`, `xrs_facer.ltx`.
+- **`creatures/*.ltx` (20 файлов):** `damages.ltx`, `game_relations.ltx`, `m_stalker.ltx`, `m_stalker_zombied.ltx` и профили 16 мутантов (настройки восприятия, урона, дистанций и поведения).
+- **`scripts/<level>/smart/*.ltx` (9 файлов):** точечные правки смартов на `jupiter`, `limansk`, `red_forest`, `zaton`.
+- **Прочие:** `fonts.ltx` (добавлена секция `[hud_font_menu]:hud_font_di` для совместимости с движком поверх `0.5.5-patch5`; в `macos-overlays/gamedata/configs/fonts.ltx` также подмена на `Arial`), `system.ltx` (подключения новых секций/инклудов), `smart_cover.ltx`, `game_maps_single.ltx`, `gameplay/dialogs.xml` (диалог помощи раненому `gw_help_wounded_dialog`), `zones/zone_campfire.ltx`, `misc/simulation_objects_props.ltx`, `misc/sound/script_sound_axr.ltx`, `text/{rus,eng}/*.xml`.
+
+### 4.4. Что намеренно НЕ входит в аддон (и почему)
+
+| Категория | Файлы | Причина исключения |
+| --- | --- | --- |
+| Вооружение и составы | `configs/misc/armament/*.ltx`, `csky_default_squads.ltx`, `character_desc_*.xml` | Сохранение ванильного баланса и кастома игрока из Редактора фракций |
+| Спавн | `spawns/all.spawn` | Несовместимость сохранений и лишний размер |
+| Локальные настройки | `alife.ltx`, `axr_options.ltx`, `faction_editor_config*.ltx` | Персональные настройки разработчика |
+| Визуал / графика | 44 файла визуалов | Не относятся к логике ИИ |
+| macOS-оверлей | `macos-overlays/gamedata/` (13 файлов) | Вынесен отдельно от общего `gamedata/` и подключается поверх него |
+
+---
+
+## 5. Как переиспользовать и переносить наработки в другие моды
+
+### Легко забрать отдельно (без правок C++ движка)
+- **`gw_ai_medkits.script`** + 3 ключа в `gw_squad_combat.ltx` — полностью автономный модуль (включая сохранение ID и чистку лута при смерти).
+- **`gw_hit_fx.script` + `configs/ai_tweaks/gw_hit_fx.ltx`** — автономные эффекты попаданий (подключить вызов из `hit_callback` / `death_callback` в `xr_motivator.script` и `bind_monster.script`).
+- **`gw_combat_wounds.script`** — имеет встроенный fallback по дельте HP для движков без `BeforeHealthDamage`.
+- **`gw_zombied.script`**, **`gw_garrison_balance.script`**, **`gw_squad_refill.script`**, **`gw_squad_reports.script`**, **`gw_squad_roster.script`**.
+
+### Требуют перенесённых C++ правок из `engine-src`
+- **`gw_squad_combat.script` + `gw_squad_tactics.script` + `gw_squad_hunt.script`** — нужны `level.ray_pick_cover`, `ray_pick_tree`, `ray_vision_transparency`, `is_sheer_island`, `is_sheer_link`, `head_target_orientation`, `smart_cover_entered`, плюс фиксы `ai_stalker_fire.cpp`, `movement_manager_physic.cpp`, `level_graph.cpp`.
+- **`gw_smart_cover.script`** — нужны `CSE_SmartCover::can_save()` (чтобы не портить сейвы), `smart_cover_entered()` и правки `smart_cover_animation_selector.cpp`.
+- **Оверлей `-addon_gamedata`** — нужен патч `src/xrCore/LocatorAPI.cpp` (не трогает `LocatorAPI.h`).
+
+### Горячие точки при слиянии (merge) с другими модами
+В первую очередь проверяйте дифф по этим 5 файлам:
+1. `configs/system.ltx`
+2. `configs/gameplay/dialogs.xml`
+3. `configs/creatures/m_stalker.ltx`
+4. `scripts/xr_motivator.script`
+5. `scripts/ui_main_menu.script`
+
+### Лицензия
+Код и конфиги аддона, движка и лаунчера распространяются по **MIT License** — можно свободно изучать, форкать, переиспользовать и встраивать в свои моды при условии сохранения `LICENSE` и `THIRD-PARTY-LICENSES.txt` и соблюдения правил GSC Fan Content Guidelines (бесплатное некоммерческое распространение, явная пометка о неофициальном статусе, без перепаковки оригинальных ассетов GSC).
+
+---
+
+## 6. Инструменты аудита, сборки и проверки
+
+В репозитории аддона (`gw-zt-addon/`):
+- `tools/audit_delta.py --verify <path> --strict` — строгая проверка чистоты дельты против `0.5.5-patch1..5` (использует Python 3.14 с поддержкой zstd zip method 93).
+- `tools/build_release.py` — прогон префлайта (`audit_delta --strict`, `luajit -bl` по 122 скриптам, 13 юнит-тестов `tests/test_gw_ai_medkits.lua`) и упаковка релизного `.zip` + `addon.json` (`files_sha256`) + `SHA256SUMS.txt`.
+- `tests/test_gw_ai_medkits.lua` — 13 LuaJIT-тестов выдачи/дедупликации аптечек, совместимости с кастомным `armament`, очистки `gm_armament.script` и сохранения ванильного лута при смерти.
+
+В рабочем репозитории (`macos-native/`):
+- `native-qa/scenarios.json` — **36 живых боевых сценариев** в реальном движке `xr_3da` (лес, склады, многоэтажки, винтовые лестницы, ворота, `SmartCover`, save/load в бою, online↔offline).
+- `tests/gw_squad_combat/` — **38 симуляций `sim_*.lua`**, **4 бенчмарка `bench_*.lua`**, **63 юнит-теста `test_*.lua`**.
+- `tests/pda_alife_simulation/` — 2 A-Life симуляции кампании (`sim_pda_campaign.lua`, `sim_campaign_balance_matrix.lua`).
+- `tests/engine/` — 10 C++/Python/shell тестов движка; `tests/npc_map_spawn/` — 18 тестов гарнизонов, спавна и отрядов; `tests/test_ai_fixes_20261122.lua` — 85 регрессионных блоков.

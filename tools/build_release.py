@@ -88,14 +88,37 @@ def pack_zip(
                 rel = "bin/" + p.relative_to(win_bin_dir).as_posix()
                 add_addon_file(rel, p)
 
+    # Platform-specific docs and templates
+    if platform_tag == "windows-x64":
+        readme_src = REPO_ROOT / "templates/README-INSTALL-win64.txt"
+        fsgame_src = REPO_ROOT / "templates/fsgame_zt-win64.ltx"
+        patch_notes_src = REPO_ROOT / "docs/win64/PATCH-NOTES.md"
+        dev_guide_src = REPO_ROOT / "docs/win64/DEVELOPER-GUIDE.md"
+        changelog_src = REPO_ROOT / "docs/win64/CHANGELOG.md"
+        third_party_src = REPO_ROOT / "docs/win64/THIRD-PARTY-LICENSES.txt"
+    elif platform_tag == "macos-arm64":
+        readme_src = REPO_ROOT / "templates/README-INSTALL-macos.txt"
+        fsgame_src = REPO_ROOT / "templates/fsgame_zt-macos.ltx"
+        patch_notes_src = REPO_ROOT / "docs/macos/PATCH-NOTES.md"
+        dev_guide_src = REPO_ROOT / "docs/macos/DEVELOPER-GUIDE.md"
+        changelog_src = REPO_ROOT / "docs/macos/CHANGELOG.md"
+        third_party_src = REPO_ROOT / "docs/macos/THIRD-PARTY-LICENSES.txt"
+    else:
+        readme_src = REPO_ROOT / "templates/README-INSTALL.txt"
+        fsgame_src = REPO_ROOT / "templates/fsgame_zt.ltx"
+        patch_notes_src = REPO_ROOT / "docs/PATCH-NOTES.md"
+        dev_guide_src = REPO_ROOT / "docs/DEVELOPER-GUIDE.md"
+        changelog_src = REPO_ROOT / "CHANGELOG.md"
+        third_party_src = REPO_ROOT / "THIRD-PARTY-LICENSES.txt"
+
     # Helper launchers, docs, and licenses — ALL isolated inside addons/zonetactics/ (zero root files)
-    add_addon_file("README-INSTALL.txt", REPO_ROOT / "templates/README-INSTALL.txt")
-    add_addon_file("PATCH-NOTES.md", REPO_ROOT / "docs/PATCH-NOTES.md")
-    add_addon_file("DEVELOPER-GUIDE.md", REPO_ROOT / "docs/DEVELOPER-GUIDE.md")
-    add_addon_file("CHANGELOG.md", REPO_ROOT / "CHANGELOG.md")
+    add_addon_file("README-INSTALL.txt", readme_src)
+    add_addon_file("PATCH-NOTES.md", patch_notes_src)
+    add_addon_file("DEVELOPER-GUIDE.md", dev_guide_src)
+    add_addon_file("CHANGELOG.md", changelog_src)
     add_addon_file("LICENSE", REPO_ROOT / "LICENSE")
-    add_addon_file("THIRD-PARTY-LICENSES.txt", REPO_ROOT / "THIRD-PARTY-LICENSES.txt")
-    add_addon_file("fsgame_zt.ltx", REPO_ROOT / "templates/fsgame_zt.ltx")
+    add_addon_file("THIRD-PARTY-LICENSES.txt", third_party_src)
+    add_addon_file("fsgame_zt.ltx", fsgame_src)
 
     if platform_tag in ("windows-x64", "any"):
         add_addon_file("Start-ZT.bat", REPO_ROOT / "templates/Start-ZT.bat")
@@ -130,7 +153,7 @@ def pack_zip(
         readme_zi = zipfile.ZipInfo("README-INSTALL.txt")
         readme_zi.compress_type = zipfile.ZIP_DEFLATED
         readme_zi.external_attr = ((0o100000 | 0o644) << 16)
-        zf.writestr(readme_zi, (REPO_ROOT / "templates/README-INSTALL.txt").read_bytes())
+        zf.writestr(readme_zi, readme_src.read_bytes())
 
     digest = sha256_file(out_path)
     return digest, out_path.stat().st_size
