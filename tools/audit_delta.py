@@ -32,6 +32,7 @@ EXCLUDE_LOCAL_USER_EXACT = {
 }
 
 INCLUDE_EXACT = {
+    "configs/fonts.ltx",
     "configs/gameplay/dialogs.xml",
     "configs/smart_cover.ltx",
     "configs/system.ltx",

@@ -10,7 +10,7 @@
 
 | Слой | Расположение при разработке | Назначение |
 | --- | --- | --- |
-| Аддон (данные и релизный упаковщик) | `gw-zt-addon/` (репозиторий аддона) | Чистая дельта `gamedata/` (170 файлов), `macos-overlays/gamedata/` (12 файлов), метаданные `addon.json`, тесты, шаблоны запуска, документация |
+| Аддон (данные и релизный упаковщик) | `gw-zt-addon/` (репозиторий аддона) | Чистая дельта `gamedata/` (173 файла), `macos-overlays/gamedata/` (13 файлов), метаданные `addon.json`, тесты, шаблоны запуска, документация |
 | Движок (C++ форк `ChugunovRoman/xray-16`) | `macos-native/engine-src/` | Overlay VFS, AI/физика/навигация/SmartCover/UI/OpenGL-правки (145 файлов, `+5150 / -778` строк), `Start-ZT.cpp/.rc`, CI/локальные скрипты сборки |
 | Лаунчер (только для macOS, форк `launcher-gw`) | `macos-native/launcher-src/` | Tauri v2 лаунчер `GWD Launcher Mac.app` с установкой `.zip` по SHA-256, переключателем «Вкл/Выкл» и проверкой оригинального Call of Pripyat |
 
@@ -31,8 +31,8 @@ addons/zonetactics/             # Единственная папка аддон
 ├── LICENSE                     # MIT + атрибуции + дисклеймер GSC
 ├── THIRD-PARTY-LICENSES.txt    # Лицензии OpenXRay, launcher-gw и библиотек
 ├── bin/                        # xrEngine.exe + DLL (Win64) или xr_3da (macOS ARM64)
-├── gamedata/                   # 170 файлов скриптов и конфигов аддона
-└── macos-overlays/gamedata/    # (macOS) 12 GL-шейдеров и кейс-фиксов текстур
+├── gamedata/                   # 173 файла скриптов и конфигов аддона
+└── macos-overlays/gamedata/    # (macOS) 13 GL-шейдеров, шрифтов и кейс-фиксов текстур
 ```
 
 ---
@@ -139,7 +139,7 @@ addons/zonetactics/             # Единственная папка аддон
 
 ---
 
-## 4. Карта Lua-скриптов и конфигов (`gamedata/` — 170 файлов)
+## 4. Карта Lua-скриптов и конфигов (`gamedata/` — 173 файла)
 
 ### 4.1. Новые модули аддона
 
@@ -176,7 +176,7 @@ addons/zonetactics/             # Единственная папка аддон
 - **`ai_tweaks/*.ltx` (8 файлов):** `gw_squad_combat.ltx`, `gw_hit_fx.ltx`, `gw_smart_cover_models.ltx`, `simulation_objects.ltx`, `xr_danger.ltx`, `xr_eat_medkit.ltx`, `xr_gather_items.ltx`, `xrs_facer.ltx`.
 - **`creatures/*.ltx` (20 файлов):** `damages.ltx`, `game_relations.ltx`, `m_stalker.ltx`, `m_stalker_zombied.ltx` и профили 16 мутантов (настройки восприятия, урона, дистанций и поведения).
 - **`scripts/<level>/smart/*.ltx` (9 файлов):** точечные правки смартов на `jupiter`, `limansk`, `red_forest`, `zaton`.
-- **Прочие:** `system.ltx` (подключения новых секций/инклудов), `smart_cover.ltx`, `game_maps_single.ltx`, `gameplay/dialogs.xml` (диалог помощи раненому `gw_help_wounded_dialog`), `zones/zone_campfire.ltx`, `misc/simulation_objects_props.ltx`, `misc/sound/script_sound_axr.ltx`, `text/{rus,eng}/*.xml`.
+- **Прочие:** `fonts.ltx` (добавлена секция `[hud_font_menu]:hud_font_di` для совместимости с движком поверх `0.5.5-patch5`; в `macos-overlays/gamedata/configs/fonts.ltx` также подмена на `Arial`), `system.ltx` (подключения новых секций/инклудов), `smart_cover.ltx`, `game_maps_single.ltx`, `gameplay/dialogs.xml` (диалог помощи раненому `gw_help_wounded_dialog`), `zones/zone_campfire.ltx`, `misc/simulation_objects_props.ltx`, `misc/sound/script_sound_axr.ltx`, `text/{rus,eng}/*.xml`.
 
 ### 4.4. Что намеренно НЕ входит в аддон (и почему)
 
@@ -186,7 +186,7 @@ addons/zonetactics/             # Единственная папка аддон
 | Спавн | `spawns/all.spawn` | Несовместимость сохранений и лишний размер |
 | Локальные настройки | `alife.ltx`, `axr_options.ltx`, `faction_editor_config*.ltx` | Персональные настройки разработчика |
 | Визуал / графика | 44 файла визуалов | Не относятся к логике ИИ |
-| macOS-специфика | `macos-overlays/gamedata/` (12 файлов) | Отделено от общего `gamedata/`, подключается только на macOS |
+| macOS-специфика | `macos-overlays/gamedata/` (13 файлов) | Отделено от общего `gamedata/`, подключается только на macOS |
 
 ---
 
