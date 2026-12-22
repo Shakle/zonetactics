@@ -29,7 +29,7 @@ powershell -ExecutionPolicy Bypass -File "X:\gw-alt-ai-addon\tools\build_win64_l
 - подтянет сабмодули через `git`;
 - загрузит `VsDevCmd.bat -arch=amd64`;
 - скачает `nuget.exe` (если его нет) и выполнит `nuget restore`;
-- соберёт `XR_3DA` (`Release Master Gold | x64`, `UseSentry=false`) и `Start-ZT.exe`;
+- соберёт `XR_3DA` (`Release | x64` (shared DLL, как в официальном Global War), `UseSentry=false`) и `Start-ZT.exe`;
 - соберёт готовые `.exe`/`.dll` в `C:\gw-build\win64-bin` и скопирует в `win64-bin`.
 
 Для быстрой повторной пересборки без повторного копирования исходников добавьте `-SkipCopy`.

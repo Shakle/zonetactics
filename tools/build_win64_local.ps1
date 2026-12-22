@@ -113,15 +113,15 @@ try {
     & $nugetExe restore "src\engine.sln"
     if ($LASTEXITCODE -ne 0) { throw "nuget restore failed" }
 
-    # 8. Build XR_3DA (Release Master Gold | x64)
+    # 8. Build XR_3DA (Release | x64 — shared DLLs, matching official Global War)
     $useSentryArg = if ($UseSentry) { "true" } else { "false" }
     if ($UseSentry) {
         Write-Host "==> Building sentry-native..."
-        & powershell -NoProfile -ExecutionPolicy Bypass -File "misc\windows\build_sentry_native.ps1" -Platform x64 -Configuration "Release Master Gold"
+        & powershell -NoProfile -ExecutionPolicy Bypass -File "misc\windows\build_sentry_native.ps1" -Platform x64 -Configuration "Release"
         if ($LASTEXITCODE -ne 0) { throw "build_sentry_native.ps1 failed" }
     }
-    Write-Host "==> Building XR_3DA (Release Master Gold | x64, UseSentry=$useSentryArg, GwBuildPlugins=false)..."
-    & msbuild /m /t:XR_3DA /p:Configuration="Release Master Gold" /p:Platform="x64" /p:UseSentry=$useSentryArg /p:GwBuildPlugins=false "src\engine.sln"
+    Write-Host "==> Building XR_3DA (Release | x64, UseSentry=$useSentryArg, GwBuildPlugins=false)..."
+    & msbuild /m /t:XR_3DA /p:Configuration="Release" /p:Platform="x64" /p:UseSentry=$useSentryArg /p:GwBuildPlugins=false "src\engine.sln"
     if ($LASTEXITCODE -ne 0) { throw "msbuild failed" }
 
     # 9. Build Start-ZT.exe (GUI launcher stub, zero console window)
@@ -136,7 +136,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "cl.exe failed" }
 
     # 10. Collect output binaries
-    $buildBin = Join-Path $WorkDir "bin\x64\Release Master Gold"
+    $buildBin = Join-Path $WorkDir "bin\x64\Release"
     if (-not (Test-Path $buildBin)) {
         throw "Build output directory not found: $buildBin"
     }
@@ -152,8 +152,8 @@ try {
     }
     Copy-Item -Force (Join-Path $WorkDir "res\Start-ZT.exe") -Destination $OutDir
 
-    # 11. Validate required artifacts (Release Master Gold uses XRAY_STATIC_BUILD monolithic xrEngine.exe)
-    foreach ($req in @("xrEngine.exe", "Start-ZT.exe", "SDL2.dll", "BugTrap.dll")) {
+    # 11. Validate required artifacts (Release uses shared DLLs, matching official Global War)
+    foreach ($req in @("xrEngine.exe", "xrCore.dll", "xrEngine.dll", "xrGame.dll", "xrRender_R4.dll", "xrUICore.dll", "Start-ZT.exe", "SDL2.dll", "BugTrap.dll")) {
         $reqPath = Join-Path $OutDir $req
         if (-not (Test-Path $reqPath)) {
             throw "Required output binary missing: $reqPath"

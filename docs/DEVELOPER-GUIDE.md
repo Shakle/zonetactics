@@ -134,8 +134,8 @@ addons/zonetactics/             # Единственная папка аддон
   - проверяет установленный оригинальный **S.T.A.L.K.E.R.: Call of Pripyat** в реестре Windows (Steam `41700` / Enhanced `2427430`, Retail GSC, GOG `1207660583` / Enhanced `1525093053`, 64- и 32-битные ветки);
   - для путей с кириллицей монтирует временный виртуальный диск через `DefineDosDeviceW` и размонтирует его после выхода из игры;
   - добавляет `addons\zonetactics\bin` перед ванильным `bin` в `PATH` (наши DLL в приоритете, недостающие системные — из ванилы) и передаёт `-addon_gamedata "addons\zonetactics\gamedata"`.
-- **`misc/windows/build_zt_local.ps1` (`tools/build_win64_local.ps1`)** — локальная сборка на Windows через Git + VS 2022 Build Tools (`UseSentry=false`, `BugTrap.dll`).
-- **`.github/workflows/build-zt.yml`** — CI-сборка под Windows x64 (`Release Master Gold`) и macOS ARM64 (`ReleaseMasterGold`).
+- **`misc/windows/build_zt_local.ps1` (`tools/build_win64_local.ps1`)** — локальная сборка на Windows через Git + VS 2022 Build Tools (`Release | x64`, shared DLL, `UseSentry=false`, `GwBuildPlugins=false`, `BugTrap.dll`).
+- **`.github/workflows/build-zt.yml`** — CI-сборка под Windows x64 (`Release | x64`, shared DLL как в официальном Global War — сохраняет все Lua-экспорты и `XRAY_EXCEPTIONS=1`) и macOS ARM64 (`ReleaseMasterGold`).
 
 ---
 
