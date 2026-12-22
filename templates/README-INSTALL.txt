@@ -50,6 +50,16 @@ macOS (через GWD Launcher Mac.app):
 - Временные тактические укрытия (gw_tactical_smart_cover) не пишутся в .scop, чтобы сохранения
   оставались совместимыми между аддоном и ванилой.
 
+Официальный лаунчер, текстуры и оружейные паки:
+- Патчи 0.5.5-patch1..5, проверка целостности, Редактор фракций, профили клавиш и настройки
+  (user.ltx, alife.ltx) работают автоматически. Флаги командной строки из лаунчера (-dbg,
+  -noprefetch, -no_staging и т.д.) передавайте через ярлык Start-ZT.exe (например, Start-ZT.exe -dbg).
+- Текстуры, модели, звуки, погода, шейдеры, HUD, броня и оружейные паки (configs/weapons/,
+  configs/items/, configs/misc/armament/, configs/misc/trade/) работают без конфликтов.
+- Если крупный оружейный пак правит configs/system.ltx (новые #include) или
+  configs/creatures/damages.ltx, перенесите его правки в одноимённые файлы внутри
+  addons\zonetactics\gamedata\configs\.
+
 Документация в архиве:
 - PATCH-NOTES.md     — подробное описание всех систем аддона и готовые пункты для патч-ноута.
 - DEVELOPER-GUIDE.md — техническая карта изменений движка (C++), скриптов (Lua) и конфигов,
@@ -78,6 +88,15 @@ macOS (via GWD Launcher Mac.app):
 Select your GW 0.5.5 folder -> "Install from .zip" -> if original Call of Pripyat is not
 auto-detected (Steam / CrossOver / Whisky / Heroic), pick its folder in the addon card ->
 toggle On/Off anytime before launch.
+
+Official launcher settings, textures, and weapon packs:
+- Patches 0.5.5-patch1..5, integrity checks, Faction Editor, key profiles, and saved launcher
+  settings (user.ltx, alife.ltx) work automatically. Command-line flags (-dbg, -noprefetch,
+  -no_staging, etc.) can be added to a Start-ZT.exe shortcut (e.g. Start-ZT.exe -dbg).
+- Texture, model, sound, weather, shader, HUD, armor, and weapon packs (configs/weapons/,
+  configs/items/, configs/misc/armament/, configs/misc/trade/) work without conflicts.
+- If a weapon pack edits configs/system.ltx (new #includes) or configs/creatures/damages.ltx,
+  merge those edits into addons\zonetactics\gamedata\configs\.
 
 Documentation included:
 - PATCH-NOTES.md     — detailed feature breakdown and release note highlights.

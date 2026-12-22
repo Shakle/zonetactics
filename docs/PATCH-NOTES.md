@@ -89,9 +89,12 @@
 
 - **Требования:** установленная лицензионная копия **S.T.A.L.K.E.R.: Зов Припяти** (Steam / Enhanced Edition / GOG / коробочная версия) и чистый **Global War 0.5.5** с патчами `0.5.5-patch1..5`.
 - **Изолированная установка:** все файлы (включая `Start-ZT.exe` и документацию) лежат в `addons/zonetactics/` и подключаются через `-addon_gamedata`. Официальные проверки целостности и патчи Global War не удаляют папку `addons/zonetactics/`, а ванильные файлы не перезаписываются.
-- **Совместимость с другими модами:**
-  - *Без конфликтов:* текстуры, погода, шейдеры, звуки, модели, HUD, оружейные/броневые/предметные паки, `configs/misc/armament/*`, кастом из Редактора фракций, `character_desc_*.xml`.
-  - *Возможны конфликты (потребуется ручной мерж):* другие ИИ-/A-Life-моды (те же `xr_*.script`, `sim_*.script`, `state_mgr*.script`), глобальные паки с правками `configs/system.ltx` или `configs/gameplay/dialogs.xml`, а также моды со своим движком (`bin/xrEngine.exe`, `xrGame.dll`).
+- **Официальный лаунчер, патчи и настройки:**
+  - патчи `0.5.5-patch1..5`, проверка целостности, Редактор фракций (`.gwfe`, `armament/custom/*`), профили управления и сохранённые настройки лаунчера (`appdata/user.ltx`, `gamedata/configs/alife.ltx`) работают автоматически;
+  - аргументы командной строки из лаунчера (`-dbg`, `-noprefetch`, `-no_staging`, `-uidbg`, `-checks` и т.д.) не подхватываются автоматически — при необходимости допишите их в свойствах ярлыка `Start-ZT.exe` (например, `Start-ZT.exe -dbg`), пускач пробрасывает все флаги в `xrEngine.exe`.
+- **Совместимость с другими модами (текстуры, оружие, ИИ):**
+  - *Без конфликтов:* текстуры, модели, звуки, погода, шейдеры, интерфейсы/HUD, броня и оружейные паки (`configs/weapons/`, `configs/items/`, `configs/misc/armament/`, `configs/misc/trade/`, `meshes/`, `textures/`, `sounds/`), а также кастом из Редактора фракций и `character_desc_*.xml`. ИИ корректно подхватывает новое оружие и учитывает бонус установленной оптики.
+  - *Возможны конфликты (потребуется ручной мерж):* крупные оружейные паки, которые правят `configs/system.ltx` (новые `#include`) или `configs/creatures/damages.ltx` — перенесите добавленные ими правки в одноимённые файлы внутри `addons/zonetactics/gamedata/configs/`. Также ручное слияние требуется для других ИИ-/A-Life-модов (те же `xr_*.script`, `sim_*.script`, `state_mgr*.script`), модов на `configs/gameplay/dialogs.xml` и модов со своим движком (`bin/xrEngine.exe`, `xrGame.dll`).
 - **Быстрые пользовательские настройки:**
   - `addons/zonetactics/gamedata/configs/ai_tweaks/gw_squad_combat.ltx` → `[settings]`:
     - `enabled = true/false` — общий выключатель отрядной тактики;
