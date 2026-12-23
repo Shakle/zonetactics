@@ -33,6 +33,21 @@ local next_check, surplus_since, marks = {}, {}, 0
 local SERVICE = {"_sim_squad_trader", "_sim_squad_mechanic", "_sim_squad_barmen", "_sim_squad_medik",
   "_sim_squad_medic", "_sim_squad_doctor", "_sim_squad_explorer", "_sim_squad_leader", "_sim_squad_unik"}
 
+local function is_named_single_section(section)
+  return type(section) == "string" and sim_garrison_pack and
+    type(sim_garrison_pack.is_named_single_section) == "function" and
+    sim_garrison_pack.is_named_single_section(section) == true
+end
+
+local function is_regular_combat_meta(pack, entry)
+  if type(entry) ~= "table" or not pack then return false end
+  if type(pack.is_regular_combat_meta_entry) == "function" then
+    return pack.is_regular_combat_meta_entry(entry) == true
+  end
+  local is_combat = type(pack.is_combat_meta_entry) ~= "function" or pack.is_combat_meta_entry(entry)
+  return is_combat and not is_named_single_section(entry.section)
+end
+
 local function limit_of(smart)
   if not smart.props then return nil end
   local ok, kind = pcall(utils.get_smart_type_name, smart)
@@ -58,6 +73,7 @@ local function regular(squad, smart, faction)
   for i = 1, #SERVICE do
     if section:find(SERVICE[i], 1, true) then return false end
   end
+  if is_named_single_section(section) then return false end
   if sim_tables and sim_tables.ignore and sim_tables.ignore[section] then return false end
   if squad.scripted_target and squad.scripted_target ~= "" then return false end
   if axr_companions and axr_companions.companion_squads and axr_companions.companion_squads[squad.id] then return false end
@@ -146,7 +162,7 @@ local function balance(smart, faction, level_id, away, tg)
   local count = #list
   for i = 1, #meta do
     local entry = meta[i]
-    if entry.faction == faction and (tonumber(entry.npc_count) or 0) > 0 and pack.is_combat_meta_entry(entry) then
+    if entry.faction == faction and (tonumber(entry.npc_count) or 0) > 0 and is_regular_combat_meta(pack, entry) then
       count = count + 1
     end
   end
@@ -178,7 +194,7 @@ local function balance(smart, faction, level_id, away, tg)
     for i = #meta, 1, -1 do
       if surplus <= 0 then break end
       local entry = meta[i]
-      if entry.faction == faction and (tonumber(entry.npc_count) or 0) > 0 and pack.is_combat_meta_entry(entry) then
+      if entry.faction == faction and (tonumber(entry.npc_count) or 0) > 0 and is_regular_combat_meta(pack, entry) then
         local dest = nearest_with_room(smart, faction, level_id)
         local taken = pack.remove_meta_entry(smart, i)
         if taken then

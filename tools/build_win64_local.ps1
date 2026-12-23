@@ -176,7 +176,7 @@ try {
         Write-Host "Copied to: $CopyOutTo"
     }
     Write-Host ""
-    Write-Host "Next step on macOS to pack GW-ZT-1.0.2-win64.zip:"
+    Write-Host "Next step on macOS to pack GW-ZT-1.0.3-win64.zip:"
     Write-Host '  /opt/homebrew/bin/python3.14 "/Volumes/WD 512GB/gw-alt-ai-addon/tools/build_release.py" --win-bin-dir "/Volumes/WD 512GB/gw-alt-ai-addon/win64-bin" --macos-bin "/Volumes/WD 512GB/Global-War-Mac/macos-native/prebuilt/bin/xr_3da"'
 }
 finally {

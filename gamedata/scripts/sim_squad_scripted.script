@@ -2,8 +2,6 @@ local gs = GetString
 local elapsedTime = nil
 local ENABLE_DELETE_LOGS = false
 local npc_in_squad_cache = {}
-local csky_regular_sections = {}
-for _, rank in ipairs({"rybech", "zelen", "novice", "nachunaushu", "advanced", "veteran", "master", "legend", "zelnov", "novnachun", "novadvan", "advanvet", "vetmas", "masleg"}) do csky_regular_sections["csky_sim_squad_" .. rank] = true end
 
 
 local PACKED_INVENTORY_VERSION = 1
@@ -1075,14 +1073,13 @@ function sim_squad_scripted:reinforce_at_smart(smart, desired, place)
   return math.max(0, self:npc_count() - initial), reason
 end
 
--- Штатный размер отряда: верхняя граница npc_in_squad по тем же правилам, что при создании (свой файл фракции,
--- пятёрки ЧН). nil - у отряда нет случайного состава (уникальные, службы).
+-- Штатный размер отряда: верхняя граница npc_in_squad по тем же правилам, что при создании (свой файл фракции).
+-- nil - у отряда нет случайного состава (уникальные, службы).
 function sim_squad_scripted:full_size()
   local ini = system_ini()
   local settings_id = self:section_name()
   if not ini:r_string_ex(settings_id, "npc_random") then return nil end
   local fac = self:get_squad_community()
-  if fac == "csky" and csky_regular_sections[settings_id] then return 5 end
   local count
   if fac then
     local custom = npc_in_squad_cache[fac]
@@ -1335,14 +1332,7 @@ function sim_squad_scripted:create_npc(spawn_smart, pos, lvid, gvid)
         count = custom:r_string(settings_id, "npc_in_squad")
       end
     end
-    local configured = count or ini:r_string_ex(settings_id, "npc_in_squad") or "1,2"
-    if fac == "csky" and csky_regular_sections[settings_id] then
-      -- Выбор пользователя: пять в рядовых группах ЧН, независимо от custom override.
-      count = "5,5"
-      printf("[map_spawn] csky section %s configured %s; applied 5,5", settings_id, tostring(configured))
-    else
-      count = configured
-    end
+    count = count or ini:r_string_ex(settings_id, "npc_in_squad") or "1,2"
     count = alun_utils.str_explode(count, ",")
     count[1] = count[1] and g_tonumber(count[1])
     count[2] = count[2] and g_tonumber(count[2]) or count[1]
@@ -1355,11 +1345,6 @@ function sim_squad_scripted:create_npc(spawn_smart, pos, lvid, gvid)
       random_id = math.random(1, #random_spawn)
       npcs_list[#npcs_list + 1] =
         self:add_squad_member(random_spawn[random_id], base_spawn_position, base_lvi, base_gvi)
-    end
-    if fac == "csky" and csky_regular_sections[settings_id] then
-      printf("[map_spawn] csky section %s actual members %s, squad %s at %s (level vertex %s, game vertex %s)",
-        settings_id, tostring(self:npc_count()), self:name(), spawn_smart and spawn_smart:name() or "explicit position",
-        tostring(base_lvi), tostring(base_gvi))
     end
   elseif #spawn_sections == 0 then
     printf("You are trying to spawn an empty squad [%s]!!!", settings_id)

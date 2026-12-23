@@ -645,6 +645,9 @@ function smart_terrain_on_update(smart)
 
   -- 2026-11-14: лишние отряды сверх лимита точки расселяются (gw_garrison_balance)
   if gw_garrison_balance then gw_garrison_balance.update(smart) end
+  if sim_garrison_pack and type(sim_garrison_pack.refill_packed_smart) == "function" then
+    sim_garrison_pack.refill_packed_smart(smart)
+  end
 
   sim_smart_capture.smart_terrain_on_update(smart)
 end
@@ -2222,6 +2225,35 @@ function get_squad_count(smart)
   return count
 end
 
+local function is_named_single_section(section)
+  return type(section) == "string" and sim_garrison_pack and
+    type(sim_garrison_pack.is_named_single_section) == "function" and
+    sim_garrison_pack.is_named_single_section(section) == true
+end
+
+local function is_special_garrison_squad(squad)
+  if not squad then
+    return false
+  end
+  if IsUniqSquad and IsUniqSquad(squad) then
+    return true
+  end
+  local section = type(squad.section_name) == "function" and squad:section_name() or nil
+  return is_named_single_section(section)
+end
+
+local function is_regular_combat_meta(entry)
+  if type(entry) ~= "table" then
+    return false
+  end
+  if sim_garrison_pack and type(sim_garrison_pack.is_regular_combat_meta_entry) == "function" then
+    return sim_garrison_pack.is_regular_combat_meta_entry(entry) == true
+  end
+  local is_combat = not (sim_garrison_pack and type(sim_garrison_pack.is_combat_meta_entry) == "function") or
+    sim_garrison_pack.is_combat_meta_entry(entry)
+  return is_combat and not is_named_single_section(entry.section)
+end
+
 -- Отряды в пути резервируют места для своей стороны. Дальние противники на доске
 -- назначения ещё не заняли точку и не должны блокировать создание защитников.
 function map_spawn_capacity(smart, faction, local_level)
@@ -2245,7 +2277,8 @@ function map_spawn_capacity(smart, faction, local_level)
       end
       local members = reserves and gw_squad_roster.count(squad) or 0
       if members > 0 then
-        if IsUniqSquad(squad) then
+        local is_named_single = is_named_single_section(type(squad.section_name) == "function" and squad:section_name() or nil)
+        if IsUniqSquad(squad) or is_named_single then
           service = service + 1
         else
           occupied = occupied + 1
@@ -2253,15 +2286,15 @@ function map_spawn_capacity(smart, faction, local_level)
         end
         people = people + members
         if community == faction then own_squads = own_squads + 1 end
-        if squad:get_script_target() == nil then native_used = native_used + 1 end
+        if squad:get_script_target() == nil and not is_named_single then native_used = native_used + 1 end
       end
     end
   end
   if sim_garrison_pack and sim_garrison_pack.get_meta_entries then
     for _, entry in ipairs(sim_garrison_pack.get_meta_entries(smart.id)) do
       if (tonumber(entry.npc_count) or 0) > 0 then
-        native_used = native_used + 1
-        if sim_garrison_pack.is_combat_meta_entry and sim_garrison_pack.is_combat_meta_entry(entry) then
+        if not is_named_single_section(entry.section) then native_used = native_used + 1 end
+        if is_regular_combat_meta(entry) then
           occupied = occupied + 1
         else
           service = service + 1
@@ -2368,7 +2401,7 @@ function get_squad_count_without_unique(smart, faction, local_level)
   local squads = SIMBOARD.smarts[smart.id].squads
   for squad_id, _ in pairs(squads) do
     local squad = utils.resolve_board_squad(squads, squad_id, "sim_smart.get_squad_count_without_unique")
-    if squad and squad.registered_in_simultaion and squad.current_action == 1 and not IsUniqSquad(squad) and
+    if squad and squad.registered_in_simultaion and squad.current_action == 1 and not is_special_garrison_squad(squad) and
       counts_on_level(squad, local_level) and not gw_squad_roster.departing(squad, smart) and gw_squad_roster.count(squad) > 0 then
       if not faction or squad:get_squad_community() == faction then
         count = count + 1
@@ -2378,10 +2411,7 @@ function get_squad_count_without_unique(smart, faction, local_level)
 
   if sim_garrison_pack and sim_garrison_pack.get_meta_entries then
     for _, entry in ipairs(sim_garrison_pack.get_meta_entries(smart.id)) do
-      if
-        (tonumber(entry.npc_count) or 0) > 0 and (not faction or entry.faction == faction) and sim_garrison_pack.is_combat_meta_entry and
-          sim_garrison_pack.is_combat_meta_entry(entry)
-       then
+      if (tonumber(entry.npc_count) or 0) > 0 and (not faction or entry.faction == faction) and is_regular_combat_meta(entry) then
         count = count + 1
       end
     end
@@ -2408,7 +2438,7 @@ function squads_on_the_way(smart, faction, local_level)
     if
       squad and squad.registered_in_simultaion and squad.current_action ~= 1 and not departing and
         counts_on_level(squad, local_level) and gw_squad_roster.count(squad) > 0 and
-        not IsUniqSquad(squad) and (not faction or squad:get_squad_community() == faction)
+        not is_special_garrison_squad(squad) and (not faction or squad:get_squad_community() == faction)
      then
       count = count + 1
     end
@@ -2442,8 +2472,18 @@ function squad_people(smart, faction, local_level)
     end
   end
 
-  if sim_garrison_pack and sim_garrison_pack.get_meta_npc_count then
-    here = here + sim_garrison_pack.get_meta_npc_count(smart.id, faction)
+  if sim_garrison_pack then
+    if type(sim_garrison_pack.get_combat_meta_npc_count) == "function" then
+      here = here + sim_garrison_pack.get_combat_meta_npc_count(smart.id, faction)
+    elseif type(sim_garrison_pack.get_meta_entries) == "function" then
+      local is_combat = sim_garrison_pack.is_combat_meta_entry
+      for _, entry in ipairs(sim_garrison_pack.get_meta_entries(smart.id)) do
+        if type(entry) == "table" and (not faction or entry.faction == faction) and
+            (not is_combat or is_combat(entry)) then
+          here = here + (tonumber(entry.npc_count) or 0)
+        end
+      end
+    end
   end
 
   return here, way
@@ -2593,8 +2633,7 @@ function check_owner(smart)
           break
         end
         local entry = meta[i]
-        if entry.faction == garrison_faction and (tonumber(entry.npc_count) or 0) > 0 and
-            sim_garrison_pack.is_combat_meta_entry and sim_garrison_pack.is_combat_meta_entry(entry) then
+        if entry.faction == garrison_faction and (tonumber(entry.npc_count) or 0) > 0 and is_regular_combat_meta(entry) then
           sim_garrison_pack.remove_meta_entry(smart, i)
           need_remove = need_remove - 1
         end
@@ -2616,7 +2655,7 @@ function check_owner(smart)
           local squad = utils.resolve_board_squad(squads, squad_id, "sim_smart.check_owner")
           if
             squad and squad:get_squad_community() == garrison_faction and squad.registered_in_simultaion and
-              squad.current_action == 1 and not IsLeaderSquad(squad) and not IsUniqSquad(squad) and
+              squad.current_action == 1 and not IsLeaderSquad(squad) and not is_special_garrison_squad(squad) and
               not gw_squad_roster.departing(squad, smart) and gw_squad_roster.count(squad) > 0
            then
             if pass == 1 and (not squad.online or not (db and db.actor)) then

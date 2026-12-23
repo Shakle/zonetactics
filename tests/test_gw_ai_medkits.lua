@@ -498,29 +498,29 @@ test("9. cleaned gm_armament.script removes check_csky_primary/csky_pending and 
   assert(#h.spawned == 0, "saved csky NPC must not be upgraded")
 end)
 
-test("10. gw_zt_version.script exports Zone Tactics 1.0.2 and localized menu badge", function()
+test("10. gw_zt_version.script exports Zone Tactics 1.0.3 and localized menu badge", function()
   local h = make_env()
   local v = h.load_mod("gw_zt_version.script")
   assert(v.ADDON_ID == "gw-zt")
   assert(v.NAME == "Zone Tactics", "NAME mismatch: " .. tostring(v.NAME))
-  assert(v.VERSION == "1.0.2", "VERSION mismatch: " .. tostring(v.VERSION))
+  assert(v.VERSION == "1.0.3", "VERSION mismatch: " .. tostring(v.VERSION))
   assert(v.COMPAT_GW == "0.5.5")
-  assert(v.LABEL == "Zone Tactics 1.0.2", "LABEL mismatch: " .. tostring(v.LABEL))
+  assert(v.LABEL == "Zone Tactics 1.0.3", "LABEL mismatch: " .. tostring(v.LABEL))
 
   -- Fallback without game.translate_string
-  assert(v.get_menu_label() == "Zone Tactics 1.0.2")
+  assert(v.get_menu_label() == "Zone Tactics 1.0.3")
 
   -- Fallback when key is unresolved
   h.env.game = { translate_string = function(k) return k end }
-  assert(v.get_menu_label() == "Zone Tactics 1.0.2")
+  assert(v.get_menu_label() == "Zone Tactics 1.0.3")
 
   -- Russian localization
   h.env.game = { translate_string = function(k) return k == "st_gw_addon_menu_badge" and "Тактика Зоны %s" or k end }
-  assert(v.get_menu_label() == "Тактика Зоны 1.0.2", "RU badge mismatch: " .. tostring(v.get_menu_label()))
+  assert(v.get_menu_label() == "Тактика Зоны 1.0.3", "RU badge mismatch: " .. tostring(v.get_menu_label()))
 
   -- English localization
   h.env.game = { translate_string = function(k) return k == "st_gw_addon_menu_badge" and "Zone Tactics %s" or k end }
-  assert(v.get_menu_label() == "Zone Tactics 1.0.2", "EN badge mismatch: " .. tostring(v.get_menu_label()))
+  assert(v.get_menu_label() == "Zone Tactics 1.0.3", "EN badge mismatch: " .. tostring(v.get_menu_label()))
 
   h.env.game = nil
   v.on_game_start()
@@ -913,6 +913,163 @@ test("18. regression guards present for active_item and character_community on m
   local gz = read_file(scripts_dir .. "/gw_zombied.script")
   assert(gz:find("local function is_zombied_comm%(npc%)\n  if not %(npc and %(type%(IsStalker%) ~= \"function\" or IsStalker%(npc%)%)"),
     "gw_zombied.script is_zombied_comm must guard with IsStalker")
+end)
+
+test("19. service squads cannot claim or steal wounded enemies and keep self-defense", function()
+  local gsc = read_file(scripts_dir .. "/gw_squad_combat.script")
+  local is_svc_src = assert(gsc:match("(local function is_service_squad%(squad%).-\nend)"))
+  local wt_src = assert(gsc:match("(function wounded_taken%(npc, enemy, for_finish%).-\nend)"))
+  local wma_src = assert(gsc:match("(function wounded_movement_allowed%(npc, enemy%).-\nend)"))
+
+  local now = 10000
+  local story_ids = {}
+  local control_allowed = true
+  local dbg_logs = {}
+
+  local function make_pos(x)
+    return {
+      x = x, y = 0, z = 0,
+      distance_to = function(self, o) return math.abs(self.x - o.x) end,
+      distance_to_sqr = function(self, o) local d = self.x - o.x; return d * d end,
+    }
+  end
+  local function make_squad(id, sec)
+    return {
+      id = id,
+      _sec = sec,
+      section_name = function(self) return self._sec end,
+      name = function(self) return self._sec .. tostring(self.id) end,
+    }
+  end
+  local function make_npc(id, x, squad, opts)
+    opts = opts or {}
+    return {
+      _id = id,
+      _pos = make_pos(x),
+      _squad = squad,
+      _alive = opts.alive ~= false,
+      _wounded = opts.wounded == true,
+      _is_wounded = opts.is_wounded == true,
+      _companion = opts.companion == true,
+      id = function(self) return self._id end,
+      name = function(self) return "npc_" .. tostring(self._id) end,
+      position = function(self) return self._pos end,
+      alive = function(self) return self._alive end,
+      wounded = function(self) return self._wounded end,
+      has_info = function(self, info) return info == "npcx_is_companion" and self._companion end,
+    }
+  end
+
+  local env = setmetatable({
+    ENABLED = true,
+    time_global = function() return now end,
+    IsStalker = function(o) return o ~= nil end,
+    IsSquad = function(sq) return sq ~= nil and sq.id ~= nil end,
+    IsWounded = function(o) return o ~= nil and o._is_wounded == true end,
+    get_object_squad = function(npc) return npc and npc._squad or nil end,
+    get_object_story_id = function(id) return story_ids[id] end,
+    is_companion = function(npc) return npc and npc._companion == true end,
+    can_control_fighter = function() return control_allowed end,
+    duty_area = function() return nil end,
+    squad_mode = function() return "patrol", nil end,
+    db = { storage = {} },
+    dbg = function(fmt, ...) dbg_logs[#dbg_logs + 1] = string.format(fmt, ...) end,
+    FIGHT = {
+      wounded_claims = {},
+      wounded_claim_ms = 8000,
+      wounded_steal = 8,
+      duty_zone = 45,
+      origin_departing = function() return false end,
+      finish = {
+        rising_dist = 17,
+        is_rising = function() return false end,
+        mate_cap = function() return 60 end,
+        too_far_from_mates = function() return false end,
+        live_hostile_near = function() return false end,
+        squad_engaged_standing = function() return false end,
+        squad_has_finisher = function() return false end,
+        busy = function() return false end,
+      },
+      defense = {
+        sector_leash_sqr = function() return 40 * 40 end,
+      },
+    },
+    xrs_kill_wounded = nil,
+  }, { __index = _G })
+
+  local chunk = is_svc_src .. "\n" .. wma_src .. "\n" .. wt_src .. "\nreturn wounded_taken, wounded_movement_allowed"
+  local fn = assert(loadstring(chunk, "wounded_service_fix"))
+  setfenv(fn, env)
+  local wounded_taken, wounded_movement_allowed = fn()
+
+  local enemy_wounded = make_npc(44807, 0, nil, { wounded = true, is_wounded = true })
+  local enemy_standing = make_npc(44808, 0, nil, { wounded = false, is_wounded = false })
+  local enemy_shooting_wounded = make_npc(44809, 0, nil, { wounded = true, is_wounded = false })
+  env.db.storage[44807] = { object = enemy_wounded }
+
+  local service_sections = {
+    "army_sim_squad_trader",
+    "army_sim_squad_barmen",
+    "army_sim_squad_medik",
+    "army_sim_squad_medic",
+    "army_sim_squad_mechanic",
+    "army_sim_squad_doctor",
+    "army_sim_squad_explorer",
+  }
+
+  -- 1. No service squad can create a wounded claim (even with for_finish=true) or pursue via wounded_movement_allowed
+  for i, sec in ipairs(service_sections) do
+    local sq = make_squad(42800 + i, sec)
+    local npc = make_npc(50000 + i, 20, sq)
+    env.db.storage[npc._id] = { object = npc }
+    assert(wounded_taken(npc, enemy_wounded, false) == true, sec .. " must ignore wounded enemy")
+    assert(wounded_taken(npc, enemy_wounded, true) == true, sec .. " must ignore wounded enemy (for_finish)")
+    assert(wounded_movement_allowed(npc, enemy_wounded) == false, sec .. " must not allow wounded movement")
+    assert(env.FIGHT.wounded_claims[44807] == nil, sec .. " must not populate FIGHT.wounded_claims")
+    -- Even if story_id is set or can_control_fighter returns false, service squad stays disallowed
+    story_ids[npc._id] = "svc_story_" .. i
+    control_allowed = false
+    assert(wounded_movement_allowed(npc, enemy_wounded) == false, sec .. " with story_id must not allow wounded movement")
+    story_ids[npc._id] = nil
+    control_allowed = true
+    -- Self-defense preserved for standing and shooting-back wounded enemies
+    assert(wounded_taken(npc, enemy_standing, false) == false, sec .. " must keep self-defense vs standing enemy")
+    assert(wounded_taken(npc, enemy_shooting_wounded, false) == false, sec .. " must keep self-defense vs shooting-back wounded enemy")
+  end
+  assert(#dbg_logs == 0, "service squads must not log taking a wounded enemy")
+
+  -- 2. Combat squad claims wounded enemy normally at 74 m
+  local combat_sq = make_squad(38145, "army_sim_squad_novice")
+  local combat_npc = make_npc(38146, 74, combat_sq)
+  env.db.storage[38146] = { object = combat_npc }
+  assert(wounded_movement_allowed(combat_npc, enemy_wounded) == true, "combat squad must be allowed to pursue wounded")
+  assert(wounded_taken(combat_npc, enemy_wounded, false) == false, "combat squad must claim wounded enemy")
+  local claim = env.FIGHT.wounded_claims[44807]
+  assert(claim and claim.squad == 38145, "combat squad must own FIGHT.wounded_claims[44807]")
+  assert(#dbg_logs == 1 and dbg_logs[1]:find("army_sim_squad_novice38145 takes the wounded", 1, true),
+    "combat squad claim must log normally")
+
+  -- 3. Closer trader / barmen / medik cannot steal the active claim from the combat squad
+  now = 10500
+  local trader = make_npc(42858, 50, make_squad(42857, "army_sim_squad_trader"))
+  local barmen = make_npc(42865, 56, make_squad(42864, "army_sim_squad_barmen"))
+  local medik = make_npc(42874, 40, make_squad(42873, "army_sim_squad_medik"))
+  for _, svc in ipairs({ trader, barmen, medik }) do
+    env.db.storage[svc._id] = { object = svc }
+    assert(wounded_taken(svc, enemy_wounded, false) == true, svc._squad._sec .. " must not steal active claim")
+    assert(wounded_taken(svc, enemy_wounded, true) == true, svc._squad._sec .. " must not steal active claim (for_finish)")
+    assert(env.FIGHT.wounded_claims[44807].squad == 38145, "combat squad claim must remain intact")
+  end
+  -- Combat squad still owns and can engage/finish the wounded enemy
+  assert(wounded_taken(combat_npc, enemy_wounded, false) == false, "combat squad must keep its wounded claim")
+  assert(wounded_taken(combat_npc, enemy_wounded, true) == false, "combat squad must be able to finish its wounded claim")
+
+  -- 4. A noticeably closer combat squad can still steal normally
+  local closer_sq = make_squad(39000, "army_sim_squad_advanced")
+  local closer_npc = make_npc(39001, 20, closer_sq)
+  env.db.storage[39001] = { object = closer_npc }
+  assert(wounded_taken(closer_npc, enemy_wounded, false) == false, "closer combat squad must still steal wounded claim")
+  assert(env.FIGHT.wounded_claims[44807].squad == 39000, "closer combat squad must become claim owner")
 end)
 
 print("ALL GW ZT ADDON TESTS PASSED (" .. passed .. " cases)")

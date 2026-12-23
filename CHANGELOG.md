@@ -4,6 +4,26 @@ All notable changes to **Global War — Тактика Зоны (Zone Tactics)**
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.0.3] - 2026-12-23
+
+Pure script/config release (zero C++ engine changes; reuses verified `1.0.2` binaries on both macOS ARM64 and Windows x64).
+
+### Fixed
+- **Clear Sky regular squads reverted to config-driven `3,3` (`sim_squad_scripted.script`):** removed hardcoded `csky_regular_sections` table, `full_size()` 5-man override, `create_npc()` forced `5,5` override, and `[map_spawn] csky section` debug prints. (`gm_armament.script` remains clean with zero Clear Sky overrides; local Mac Clear Sky configs `csky_default_squads.ltx`, `armament/csky.ltx`, and `character_desc_general_csky.xml` `<supplies>` restored to vanilla GW `0.5.5` — excluded from the addon archive as usual.)
+- **`meta_combat_tick` garrison-destroyed purge (`sim_offline_control.script`):** immediately re-checks `first_hostile_entry_index` on the final combat roll (`wiped`), purges defeated packed non-leader service NPCs (preserving `_leader`), resets empty bases to owner `none` via `check_smart_owner(smart)` even when no service entries existed, logs `over (garrison destroyed)`, and avoids accessing released `squad` userdata after `remove_npc()`. `estimate_npc_count()` now respects `misc\squad_descr\custom\<faction>.ltx` overrides (cache cleared in `load_state`), and `estimate_squad_power()` scales power by `npc_count_override`.
+- **Named 1-man officer/unique squads exempt from regular combat garrison slots (`sim_garrison_pack.script`, `sim_smart.script`, `gw_garrison_balance.script`):** exported `is_named_single_section()` (covers 27 sections in `default.ltx` including `jup_factory` Alfa officers and `jup_south_bunker` Dead officers; 66 named singles matched across all vanilla `squad_descr/*.ltx` with zero false matches), exempting them from regular `5/5` combat slots, `native_used`, `squads_on_the_way`, and `gw_garrison_balance` / `check_owner` trim/dismissal while keeping them counted as defenders for ownership and `squad_people`.
+- **PDA `squad_people` overcount (`sim_smart.script`, `sim_garrison_pack.script`):** switched `squad_people` to `get_combat_meta_npc_count()` (with fallback) so packed service NPCs are no longer counted as combat fighters.
+- **Service-squad wounded claims (`gw_squad_combat.script`):** `wounded_taken()` and `wounded_movement_allowed()` now block service squads (`trader`/`barmen`/`medik`/`medic`/`doctor`/`mechanic`/`explorer`) from claiming or stealing wounded enemies from combat squads while preserving self-defense against active threats.
+
+### Added
+- **Campfire chatter & jokes frequency (`sr_camp.script`):** increased `idle` state duration from `12–20 s` to `25–40 s`, removed `story -> story` self-transition (`{"idle", "idle", "harmonica", "guitar"}`), removed doubled `story` selection weight in `set_next_state()`, and added a camp-wide `12–22 s` cooldown (`next_idle_talk_tg`, `4–10 s` on entering idle) between `"state"` idle remarks (also preventing retry spam when per-NPC cooldown rejects a remark). Preserves all existing campfire anti-freeze and non-`stalker` faction joke fixes.
+- **Calm offline garrison replenishment (`sim_garrison_pack.refill_packed_smart`, hooked in `sim_smart.smart_terrain_on_update`):** replenishes damaged packed regular combat entries by +1 fighter per 60 s calm interval with zero server objects, zero IDs allocated, and zero save-format changes. Starts a fresh 60 s calm grace on first sight / after `load_state` (no instant heal on reload), and is hardened with `IsSquad(sq)` guards for recycled IDs, `is_squad_monster[faction]` rejection, backwards `time_global()` guards, and timer/cache resets in `load_state`.
+
+### Verified
+- `luajit tests/test_gw_ai_medkits.lua gamedata/scripts`: **19/19 PASS**.
+- `luajit tests/test_gw_offline_garrison.lua gamedata/scripts`: **16/16 PASS**.
+- `luajit -bl` bytecode check passes across all scripts; `audit_delta.py --verify --strict` OK.
+
 ## [1.0.2] - 2026-12-23
 
 ### Fixed

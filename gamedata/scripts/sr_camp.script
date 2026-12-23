@@ -85,8 +85,8 @@ local sr_camp_states = {
   idle = {
     director_state = nil,
     general_state = "idle",
-    min_time = 12000,
-    max_time = 20000,
+    min_time = 25000,
+    max_time = 40000,
     timeout = 0,
     transitions = {"harmonica", "guitar", "story"},
     precondition = function(camp)
@@ -161,7 +161,7 @@ local sr_camp_states = {
     min_time = 30000,
     max_time = 120000,
     timeout = 0,
-    transitions = {"idle", "harmonica", "guitar", "story"},
+    transitions = {"idle", "idle", "harmonica", "guitar"},
     precondition = function(camp)
       if (#story_table > 0) then
         local n = 0
@@ -208,6 +208,7 @@ function CCampManager:__init(object)
   self.active_state_time = 0
   self.timeout = 0
   self.idle_talker = nil
+  self.next_idle_talk_tg = 0
 end
 -- Переключает состояния кемпа
 function CCampManager:update()
@@ -242,6 +243,7 @@ function CCampManager:update()
       return
     else
       self.idle_talker = nil
+      self.next_idle_talk_tg = time_global() + math.random(12000, 22000)
     end
   end
 
@@ -251,6 +253,7 @@ function CCampManager:update()
     self:set_next_state()
     if not self:get_director() then
       self.active_state = "idle"
+      self.next_idle_talk_tg = time_global() + math.random(4000, 10000)
       for k, v in pairs(self.npc) do
         v.state = self.active_state
       end
@@ -277,15 +280,19 @@ function CCampManager:update()
 
   -- Болтовня в айдле
   if (self.active_state == "idle") then
-    local npc_count = 0
-    local talkers = {}
-    for k, v in pairs(self.npc) do
-      npc_count = npc_count + 1
-      talkers[#talkers+1] = k
-    end
-    if (npc_count ~= 0) then
-      self.idle_talker = talkers[math.random(#talkers)]
-      xr_sound.set_sound_play(self.idle_talker, "state")
+    local tg = time_global()
+    if not (self.next_idle_talk_tg and tg < self.next_idle_talk_tg and (self.next_idle_talk_tg - tg) <= 30000) then
+      local npc_count = 0
+      local talkers = {}
+      for k, v in pairs(self.npc) do
+        npc_count = npc_count + 1
+        talkers[#talkers+1] = k
+      end
+      if (npc_count ~= 0) then
+        self.idle_talker = talkers[math.random(#talkers)]
+        xr_sound.set_sound_play(self.idle_talker, "state")
+        self.next_idle_talk_tg = tg + math.random(12000, 22000)
+      end
     end
   end
 end
@@ -296,12 +303,12 @@ function CCampManager:set_next_state()
     local st_cfg = sr_camp_states[st_name]
     if st_cfg and st_cfg.precondition(self) then
       avail[#avail + 1] = st_name
-      if st_name == "story" then
-        avail[#avail + 1] = st_name
-      end
     end
   end
   self.active_state = #avail > 0 and avail[math.random(#avail)] or "idle"
+  if self.active_state == "idle" then
+    self.next_idle_talk_tg = time_global() + math.random(4000, 10000)
+  end
 
   for k, v in pairs(self.npc) do
     local npc = db.storage[k] and db.storage[k].object

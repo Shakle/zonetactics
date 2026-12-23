@@ -100,12 +100,50 @@ function calculate_squad_power(squad)
   return power
 end
 
-function estimate_npc_count(section)
+local custom_npc_in_squad_cache = {}
+
+local function get_custom_npc_in_squad(section, faction)
+  if type(section) ~= "string" or section == "" then
+    return nil
+  end
+  if not faction or faction == "" then
+    faction = string.match(section, "^(.-)_sim_squad_")
+  end
+  if not faction or faction == "" then
+    return nil
+  end
+  if type(config_file_exists) ~= "function" or type(ini_file) ~= "function" then
+    return nil
+  end
+
+  local custom = custom_npc_in_squad_cache[faction]
+  if custom == nil then
+    custom = false
+    local custom_path = "misc\\squad_descr\\custom\\" .. tostring(faction) .. ".ltx"
+    if config_file_exists(custom_path) then
+      custom = ini_file(custom_path)
+    end
+    custom_npc_in_squad_cache[faction] = custom
+  end
+
+  if custom and (type(custom.section_exist) ~= "function" or custom:section_exist(section)) and
+      (type(custom.line_exist) ~= "function" or custom:line_exist(section, "npc_in_squad")) then
+    if type(custom.r_string_ex) == "function" then
+      return custom:r_string_ex(section, "npc_in_squad")
+    elseif type(custom.r_string) == "function" then
+      return custom:r_string(section, "npc_in_squad")
+    end
+  end
+
+  return nil
+end
+
+function estimate_npc_count(section, faction)
   if type(section) ~= "string" or section == "" then
     return 3
   end
 
-  local ini = system_ini()
+  local ini = type(system_ini) == "function" and system_ini() or nil
   if not ini or not ini:section_exist(section) then
     return 3
   end
@@ -118,7 +156,7 @@ function estimate_npc_count(section)
     end
   end
 
-  local in_squad_line = ini:r_string_ex(section, "npc_in_squad")
+  local in_squad_line = get_custom_npc_in_squad(section, faction) or ini:r_string_ex(section, "npc_in_squad")
   if in_squad_line and in_squad_line ~= "" then
     local nums = {}
     for n in string.gmatch(in_squad_line, "%-?%d+") do
@@ -140,9 +178,12 @@ function estimate_npc_count(section)
   return npc_count
 end
 
-function estimate_squad_power(section, faction)
+function estimate_squad_power(section, faction, npc_count_override)
   local power = 15
-  local npc_count = estimate_npc_count(section)
+  local npc_count = npc_count_override
+  if type(npc_count) ~= "number" or npc_count < 0 then
+    npc_count = estimate_npc_count(section, faction)
+  end
 
   power = power + section_rank_power(section or "", faction, npc_count)
 
@@ -306,11 +347,22 @@ local function first_hostile_entry_index(meta, faction)
   return nil
 end
 
+local function check_smart_owner(smart)
+  if not smart then
+    return
+  end
+  if type(smart.check_owner) == "function" then
+    smart:check_owner()
+  elseif sim_smart and type(sim_smart.check_owner) == "function" then
+    sim_smart.check_owner(smart)
+  end
+end
+
 local function purge_hostile_nonleader_service_meta(smart, meta, faction)
-  if type(meta) ~= "table" or #meta == 0 then return end
+  if type(meta) ~= "table" or #meta == 0 then return false end
   local is_combat_fn = sim_garrison_pack and type(sim_garrison_pack.is_combat_meta_entry) == "function" and
     sim_garrison_pack.is_combat_meta_entry or nil
-  if not is_combat_fn then return end
+  if not is_combat_fn then return false end
   local removed = false
   for i = #meta, 1, -1 do
     local entry = meta[i]
@@ -324,13 +376,7 @@ local function purge_hostile_nonleader_service_meta(smart, meta, faction)
       removed = true
     end
   end
-  if removed then
-    if type(smart.check_owner) == "function" then
-      smart:check_owner()
-    elseif sim_smart and type(sim_smart.check_owner) == "function" then
-      sim_smart.check_owner(smart)
-    end
-  end
+  return removed
 end
 
 -- Офлайн-позиция отряда - точка вершины игрового графа. Движок двигает отряд каждые ~5 с (update_positions), а
@@ -764,6 +810,7 @@ local function meta_combat_tick(squad)
     local idx = first_hostile_entry_index(meta, faction)
     if not idx then
       purge_hostile_nonleader_service_meta(smart, meta, faction)
+      check_smart_owner(smart)
       meta_disengage(squad, smart:name(), "garrison destroyed")
       return
     end
@@ -791,6 +838,15 @@ local function meta_combat_tick(squad)
         smart:name(),
         tostring(wiped)
       )
+      if wiped then
+        local remaining_meta = sim_garrison_pack.get_meta_entries(smart.id)
+        if not first_hostile_entry_index(remaining_meta, faction) then
+          purge_hostile_nonleader_service_meta(smart, remaining_meta, faction)
+          check_smart_owner(smart)
+          meta_disengage(squad, smart:name(), "garrison destroyed")
+          return
+        end
+      end
     elseif not (allies > enemies and math.random() > (enemies / allies)) then
       local squad_npcs = {}
       for k in squad:squad_members() do
@@ -1315,6 +1371,7 @@ end
 
 local function load_state(m_data)
   reset_ocs_scanner()
+  custom_npc_in_squad_cache = {}
   packed_squads_on_level = m_data.packed_squads_on_level or {}
   packed_npc_on_level = m_data.packed_npc_on_level or {}
   specified_power_add = m_data.gw_ocs_specified_power_add or {}

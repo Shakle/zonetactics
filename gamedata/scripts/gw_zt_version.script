@@ -1,6 +1,6 @@
 ADDON_ID = "gw-zt"
 NAME = "Zone Tactics"
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 COMPAT_GW = "0.5.5"
 LABEL = NAME .. " " .. VERSION
 

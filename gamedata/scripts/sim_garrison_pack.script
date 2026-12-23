@@ -22,7 +22,26 @@ local service_slot_masks = {
   explorer = {"explorer"}
 }
 
+local STANDARD_RANK_TIERS = {
+  rybech = true,
+  zelen = true,
+  novice = true,
+  nachunaushu = true,
+  advanced = true,
+  veteran = true,
+  master = true,
+  legend = true,
+  zelnov = true,
+  novnachun = true,
+  novadvan = true,
+  advanvet = true,
+  vetmas = true,
+  masleg = true
+}
+
 local UNPACK_RETRY_INTERVAL_MS = 10000
+local PACKED_REFILL_INTERVAL_MS = 60000
+local PACKED_REFILL_CALM_RADIUS_SQR = 150 * 150
 
 -- true while pack_level removes packed squads: squad_on_remove listeners
 -- (death news etc.) must not treat packing as squad death
@@ -30,6 +49,8 @@ local packing_in_progress = false
 -- actor level whose smarts still hold meta that has to become live squads
 local pending_unpack_level_id = nil
 local next_unpack_retry_tg = 0
+local next_packed_refill_tg = {}
+local named_single_cache = {}
 
 local function get_level_id_from_obj(obj)
   if not obj or not obj.m_game_vertex_id then
@@ -167,6 +188,76 @@ function is_combat_meta_entry(entry)
   return not is_service_section(entry.section)
 end
 
+-- Named 1-man officer/unique squads (e.g. alfa_sim_squad_major_anvil, dead_sim_squad_voice_of_void):
+-- still combat defenders for meta_combat_tick & check_owner, but exempt from regular 5/5 slots.
+function is_named_single_section(section)
+  if type(section) ~= "string" or section == "" then
+    return false
+  end
+
+  local cached = named_single_cache[section]
+  if cached ~= nil then
+    return cached
+  end
+
+  local faction, suffix = string.match(section, "^(.-)_sim_squad_(.+)$")
+  if not faction or not suffix or faction == "monster" or faction == "zombied" or
+      (is_squad_monster and is_squad_monster[faction]) then
+    named_single_cache[section] = false
+    return false
+  end
+
+  if is_service_section(section) or STANDARD_RANK_TIERS[suffix] then
+    named_single_cache[section] = false
+    return false
+  end
+
+  local ini = type(system_ini) == "function" and system_ini() or nil
+  if not ini then
+    return false
+  end
+  if type(ini.section_exist) == "function" and not ini:section_exist(section) then
+    named_single_cache[section] = false
+    return false
+  end
+
+  local is_single = false
+  local in_squad_line = type(ini.r_string_ex) == "function" and ini:r_string_ex(section, "npc_in_squad") or nil
+  if in_squad_line and in_squad_line ~= "" then
+    local nums = {}
+    for n in string.gmatch(in_squad_line, "%-?%d+") do
+      nums[#nums + 1] = tonumber(n)
+    end
+    if #nums >= 2 then
+      is_single = math.max(nums[1], nums[2]) == 1
+    elseif #nums == 1 then
+      is_single = nums[1] == 1
+    end
+  else
+    local npc_random = type(ini.r_string_ex) == "function" and ini:r_string_ex(section, "npc_random") or nil
+    if not npc_random or npc_random == "" then
+      local npc_line = type(ini.r_string_ex) == "function" and ini:r_string_ex(section, "npc") or nil
+      if npc_line and npc_line ~= "" then
+        local count = 0
+        for _ in string.gmatch(npc_line, "[^,%s]+") do
+          count = count + 1
+        end
+        is_single = count == 1
+      end
+    end
+  end
+
+  named_single_cache[section] = is_single
+  return is_single
+end
+
+function is_regular_combat_meta_entry(entry)
+  if type(entry) ~= "table" then
+    return false
+  end
+  return is_combat_meta_entry(entry) and not is_named_single_section(entry.section)
+end
+
 local function service_slot_for(section)
   if type(section) ~= "string" then
     return nil
@@ -206,6 +297,16 @@ function get_meta_npc_count(smart_or_id, faction)
   local count = 0
   for _, entry in ipairs(get_meta_entries(smart_or_id)) do
     if not faction or entry.faction == faction then
+      count = count + (entry.npc_count or 0)
+    end
+  end
+  return count
+end
+
+function get_combat_meta_npc_count(smart_or_id, faction)
+  local count = 0
+  for _, entry in ipairs(get_meta_entries(smart_or_id)) do
+    if (not faction or entry.faction == faction) and is_combat_meta_entry(entry) then
       count = count + (entry.npc_count or 0)
     end
   end
@@ -369,12 +470,130 @@ function damage_meta_entry(smart, index)
   local level_id = get_level_id_from_obj(smart)
   adjust_packed_delta(level_id, entry.faction, 0, -1)
 
+  if type(time_global) == "function" then
+    local tg = time_global()
+    if type(tg) == "number" then
+      next_packed_refill_tg[smart.id] = tg + PACKED_REFILL_INTERVAL_MS
+    end
+  end
+
   if entry.npc_count <= 0 then
     remove_meta_entry(smart, index)
     return true
   end
 
   return false
+end
+
+-- Calm offline replenishment for damaged packed regular combat entries (+1 fighter per entry
+-- per interval, zero server objects created, zero save-format changes).
+function refill_packed_smart(smart)
+  if not IsSmart(smart) then
+    return 0
+  end
+
+  local smart_id = smart.id
+  local tg = type(time_global) == "function" and time_global() or nil
+  if type(tg) ~= "number" then
+    return 0
+  end
+
+  local next_tg = next_packed_refill_tg[smart_id]
+  if not next_tg then
+    next_packed_refill_tg[smart_id] = tg + PACKED_REFILL_INTERVAL_MS
+    return 0
+  end
+  if tg < next_tg and (next_tg - tg) <= PACKED_REFILL_INTERVAL_MS then
+    return 0
+  end
+  next_packed_refill_tg[smart_id] = tg + PACKED_REFILL_INTERVAL_MS
+
+  local actor_level = get_actor_level_id()
+  local smart_level = get_level_id_from_obj(smart)
+  if not smart_level or smart_level == actor_level then
+    return 0
+  end
+
+  local owner = smart.owning_faction
+  if not owner or owner == "" or owner == "none" or owner == "monster" or owner == "zombied" then
+    return 0
+  end
+  if is_squad_monster and is_squad_monster[owner] then
+    return 0
+  end
+
+  local meta = packed_garrisons[smart_id]
+  if (not meta or #meta == 0) and SIMBOARD and SIMBOARD.smarts and SIMBOARD.smarts[smart_id] then
+    meta = SIMBOARD.smarts[smart_id].meta
+  end
+  if type(meta) ~= "table" or #meta == 0 then
+    return 0
+  end
+
+  local estimate_count_fn = sim_offline_control and type(sim_offline_control.estimate_npc_count) == "function" and
+    sim_offline_control.estimate_npc_count or nil
+  if not estimate_count_fn then
+    return 0
+  end
+
+  local damaged = nil
+  for i = 1, #meta do
+    local entry = meta[i]
+    if entry and entry.faction == owner and is_regular_combat_meta_entry(entry) then
+      local cur_count = tonumber(entry.npc_count) or 0
+      if cur_count > 0 then
+        local target_size = estimate_count_fn(entry.section, entry.faction)
+        if type(target_size) == "number" and cur_count < target_size then
+          if not damaged then
+            damaged = {}
+          end
+          damaged[#damaged + 1] = i
+        end
+      end
+    end
+  end
+
+  if not damaged then
+    return 0
+  end
+
+  -- Calm check: abort and keep the refreshed timer so the garrison waits a full calm interval.
+  if smart.manual_capture ~= nil or smart.time_to_capture ~= nil then
+    return 0
+  end
+  if sim_smart and type(sim_smart.hostile_squad_at_point) == "function" and
+      sim_smart.hostile_squad_at_point(smart, owner, PACKED_REFILL_CALM_RADIUS_SQR) then
+    return 0
+  end
+
+  local lvl_squads = sim_offline_control and sim_offline_control.squads_by_level and
+    sim_offline_control.squads_by_level[smart_level]
+  if lvl_squads then
+    for s_id, _ in pairs(lvl_squads) do
+      local sq = type(alife_object) == "function" and alife_object(s_id) or nil
+      if IsSquad(sq) and not sq.__gw_released and sq.meta_combat_smart_id == smart_id then
+        return 0
+      end
+    end
+  end
+
+  local estimate_power_fn = sim_offline_control and type(sim_offline_control.estimate_squad_power) == "function" and
+    sim_offline_control.estimate_squad_power or nil
+  local added = 0
+  for i = 1, #damaged do
+    local entry = meta[damaged[i]]
+    local new_count = (tonumber(entry.npc_count) or 0) + 1
+    entry.npc_count = new_count
+    if estimate_power_fn then
+      entry.power = estimate_power_fn(entry.section, entry.faction, new_count)
+    else
+      entry.power = (entry.power or 15) + 2
+    end
+    adjust_packed_delta(smart_level, entry.faction, 0, 1)
+    added = added + 1
+  end
+
+  return added
 end
 
 local function can_pack_squad(squad, level_id)
@@ -689,6 +908,10 @@ end
 local function load_state(m_data)
   local loaded = m_data.packed_garrisons or {}
   packed_garrisons = {}
+  pending_unpack_level_id = nil
+  next_unpack_retry_tg = 0
+  next_packed_refill_tg = {}
+  named_single_cache = {}
 
   for smart_id, meta in pairs(loaded) do
     packed_garrisons[smart_id] = clone_meta_array(meta)
@@ -727,7 +950,7 @@ local function actor_on_update_slow()
   end
 
   local tg = time_global()
-  if tg < next_unpack_retry_tg then
+  if next_unpack_retry_tg > 0 and tg < next_unpack_retry_tg and (next_unpack_retry_tg - tg) <= UNPACK_RETRY_INTERVAL_MS then
     return
   end
   next_unpack_retry_tg = tg + UNPACK_RETRY_INTERVAL_MS

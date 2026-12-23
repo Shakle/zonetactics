@@ -1848,10 +1848,14 @@ function wounded_taken(npc, enemy, for_finish)
       (IsStalker(npc) and npc:id() ~= 0 and type(npc.wounded) == "function" and npc:wounded()) then
     return true
   end
+  local squad = get_object_squad(npc)
+  -- Service squads (trader/mechanic/barmen/medik/medic/doctor/explorer) must never claim
+  -- or steal wounded enemies from combat squads; self-defense vs standing or shooting-back
+  -- threats exits above with false.
+  if IsSquad(squad) and is_service_squad(squad) then return true end
   -- Native combat and the legacy wounded scheme must not pursue beyond a defensive point.
   -- The squad finish action may still shoot from a safe position, subject to its own movement guard.
   if not for_finish and not wounded_movement_allowed(npc, enemy) then return true end
-  local squad = get_object_squad(npc)
   if not IsSquad(squad) then return false end
   local tg, claims = time_global(), FIGHT.wounded_claims
   local epos = enemy:position()
@@ -9829,12 +9833,13 @@ end
 -- Whether a legacy/native wounded chase stays in this NPC's defensive sector.
 -- Other movement owners and attacks keep their previous behaviour.
 function wounded_movement_allowed(npc, enemy)
-  if not (ENABLED and npc and enemy) or not can_control_fighter(npc, db.storage[npc:id()]) or
-      get_object_story_id(npc:id()) then return true end
+  if not (ENABLED and npc and enemy) then return true end
   local squad = get_object_squad(npc)
+  if IsSquad(squad) and is_service_squad(squad) then return false end
+  if not can_control_fighter(npc, db.storage[npc:id()]) or
+      get_object_story_id(npc:id()) then return true end
   if not IsSquad(squad) then return true end
-  if FIGHT.is_explorer_squad(squad) then return false end
-  if is_service_squad(squad) or get_object_story_id(squad.id) or
+  if get_object_story_id(squad.id) or
       (type(IsUniqSquad) == "function" and IsUniqSquad(squad)) or
       (type(IsLeaderSquad) == "function" and IsLeaderSquad(squad)) or
       (squad.scripted_target and squad.scripted_target ~= "") then return true end
