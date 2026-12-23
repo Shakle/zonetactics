@@ -3986,7 +3986,7 @@ function set_torch_state(actor, npc, p)
   end
   local torch = obj:object("device_torch")
   if torch then
-    local is_zombied = type(obj.character_community) == "function" and obj:character_community() == "zombied"
+    local is_zombied = (type(IsStalker) ~= "function" or IsStalker(obj)) and type(obj.character_community) == "function" and obj:character_community() == "zombied"
     if p[2] == "on" and not is_zombied then
       torch:enable_attachable_item(true)
     elseif p[2] == "off" or is_zombied then

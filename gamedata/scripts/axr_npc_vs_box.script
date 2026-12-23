@@ -153,7 +153,7 @@ local function is_camp_or_service_npc(npc, nid)
     return true
   end
 
-  local comm = type(npc.character_community) == "function" and npc:character_community() or nil
+  local comm = (type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.character_community) == "function" and npc:character_community() or nil
   local squad = type(get_object_squad) == "function" and get_object_squad(npc) or nil
   if squad then
     local ssec = type(squad.section_name) == "function" and squad:section_name() or nil

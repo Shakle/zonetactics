@@ -102,7 +102,7 @@ function check_light(stalker)
   -- Stalker dead, zombied, or sleep animstate; disable torch (release when dead or zombied)
   local anm = state_mgr.get_state(stalker)
   local alive = stalker:alive()
-  local is_zombied = type(stalker.character_community) == "function" and stalker:character_community() == "zombied"
+  local is_zombied = (type(IsStalker) ~= "function" or IsStalker(stalker)) and type(stalker.character_community) == "function" and stalker:character_community() == "zombied"
   if
     (not alive or is_zombied or anm == "zat_b106_wounded_idle" or anm == "sleep" or anm == "play_guitar" or
       (anm and string.find(anm, "animpoint")) or

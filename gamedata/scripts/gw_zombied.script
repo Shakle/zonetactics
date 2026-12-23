@@ -243,7 +243,7 @@ local function safe_dist_sq(p1, p2)
 end
 
 local function is_zombied_comm(npc)
-  if not (npc and type(npc.character_community) == "function") then
+  if not (npc and (type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.character_community) == "function") then
     return false
   end
   return npc:character_community() == "zombied"
@@ -1097,8 +1097,8 @@ function prime_rising_animation(npc)
   if type(npc.wounded) == "function" then npc:wounded(true) end
   if type(npc.movement_enabled) == "function" then npc:movement_enabled(false) end
   if type(npc.set_movement_type) == "function" and move and move.stand ~= nil then npc:set_movement_type(move.stand) end
-  if type(npc.set_body_state) == "function" and move and move.crouch ~= nil then npc:set_body_state(move.crouch) end
   if type(npc.set_mental_state) == "function" and anim and anim.danger ~= nil then npc:set_mental_state(anim.danger) end
+  if type(npc.set_body_state) == "function" and move and move.crouch ~= nil then npc:set_body_state(move.crouch) end
   if type(npc.set_item) == "function" and object and object.idle ~= nil then npc:set_item(object.idle, nil) end
   if type(npc.set_sight) == "function" and look and look.cur_dir ~= nil then npc:set_sight(look.cur_dir, nil, 0) end
 
@@ -1590,8 +1590,8 @@ function npc_on_net_spawn(npc, se_npc)
           wm:update()
         end
         if type(npc.set_movement_type) == "function" and move and move.stand ~= nil then npc:set_movement_type(move.stand) end
-        if type(npc.set_body_state) == "function" and move and move.crouch ~= nil then npc:set_body_state(move.crouch) end
         if type(npc.set_mental_state) == "function" and anim and anim.danger ~= nil then npc:set_mental_state(anim.danger) end
+        if type(npc.set_body_state) == "function" and move and move.crouch ~= nil then npc:set_body_state(move.crouch) end
         if type(npc.set_item) == "function" and object and object.idle ~= nil then npc:set_item(object.idle, nil) end
         if type(npc.set_sight) == "function" and look and look.cur_dir ~= nil then npc:set_sight(look.cur_dir, nil, 0) end
         if st_n then st_n._wake_order = true end
@@ -1642,8 +1642,8 @@ function npc_on_net_spawn(npc, se_npc)
         wm:update()
       end
       if type(npc.set_movement_type) == "function" and move and move.stand ~= nil then npc:set_movement_type(move.stand) end
-      if type(npc.set_body_state) == "function" and move and move.crouch ~= nil then npc:set_body_state(move.crouch) end
       if type(npc.set_mental_state) == "function" and anim and anim.danger ~= nil then npc:set_mental_state(anim.danger) end
+      if type(npc.set_body_state) == "function" and move and move.crouch ~= nil then npc:set_body_state(move.crouch) end
       if type(npc.set_item) == "function" and object and object.idle ~= nil then npc:set_item(object.idle, nil) end
       if type(npc.set_sight) == "function" and look and look.cur_dir ~= nil then npc:set_sight(look.cur_dir, nil, 0) end
       if st_n then st_n._wake_order = true end

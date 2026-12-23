@@ -804,7 +804,12 @@ end
 
 function is_trader(...)
   local p = {...}
-  if p[1]:character_community() == "trader" or p[1]:clsid() == clsid.script_trader or p[1]:clsid() == clsid.trader then
+  local obj = p[1]
+  if not obj then
+    return false
+  end
+  local cls = type(obj.clsid) == "function" and obj:clsid() or nil
+  if ((type(IsStalker) ~= "function" or IsStalker(obj, cls)) and type(obj.character_community) == "function" and obj:character_community() == "trader") or cls == clsid.script_trader or cls == clsid.trader then
     return true
   end
 

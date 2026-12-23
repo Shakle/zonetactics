@@ -808,9 +808,15 @@ local function attack_pace(npc, crouch, squad, keep_danger)
       uncrouch_until[id] = tg + 2500
     end
   end
-  npc:set_body_state(crouch and move.crouch or move.standing)
-  npc:set_movement_type(move.run)
-  npc:set_mental_state((crouch or keep_danger) and anim.danger or anim.free)
+  if crouch then
+    npc:set_mental_state(anim.danger)
+    npc:set_body_state(move.crouch)
+    npc:set_movement_type(move.run)
+  else
+    npc:set_body_state(move.standing)
+    npc:set_movement_type(move.run)
+    npc:set_mental_state(keep_danger and anim.danger or anim.free)
+  end
 end
 
 local function set_task_destination(npc, target, caller)
@@ -1552,8 +1558,8 @@ function action_reach_task_location:execute()
       self.st._post_alert_desync = true
       clear_catchup_sprint(self.st)
       npc:set_movement_type(move.stand)
-      npc:set_body_state(move.crouch)
       npc:set_mental_state(anim.danger)
+      npc:set_body_state(move.crouch)
       maintain_march_weapon(npc, self.st, alerted)
       return
     end
@@ -1633,6 +1639,7 @@ end
 function action_reach_task_location:single_execute(se_obj)
   local npc = self.object
 
+  npc:set_body_state(move.standing)
   npc:set_mental_state(anim.free)
   npc:set_movement_type(move.walk)
 
@@ -1691,7 +1698,7 @@ function action_reach_task_location:fake_target(squad)
           self.st.animation =
             self.st.animation or
             state_mgr_animation.animation(npc, {animstate = {states = {anim_marker = nil}}}, "state_mgr_animation_list")
-          local anims = (type(npc.character_community) == "function" and npc:character_community() == "zombied")
+          local anims = ((type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.character_community) == "function" and npc:character_community() == "zombied")
             and {"idle"} or {"idle", "idle_chasovoy", "caution"}
           local state = anims[((npc:id() + math.floor(time_global() / 1000)) % #anims) + 1]
           self.st.animation:set_state(nil, true)
@@ -1744,7 +1751,7 @@ function action_reach_task_location:fake_target(squad)
     self.st.animation or
     state_mgr_animation.animation(npc, {animstate = {states = {anim_marker = nil}}}, "state_mgr_animation_list")
 
-  local anims = (type(npc.character_community) == "function" and npc:character_community() == "zombied")
+  local anims = ((type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.character_community) == "function" and npc:character_community() == "zombied")
     and {"idle"} or {"idle", "hide", "idle_chasovoy", "caution"}
   local state = anims[math.random(#anims)]
 
@@ -1972,7 +1979,7 @@ function action_reach_task_location:soldier_execute(squad)
   end
 
   local npc = self.object
-  local human = type(npc.character_community) ~= "function" or npc:character_community() ~= "zombied"
+  local human = (type(IsStalker) ~= "function" or IsStalker(npc)) and (type(npc.character_community) ~= "function" or npc:character_community() ~= "zombied")
 
   local commander =
     db.storage[squad:commander_id()] and db.storage[squad:commander_id()].object or
@@ -2043,6 +2050,7 @@ function action_reach_task_location:soldier_execute(squad)
       clear_catchup_sprint(self.st)
       LAG.reset_yield_track(self.st)
       npc:set_movement_type(move.stand)
+      npc:set_mental_state(anim.danger)
       npc:set_body_state(move.crouch)
       npc:set_sight(look.direction, approach.dir)
     else

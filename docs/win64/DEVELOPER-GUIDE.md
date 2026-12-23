@@ -1,4 +1,4 @@
-# Global War — Тактика Зоны (Zone Tactics) 1.0.1 — Документация для разработчиков и моддеров (Windows x64)
+# Global War — Тактика Зоны (Zone Tactics) 1.0.2 — Документация для разработчиков и моддеров (Windows x64)
 
 Техническая карта аддона: архитектура, где что лежит, какой код движка и скриптов менялся, зачем и почему, а также как безопасно перенести отдельные наработки в другие моды на базе OpenXRay / Global War / Call of Chernobyl.
 
@@ -13,7 +13,7 @@
 | Аддон (данные и релизный упаковщик) | `gw-zt-addon/` (репозиторий аддона) | Чистая дельта `gamedata/` (173 файла), метаданные `addon.json`, тесты, шаблоны запуска, документация |
 | Движок (C++ форк `ChugunovRoman/xray-16`) | `engine-src/` | Overlay VFS, AI/физика/навигация/SmartCover/UI/рендер-правки (145 файлов, `+5150 / -778` строк), `Start-ZT.cpp/.rc`, CI/локальные скрипты сборки |
 
-### Структура готового релизного архива (`GW-ZT-1.0.1-win64.zip`)
+### Структура готового релизного архива (`GW-ZT-1.0.2-win64.zip`)
 
 ```text
 README-INSTALL.txt              # Инструкция прямо рядом с папкой addons/ (в архиве)
@@ -24,7 +24,7 @@ addons/zonetactics/             # Единственная папка аддон
 ├── Start-ZT-Debug.bat          # Пускач со спавнером (-dbg, клавиша S в главном меню)
 ├── fsgame_zt.ltx               # Справочный шаблон оверлея для fsgame.ltx
 ├── README-INSTALL.txt          # Краткая инструкция установки (RU/EN)
-├── PATCH-NOTES.md              # Подробное описание и патч-ноут 1.0.1
+├── PATCH-NOTES.md              # Подробное описание и патч-ноут 1.0.2
 ├── DEVELOPER-GUIDE.md          # Эта техническая документация
 ├── CHANGELOG.md                # История версий (SemVer)
 ├── LICENSE                     # MIT + атрибуции + дисклеймер GSC
@@ -69,7 +69,7 @@ addons/zonetactics/             # Единственная папка аддон
 
 ### 3.2. `src/xrCore/` (8 файлов, `+840 / -132`)
 - **`LocatorAPI.cpp` (`+351 / -5`):** реализация Overlay VFS (`-addon_gamedata` / `$addon_gamedata*`).
-- **`Threading/TaskManager.cpp`, `TaskManager.hpp`, `ThreadUtil.cpp`, `ThreadUtil.h`:** переработана lock-free очередь Vyukov bounded MPMC с корректными memory-order барьерами (`Release`/`Acquire`) и исправлен дренаж detached-потоков при завершении.
+- **`Threading/TaskManager.cpp`, `TaskManager.hpp`, `ThreadUtil.cpp`, `ThreadUtil.h`:** переработана lock-free очередь Vyukov bounded MPMC с корректными memory-order барьерами (`Release`/`Acquire`) и исправлен дренаж detached-потоков при завершении. В **1.0.2** (`xrCore.dll`) в `TaskManager::~TaskManager()` добавлен сброс `shouldPause` перед `shouldStop` и `Sleep(1)` вместо `Sleep(0)`, а в `TaskWorkerStart()` — проверки `shouldStop` до ожидания / в условии цикла `shouldPause` и ретрансляция `newWorkArrived.Set()` при выходе (устранён livelock выхода при потере фокуса; сопутствующие правки `Threading/Event.cpp` затрагивают только POSIX/macOS и не меняют Win32-ветку).
 - **`xrCore.cpp`, `xrDebug.cpp`:** стабильность подсистемы ядра и отладки.
 
 ### 3.3. `src/xrServerEntities/` (2 файла, `+9 / -1`)
@@ -86,7 +86,9 @@ addons/zonetactics/             # Единственная папка аддон
 
 ### 3.5. `src/xrEngine/` (8 файлов, `+169 / -30`)
 - **`Feel_Vision.cpp` (`+110 / -26`):** приоритизация только что попавших во фрустум объектов (`mesh_point_pending`), чтобы свежие противники не ждали полного обхода курсора `m_trace_cursor`.
-- **`FDemoRecord.cpp/.h`, `device.cpp`, `EngineThreading.cpp`, `IGame_Level.cpp`, `x_ray.cpp`, `Render.h`:** команда `demo_set_cam_lookat`, стабильность цикла кадра и потоков.
+- **`device.cpp` (1.0.2, `xrEngine.dll`):** в `CRenderDevice::OnWindowActivate()` вызов `TaskScheduler->Pause(true)` при потере фокуса защищён условием `if (!b_is_Active)`, чтобы режим `rs_always_active on` не усыплял рабочие потоки при переключении окна.
+- **`x_ray.cpp` (1.0.2, `xrEngine.dll`):** в `CApplication::Run()` после `while (!SDL_QuitRequested())` перед `Device.Shutdown()` добавлено штатное закрытие `g_pGameLevel` (`WaitForFrameTasks`, `net_Stop`, `DestroyLevel`, `Disconnect`) и остановка физического рабочего потока `CPHWorld` при прямом `SDL_QUIT` (внешнее закрытие / завершение ОС).
+- **`FDemoRecord.cpp/.h`, `EngineThreading.cpp`, `IGame_Level.cpp`, `Render.h`:** команда `demo_set_cam_lookat`, стабильность цикла кадра и потоков.
 
 ### 3.6. `src/xrGame/` (96 файлов, `+2905 / -540`)
 
@@ -121,8 +123,10 @@ addons/zonetactics/             # Единственная папка аддон
      - границы всплывающего меню считаются в координатах окна карты, чтобы меню не обрезалось у нижнего края.
    - **`ui_export_script.cpp`:** явные `#include` для `CUIFactionEditorMapWnd` и `CUIFactionVisualGridWnd` для стабильной регистрации Lua-экспортов.
 
-6. **Защита анимационных контроллеров мутантов (1.0.1):**
+6. **Защита анимационных контроллеров мутантов (1.0.1 / 1.0.2):**
    - **`ai/monsters/control_run_attack.cpp`, `control_rotation_jump.cpp`, `control_melee_jump.cpp`, `control_threaten.cpp`, `control_critical_wound.cpp`, `control_manager_custom.cpp`, `control_animation.cpp`:** проверка существования `MotionID` до активации способностей, фильтрация невалидных записей в `add_rotation_jump_data`, защита от пустого `m_rot_jump_data` и нулевого `motion_time`, runtime-guards в `play_part()`, `restart()` и `motion_time()` от падения в `shared_motions::motion_def()`.
+   - **Дополнения 1.0.2 (`control_run_attack.cpp`, `control_jump.{h,cpp}`, `control_rotation_jump.cpp`, `control_manager_custom.cpp`):** `line_exist`-проверки и флаг `m_loaded` для `Run_Attack_*` и всех 9 ключей `jump_*` (инициализация полей `CControlJump` и защита от UB на `CAI_Bloodsucker`), проверки `fis_zero(cur_factor)`, `fis_zero(m_accel)`, null `blend`/`skel_animated` и валидности `MotionID` в `ta_activate()` / `seq_run()`. В `m_giant.ltx` возвращены `Run_Attack_Dist` / `Run_Attack_Delay` для совместимости со старыми бинарниками.
+   - **Lua 1.0.2 (21 скрипт):** соблюдён инвариант `set_mental_state(anim.danger)` -> `set_body_state(move.crouch)` и `set_body_state(move.standing)` -> `set_mental_state(anim.free)` (`xr_wounded`, `gw_zombied`, `xr_reach_task`); закрыты обращения к `:character_community()`, `:active_item()`, `:best_weapon()`, `:best_enemy()` на мутантах (`bind_campfire`, `gw_squad_combat`, `alun_utils`, `sr_camp` и др.) и переведены проверки серверных `se_obj` в `xr_conditions.script` на `alife_character_community()`.
 
 ### 3.7. `src/xrPhysics/` (5 файлов, `+91 / -20`)
 - **`PHSimpleCharacter.cpp`, `PHSimpleCharacter.h`, `PHWorld.cpp`, `PHAICharacter.cpp`, `ElevatorState.cpp`:** стабильность контактов персонажей с геометрией и лестницами.
@@ -138,6 +142,7 @@ addons/zonetactics/             # Единственная папка аддон
 - **`Start-ZT.bat` / `Start-ZT-Debug.bat`:** резервный batch-пускач и отдельный пускач со спавнером (`-dbg`, клавиша `S` в главном меню).
 - **`misc/windows/build_zt_local.ps1` (`tools/build_win64_local.ps1`)** — локальная сборка на Windows через Git + VS 2022 Build Tools (`Release | x64`, shared DLL, `UseSentry=false`, `GwBuildPlugins=false`, `BugTrap.dll`).
 - **`.github/workflows/build-zt.yml`** — CI-сборка под Windows x64 (`Release | x64`, shared DLL как в официальном Global War — сохраняет все Lua-экспорты и `XRAY_EXCEPTIONS=1`).
+- **Пересборка Win64 в VM для 1.0.2:** помимо `xrGame.dll` (правки контроллеров мутантов), для `1.0.2` обязательно пересобрать **`xrCore.dll`** (`src/xrCore/Threading/TaskManager.cpp`) и **`xrEngine.dll`** (`src/xrEngine/device.cpp`, `src/xrEngine/x_ray.cpp`). (Правки `src/xrCore/Threading/Event.cpp` касаются только POSIX/macOS.)
 
 ---
 
@@ -162,7 +167,7 @@ addons/zonetactics/             # Единственная папка аддон
 | `gw_ai_medkits.script` | ~8 КБ | Скриптовая выдача аптечек NPC + удаление неиспользованных при смерти | `ai_tweaks/gw_squad_combat.ltx` | Нет (чистый Lua) |
 | `gw_lair_trace.script` | ~3 КБ | Диагностический лог гарнизонов у логов мутантов (не меняет состояние) | — | Нет |
 | `gw_squad_roster.script` | ~1.6 КБ | Подсчёт живого состава отряда для ПДА | — | Нет |
-| `gw_zt_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.1"`, `LABEL = "Zone Tactics 1.0.1"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.1` / `Zone Tactics 1.0.1`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
+| `gw_zt_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.2"`, `LABEL = "Zone Tactics 1.0.2"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.2` / `Zone Tactics 1.0.2`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
 
 ### 4.2. Изменённые ванильные скрипты (по группам)
 - **Боевые схемы и поведение:** `ai_stalker.script`, `rx_ff.script`, `xr_combat*.script`, `xr_cover.script`, `xr_danger.script`, `xr_eat_medkit.script`, `xr_help_wounded.script`, `xr_wounded.script`, `xrs_facer.script`, `xrs_kill_wounded.script`, `axr_fight_from_cover.script`, `axr_stalker_panic.script`, `post_combat_idle.script`, `xr_camper.script`, `xr_corpse_detection.script`, `xr_gather_items.script`.
@@ -171,7 +176,7 @@ addons/zonetactics/             # Единственная папка аддон
 - **Служебные правки совместимости:**
   - `_g.script` — строка `VERSION = "DEV"` сохранена для парсинга официальным лаунчером.
   - `gm_armament.script` — удалено принудительное переоснащение «Чистого Неба» (`csky_pending` / `check_csky_primary`), оставлены защиты `config_file_exists` и `ini:section_exist`.
-  - `ui_main_menu.script` — добавлена отдельная янтарная строка `Тактика Зоны 1.0.1` / `Zone Tactics 1.0.1` над версией игры.
+  - `ui_main_menu.script` — добавлена отдельная янтарная строка `Тактика Зоны 1.0.2` / `Zone Tactics 1.0.2` над версией игры.
   - `xr_motivator.script`, `bind_stalker_ext.script`, `bind_monster.script`, `bind_campfire.script` — подключение коллбэков систем аддона.
   - Совместимость со строгим Luabind (`Release | x64`): удалены незарегистрированные обращения `clsid.wpn_auto_shotgun` / `clsid.wpn_fort_s` (`gw_squad_tactics.script`, `gw_squad_combat.script`, `post_combat_idle.script`, `state_mgr_weapon.script`, `xr_reach_task.script`); устранена гонка `new_game()` с `smart_alife_task` (`sim_squad.script`, `smart_terrain.script`).
 

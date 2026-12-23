@@ -1504,8 +1504,9 @@ function assign(fighters, enemies, tg, view, allowed, hot)
         -- Видимая цель с безопасным сектором всегда важнее памяти о скрытой.
         -- Ближняя угроза остаётся приоритетной, но не сбивает всех на 1 цель при свободных видимых врагах.
         local load = loads[e:id()] or 0
-        local ew = (type(e.active_item) == "function" and e:active_item()) or
-          (e:id() ~= 0 and type(e.best_weapon) == "function" and e:best_weapon())
+        local e_is_st = type(IsStalker) ~= "function" or IsStalker(e)
+        local ew = ((e_is_st or e:id() == 0) and type(e.active_item) == "function" and e:active_item()) or
+          (e_is_st and e:id() ~= 0 and type(e.best_weapon) == "function" and e:best_weapon())
         local esec = ew and type(ew.section) == "function" and ew:section() or ""
         local ekind = ew and weapon_kind(ew) or nil
         local heavy_wpn = ekind == "sniper" or (type(esec) == "string" and (esec:find("pkm", 1, true) ~= nil or

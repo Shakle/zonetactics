@@ -16,7 +16,10 @@ local function object_character_community(obj)
     return nil
   end
   if type(obj.character_community) == "function" then
-    return obj:character_community()
+    if type(IsStalker) ~= "function" or IsStalker(obj) or (type(obj.id) == "function" and obj:id() == 0) then
+      return obj:character_community()
+    end
+    return nil
   end
   if type(obj.community) == "function" then
     return obj:community()

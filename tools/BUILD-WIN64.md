@@ -34,7 +34,7 @@ powershell -ExecutionPolicy Bypass -File "X:\gw-alt-ai-addon\tools\build_win64_l
 
 Для быстрой повторной пересборки без повторного копирования исходников добавьте `-SkipCopy`.
 
-## Шаг 3 — упаковать `GW-ZT-1.0.1-win64.zip` на Mac
+## Шаг 3 — упаковать `GW-ZT-1.0.2-win64.zip` на Mac
 
 ```bash
 /opt/homebrew/bin/python3.14 "/Volumes/WD 512GB/gw-alt-ai-addon/tools/build_release.py" \
@@ -42,4 +42,4 @@ powershell -ExecutionPolicy Bypass -File "X:\gw-alt-ai-addon\tools\build_win64_l
   --macos-bin "/Volumes/WD 512GB/Global-War-Mac/macos-native/prebuilt/bin/xr_3da"
 ```
 
-Готовый архив появится в `dist/GW-ZT-1.0.1-win64.zip` (всё изолировано внутри `addons/zonetactics/`: `Start-ZT.exe` в `addons/zonetactics/Start-ZT.exe`, `xrEngine.exe` + DLL в `addons/zonetactics/bin/` и обновлённым `SHA256SUMS.txt`).
+Готовый архив появится в `dist/GW-ZT-1.0.2-win64.zip` (всё изолировано внутри `addons/zonetactics/`: `Start-ZT.exe` в `addons/zonetactics/Start-ZT.exe`, `xrEngine.exe` + DLL в `addons/zonetactics/bin/` и обновлённым `SHA256SUMS.txt`).

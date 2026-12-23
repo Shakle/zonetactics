@@ -318,6 +318,7 @@ function motivator_binder:on_item_take(item)
   end
   if
     item and type(item.section) == "function" and item:section() == "device_torch" and
+      (type(IsStalker) ~= "function" or IsStalker(self.object)) and
       type(self.object.character_community) == "function" and
       self.object:character_community() == "zombied"
    then

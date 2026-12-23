@@ -19,7 +19,7 @@ local zombied_attack_prefix = [[monsters\zombie\zombie_attack_]]
 local VALID_FACER_SLOTS = {[0] = true, [1] = true, [2] = true, [3] = true, [4] = true, [8] = true, [9] = true, [10] = true}
 
 local function is_zombied_npc(npc)
-  return npc ~= nil and type(npc.character_community) == "function" and npc:character_community() == "zombied"
+  return npc ~= nil and (type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.character_community) == "function" and npc:character_community() == "zombied"
 end
 
 local function has_ready_firearm(npc)

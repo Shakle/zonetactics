@@ -121,7 +121,7 @@ local function is_head_bone(npc, bone)
 end
 
 local function rescue_params(npc, id)
-  if type(npc.character_community) == "function" and npc:character_community() == "zombied" then
+  if (type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.character_community) == "function" and npc:character_community() == "zombied" then
     if utils and type(utils.load_var) == "function" and utils.load_var(npc, "gw_zombie_sw_done") == true then
       return false, 0, 0, true
     end

@@ -314,7 +314,8 @@ function is_enemy(obj, enemy, no_memory)
   if (ene_id ~= 0 and obj_is_stalker) then
     local ene_st = db.storage and db.storage[ene_id]
     local is_protected_hostage = xrs_kill_wounded and xrs_kill_wounded.hostage_list and
-      xrs_kill_wounded.hostage_list[ene_id] and (IsWounded(enemy) or not enemy:active_item())
+      xrs_kill_wounded.hostage_list[ene_id] and
+      (IsWounded(enemy) or not (((type(IsStalker) ~= "function" or IsStalker(enemy)) or ene_id == 0) and type(enemy.active_item) == "function" and enemy:active_item()))
     local is_surrendered = ene_st and IsWounded(enemy) and
       (ene_st.victim_surrender == 0 or (ene_st.pstor ~= nil and ene_st.pstor.victim_surrender == true))
     if is_protected_hostage or is_surrendered then

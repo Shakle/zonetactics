@@ -282,8 +282,8 @@ function action_wounded:initialize()
     npc:clear_animations()
   end
   if type(npc.set_movement_type) == "function" and move and move.stand ~= nil then npc:set_movement_type(move.stand) end
-  if type(npc.set_body_state) == "function" and move and move.crouch ~= nil then npc:set_body_state(move.crouch) end
   if type(npc.set_mental_state) == "function" and anim and anim.danger ~= nil then npc:set_mental_state(anim.danger) end
+  if type(npc.set_body_state) == "function" and move and move.crouch ~= nil then npc:set_body_state(move.crouch) end
 
   if sm then
     sm.combat = false
@@ -355,7 +355,7 @@ function action_wounded:execute()
   local wound_manager = self.a.wound_manager
 
   local zomb_stage2_rising = false
-  if type(npc.character_community) == "function" and npc:character_community() == "zombied" then
+  if (type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.character_community) == "function" and npc:character_community() == "zombied" then
     local tg = type(time_global) == "function" and time_global() or 0
     local rising_until  = tonumber(utils.load_var(npc, "gw_zombie_rising_until"))
     local standup_until = tonumber(utils.load_var(npc, "gw_zombie_standup_until"))
@@ -658,7 +658,7 @@ function Cwound_manager:update()
   local psy = 100 * self.npc.psy_health
 
   -- Keep already-downed NPCs wounded across passive regen ticks above wounded_health until medkit heals them.
-  local is_zombied = type(self.npc.character_community) == "function" and self.npc:character_community() == "zombied"
+  local is_zombied = (type(IsStalker) ~= "function" or IsStalker(self.npc)) and type(self.npc.character_community) == "function" and self.npc:character_community() == "zombied"
   local healed_recent = self.a and self.a.__healed_until and type(time_global) == "function" and time_global() < self.a.__healed_until
   local thr = is_zombied and 25 or (gw_squad_combat and type(gw_squad_combat.wounded_health) == "function" and gw_squad_combat.wounded_health() or 20)
   if not healed_recent and hp > thr and hp <= thr + 6 and hp < 95 and

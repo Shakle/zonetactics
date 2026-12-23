@@ -1,10 +1,10 @@
-# Global War — Тактика Зоны (Zone Tactics) 1.0.1 — Описание и патч-ноут
+# Global War — Тактика Зоны (Zone Tactics) 1.0.2 — Описание и патч-ноут
 
 Этот документ можно использовать как подробное описание аддона и основу для патч-ноута при публикации релиза для Windows x64.
 
 ---
 
-## Кратко (основные пункты для патч-ноута 1.0.1)
+## Кратко (основные пункты для патч-ноута 1.0.2)
 
 - **Новая отрядная тактика и боевой ИИ:** единое оповещение отряда/гарнизона о контакте, роли обороны и штурма (`hold`, `move`, `cover`, `storm`), перебежки огневых групп с прикрытием и фланговые обходы при нескольких отрядах.
 - **Оценка укрытий и позиционная стрельба:** луч по статической геометрии классифицирует позиции («окно», «угол», открытая), NPC прячутся на перезарядку, выходят на линию огня и меняют позицию при обходе или попадании.
@@ -16,6 +16,23 @@
 - **Навигация, многоэтажки, гарнизоны и КПК:** исправлено проваливание NPC сквозь перекрытия на многоэтажных локациях, добавлен фильтр непроходимых «островов» графа, улучшены клики по перекрывающимся меткам в КПК и баланс/пополнение гарнизонов.
 - **Неразрушающая установка и совместимость сохранений:** аддон ставится в одну изолированную папку `addons/zonetactics/` (0 файлов в корне игры; удаление аддона = удаление этой папки) поверх чистого Global War `0.5.5 + patch1..5`, не перезаписывает ванильные файлы и не ломает кастом из Редактора фракций. Временные укрытия `gw_tactical_smart_cover` не пишутся в `.scop` — сохранения совместимы в обе стороны между аддоном и ванилой.
 - **Запуск без второго лаунчера:** распаковка в папку игры и запуск `addons\zonetactics\Start-ZT.exe` (без окна консоли) или `Start-ZT-Debug.bat` для режима со спавнером (`-dbg`).
+
+## Исправления в 1.0.2 (2026-12-23)
+
+- **Исправлен вылет при спавне псевдогиганта (`Can't find variable Run_Attack_Dist`) и скрытое UB в контроллерах мутантов:**
+  - `control_run_attack.cpp`: добавлена проверка `line_exist` для `Run_Attack_Dist` / `Run_Attack_Delay` и флаг `m_loaded` (при отсутствии ключей способность безопасно отключается).
+  - `control_jump.h` / `control_jump.cpp`: инициализированы все поля и добавлена защита `line_exist` для всех 9 ключей `jump_*` (устранено скрытое UB у кровососа, добавляющего `eControlJump` после `inherited::Load()`), а также проверки `fis_zero(cur_factor)`, валидности `motion` и `blend`.
+  - `control_rotation_jump.cpp`, `control_manager_custom.cpp`: добавлены проверки `fis_zero(m_accel)`, null `skel_animated` и невалидных анимаций.
+  - В `configs/creatures/m_giant.ltx` возвращены `Run_Attack_Dist` / `Run_Attack_Delay` для совместимости со старыми бинарниками (отсутствующая `stand_attack_run_0` по-прежнему блокируется в C++). В `m_boar.ltx` строки оставлены закомментированными для защиты непропатченных бинарников.
+- **Устранены 8× `FATAL ERROR` сталкеров (инвариант `crouch + free` в `CScriptActionWrapper`):**
+  - Исправлен порядок вызовов `set_mental_state(anim.danger)` перед `set_body_state(move.crouch)` и `set_body_state(move.standing)` перед `set_mental_state(anim.free)` в `xr_wounded.script`, `gw_zombied.script` и `xr_reach_task.script`.
+- **Устранены 11 494× ошибок `CharacterCommunity available only for InventoryOwner` и 13× `cannot access class member active_item!`:**
+  - Добавлены проверки `IsStalker(...)` / `character_community(...)` / `alife_character_community(...)` (для серверных `se_obj`) в `bind_campfire.script`, `gw_squad_combat.script`, `xr_conditions.script`, `alun_utils.script` и ещё 17 скриптах (`sr_camp`, `gm_faction_leaders`, `sim_combat_manager`, `npc_death_sound`, `dynamic_news_helper`, `xrs_facer`, `gw_zombied`, `gw_squad_tactics`, `xr_combat_ignore`, `xr_wounded`, `xr_reach_task`, `sr_light`, `xr_effects`, `gw_combat_wounds`, `xr_cover`, `xr_motivator`, `axr_npc_vs_box`).
+- **Устранены зависания движка при выходе из игры и потере фокуса окна (`TaskManager`, `device.cpp`, `x_ray.cpp`):**
+  - `src/xrCore/Threading/TaskManager.cpp` (`xrCore.dll`): в `TaskManager::~TaskManager()` флаг `shouldPause` теперь сбрасывается до `shouldStop` (а `Sleep(0)` заменён на `Sleep(1)`), в `TaskWorkerStart()` добавлены проверки `shouldStop` до ожидания и в условии цикла `shouldPause`, а при выходе поток ретранслирует `newWorkArrived.Set()` — устранён livelock при выходе из игры при потере фокуса. *(Сопутствующие правки `src/xrCore/Threading/Event.cpp` касаются только POSIX/macOS.)*
+  - `src/xrEngine/device.cpp` (`xrEngine.dll`): вызов `TaskScheduler->Pause(true)` в `CRenderDevice::OnWindowActivate()` защищён условием `if (!b_is_Active)`, поэтому режим `rs_always_active on` больше не усыпляет рабочие потоки при потере фокуса.
+  - `src/xrEngine/x_ray.cpp` (`xrEngine.dll`): в `CApplication::Run()` после `while (!SDL_QuitRequested())` перед `Device.Shutdown()` добавлено штатное закрытие `g_pGameLevel` и физического потока `CPHWorld` — устранено зависание при прямом `SDL_QUIT` (внешнее закрытие / завершение ОС). *(Для сборки Win64 1.0.2 помимо `xrGame.dll` необходимо пересобрать `xrCore.dll` и `xrEngine.dll`.)*
+- **Проверка живой симуляцией:** все **152/152** конкретных спавнимых секций мутантов из всех 17 `m_*.ltx` протестированы в живом macOS ARM64 `xr_3da` — **0** вылетов, **0** ошибок анимаций и **0** Lua-ошибок. Также пройдены **6/6** тестов стабильности и выхода: стресс-спавн через границу A-Life ID `32768` (`22244..33817`, 30/30 онлайн/бой/гибель/удаление + переключение фокуса без просадки FPS), **3/3** последовательных цикла консольного `quit` (с фокусом и без) и **2/2** прямых `SDL_QUIT` при `rs_always_active off` и неактивном окне (`shouldPause == true`) — все завершились с кодом `0` и **0** ошибок.
 
 ## Исправления в 1.0.1 (2026-12-23)
 
@@ -88,7 +105,7 @@
 - **КПК (`UIMapWnd.cpp`):** при клике по перекрывающимся меткам перебираются все метки под курсором (сначала верхняя, затем от меньшей к большей), поэтому отряд внутри аномалии снова выбирается; исправлено позиционирование всплывающего меню у нижнего края карты.
 - **Гарнизоны и доклады:** балансировка расселения гарнизонов, пополнение спокойных отрядов на своих точках (`gw_squad_refill`), живой подсчёт состава для ПДА (`gw_squad_roster`) и текстовые доклады рядовых отрядов (`gw_squad_reports`, `st_gw_squad_reports.xml`).
 - **Очистка `gm_armament.script`:** убрано навязанное улучшение снаряжения «Чистого Неба», сохранены только защиты от вылетов (`config_file_exists`, `ini:section_exist`).
-- **Метка версии:** в главном меню над версией игры добавлена отдельная янтарная строка `Тактика Зоны 1.0.1` (на английском — `Zone Tactics 1.0.1`), локализованная через `st_gw_addon_menu_badge` (`gw_zt_version.script`, `ui_main_menu.script`).
+- **Метка версии:** в главном меню над версией игры добавлена отдельная янтарная строка `Тактика Зоны 1.0.2` (на английском — `Zone Tactics 1.0.2`), локализованная через `st_gw_addon_menu_badge` (`gw_zt_version.script`, `ui_main_menu.script`).
 
 ---
 

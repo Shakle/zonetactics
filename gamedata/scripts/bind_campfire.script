@@ -152,7 +152,7 @@ function campfire_binder:update(delta)
   for oid, oinfo in pairs(smart.npc_info) do
     local ost = db.storage and db.storage[oid]
     local onpc = (ost and ost.object) or (level and type(level.object_by_id) == "function" and level.object_by_id(oid))
-    if onpc and type(onpc.alive) == "function" and onpc:alive() == true then
+    if onpc and (type(IsStalker) ~= "function" or IsStalker(onpc)) and type(onpc.alive) == "function" and onpc:alive() == true then
       local has_enemy = type(onpc.best_enemy) == "function" and onpc:best_enemy() ~= nil
       local has_danger = xr_danger and type(xr_danger.has_danger) == "function" and xr_danger.has_danger(onpc)
       if has_enemy or has_danger then

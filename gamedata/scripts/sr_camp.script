@@ -41,11 +41,12 @@ local function sync_nearby_listeners(camp)
   local added = 0
   for _, _ in pairs(camp.extra_listeners) do added = added + 1 end
   if added >= 2 then return end
+  if type(IsStalker) == "function" and not IsStalker(sole_npc) then return end
   local comm = sole_npc:character_community()
   for oid, _ in pairs(smart.npc_info) do
     if camp.npc[oid] == nil and not camp.extra_listeners[oid] then
       local onpc = db.storage[oid] and db.storage[oid].object
-      if onpc and onpc:alive() and not IsWounded(onpc) and not onpc:best_enemy() and
+      if onpc and (type(IsStalker) ~= "function" or IsStalker(onpc)) and onpc:alive() and not IsWounded(onpc) and not onpc:best_enemy() and
           not xr_meet.is_meet(onpc) and onpc:character_community() == comm and
           onpc:position():distance_to_sqr(spos) <= 484 then
         camp.extra_listeners[oid] = true
@@ -305,7 +306,7 @@ function CCampManager:set_next_state()
   for k, v in pairs(self.npc) do
     local npc = db.storage[k] and db.storage[k].object
 
-    if npc and (npc:character_community() == "monolith" or npc:character_community() == "deathsquadron") then
+    if npc and (type(IsStalker) ~= "function" or IsStalker(npc)) and (npc:character_community() == "monolith" or npc:character_community() == "deathsquadron") then
       v.state = "trans_" .. math.random(0, 1)
     else
       v.state = self.active_state
@@ -386,7 +387,7 @@ function CCampManager:register_npc(npc_id)
   local npc = db.storage[npc_id].object
 
   -- При регистрации персонажа, проверяем какие роли он может выполнять.
-  if npc:character_community() == "monolith" or npc:character_community() == "deathsquadron" then
+  if npc and (type(IsStalker) ~= "function" or IsStalker(npc)) and (npc:character_community() == "monolith" or npc:character_community() == "deathsquadron") then
     self.active_state = "trans_0"
     self.npc[npc_id] = {state = self.active_state}
     local role = self:get_npc_role(npc_id, "trans_0")

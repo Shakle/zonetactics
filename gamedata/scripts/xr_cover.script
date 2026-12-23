@@ -167,7 +167,7 @@ function action_cover:sentry_post()
     gw_squad_combat.is_urgent(self.object, time_global())
   local d2 = (self.cover_position and self.object and type(self.object.position) == "function") and
     self.cover_position:distance_to_sqr(self.object:position()) or 0
-  local human = type(self.object.character_community) ~= "function" or self.object:character_community() ~= "zombied"
+  local human = (type(IsStalker) ~= "function" or IsStalker(self.object)) and (type(self.object.character_community) ~= "function" or self.object:character_community() ~= "zombied")
   if (not urgent) and human and d2 > 12 * 12 then
     self.__cov_far_run = true
   end
@@ -312,7 +312,7 @@ function action_cover:execute()
     self.object:set_dest_level_vertex_id(self.cover_vertex_id)
     local urgent = gw_squad_combat and type(gw_squad_combat.is_urgent) == "function" and
       gw_squad_combat.is_urgent(self.object, tg)
-    local human = type(self.object.character_community) ~= "function" or self.object:character_community() ~= "zombied"
+    local human = (type(IsStalker) ~= "function" or IsStalker(self.object)) and (type(self.object.character_community) ~= "function" or self.object:character_community() ~= "zombied")
     if (not urgent) and self.look_target and human then
       if d2 > 12 * 12 then
         self.__cov_far_run = true
@@ -326,7 +326,7 @@ function action_cover:execute()
   end
   local snd = self.st.sound_idle
   if snd == nil and self.st.sector ~= nil and self:position_riched() then
-    local comm = self.object:character_community()
+    local comm = character_community(self.object)
     if comm ~= "zombied" and comm ~= "monolith" and comm ~= "deathsquadron" then
       snd = "state"
     end

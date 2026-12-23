@@ -1,6 +1,9 @@
 --возвращение озвучки смерти НПС
 
 local function npc_on_death_callback(victim)
+  if not (victim and (type(IsStalker) ~= "function" or IsStalker(victim))) then
+    return
+  end
   --в 50% случаев озвучку не воспроизводим - для разнообразия
   if math.random(0, 1) < 1 then
     return

@@ -1665,7 +1665,7 @@ function task_ignores(npc, enemy)
     local foe_ev = tactics.evidence_at and tactics.evidence_at(enemy:id()) or 0
     local foe_hot = (foe_ev > 0 and tg - foe_ev < 4500) or tactics.recently_fired(enemy, tg, 4000)
     if not foe_hot then
-      local ew = type(enemy.active_item) == "function" and enemy:active_item()
+      local ew = ((type(IsStalker) ~= "function" or IsStalker(enemy)) or (type(enemy.id) == "function" and enemy:id() == 0)) and type(enemy.active_item) == "function" and enemy:active_item()
       local ews = ew and IsWeapon(ew) and type(ew.get_state) == "function" and ew:get_state()
       foe_hot = ews == 5 or ews == 12
     end
@@ -1676,7 +1676,8 @@ function task_ignores(npc, enemy)
       local elen = edir and math.sqrt(edir.x * edir.x + edir.z * edir.z) or 0
       local facing = (tlen > 0.01 and elen > 0.01 and ((tdx * edir.x + tdz * edir.z) / (tlen * elen)) > 0.5)
       if not facing then
-        local ebe = type(enemy.best_enemy) == "function" and enemy:best_enemy()
+        local ebe = ((type(IsStalker) ~= "function" or IsStalker(enemy)) and type(enemy.best_enemy) == "function" and enemy:best_enemy()) or
+          (type(IsMonster) == "function" and IsMonster(enemy) and type(enemy.get_enemy) == "function" and enemy:get_enemy()) or nil
         if ebe and IsStalker(ebe) and npc:relation(ebe) < game_object.enemy then facing = true end
       end
       if facing then near = 58 end
@@ -8355,7 +8356,7 @@ local function can_control_fighter(npc, st)
   end
   if ((xr_conditions and type(xr_conditions.surge_started) == "function" and xr_conditions.surge_started()) or
       (psi_storm_manager and type(psi_storm_manager.is_started) == "function" and psi_storm_manager.is_started())) and
-      type(npc.character_community) == "function" and not FIGHT.surge_immuned[npc:character_community()] then
+      (type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.character_community) == "function" and not FIGHT.surge_immuned[npc:character_community()] then
     local sm = surge_manager and type(surge_manager.get_surge_manager) == "function" and surge_manager.get_surge_manager()
     if sm and type(sm.pos_in_cover) == "function" and not sm:pos_in_cover(npc:position()) then
       local ne = FIGHT.native_enemy(npc)
@@ -9753,7 +9754,7 @@ function FIGHT.finish.live_hostile_near(npc, squad, target_pos, radius, exclude_
   local r2 = (radius or 35) ^ 2
   local close_r2 = 18 * 18
   local nid = npc:id()
-  local my_fac = IsSquad(squad) and squad.player_id or (type(npc.character_community) == "function" and npc:character_community())
+  local my_fac = IsSquad(squad) and squad.player_id or ((type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.character_community) == "function" and npc:character_community())
   local has_ray = (level and type(level.ray_vision_transparency) == "function") or
     (type(ray_pick) == "function" and rq_target ~= nil)
   local eye_tgt = has_ray and at_height(target_pos, EYE_STAND) or nil
@@ -13287,7 +13288,8 @@ function FIGHT.join_line(npc, enemy, focus, nearby, r, tg, home, allow_allied)
     local same_sq = not (own_sq and other_sq and own_sq ~= other_sq)
     local allied_ok = not same_sq and allow_allied == true and
       ((type(npc.relation) == "function" and npc:relation(other) == game_object.friend) or
-        (FIGHT.mutual_friends and type(npc.character_community) == "function" and type(other.character_community) == "function" and
+        (FIGHT.mutual_friends and (type(IsStalker) ~= "function" or (IsStalker(npc) and IsStalker(other))) and
+          type(npc.character_community) == "function" and type(other.character_community) == "function" and
           FIGHT.mutual_friends(npc:character_community(), other:character_community())))
     if other:id() ~= npc:id() and (same_sq or allied_ok) and
         other:alive() and not IsWounded(other) then
@@ -22070,7 +22072,7 @@ function add_to_binder(npc, ini, scheme, section, storage, temp)
     return
   end
 
-  if not npc:alive() or npc:character_community() == "zombied" or not ENABLED or not FIGHT.roles_enabled then
+  if not npc:alive() or character_community(npc) == "zombied" or not ENABLED or not FIGHT.roles_enabled then
     manager:add_evaluator(evaid, property_evaluator_const(false))
   else
     manager:add_evaluator(evaid, evaluator_squad_combat(npc, "eva_gw_squad_combat", storage))
@@ -22135,7 +22137,7 @@ end
 --------------------------------------------------------------------------------------------------------------------
 
 local function is_zombied_npc(npc)
-  return npc and type(npc.character_community) == "function" and npc:character_community() == "zombied"
+  return npc and (type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.character_community) == "function" and npc:character_community() == "zombied"
 end
 
 local function npc_on_update(npc, st)

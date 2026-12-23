@@ -498,29 +498,29 @@ test("9. cleaned gm_armament.script removes check_csky_primary/csky_pending and 
   assert(#h.spawned == 0, "saved csky NPC must not be upgraded")
 end)
 
-test("10. gw_zt_version.script exports Zone Tactics 1.0.1 and localized menu badge", function()
+test("10. gw_zt_version.script exports Zone Tactics 1.0.2 and localized menu badge", function()
   local h = make_env()
   local v = h.load_mod("gw_zt_version.script")
   assert(v.ADDON_ID == "gw-zt")
   assert(v.NAME == "Zone Tactics", "NAME mismatch: " .. tostring(v.NAME))
-  assert(v.VERSION == "1.0.1", "VERSION mismatch: " .. tostring(v.VERSION))
+  assert(v.VERSION == "1.0.2", "VERSION mismatch: " .. tostring(v.VERSION))
   assert(v.COMPAT_GW == "0.5.5")
-  assert(v.LABEL == "Zone Tactics 1.0.1", "LABEL mismatch: " .. tostring(v.LABEL))
+  assert(v.LABEL == "Zone Tactics 1.0.2", "LABEL mismatch: " .. tostring(v.LABEL))
 
   -- Fallback without game.translate_string
-  assert(v.get_menu_label() == "Zone Tactics 1.0.1")
+  assert(v.get_menu_label() == "Zone Tactics 1.0.2")
 
   -- Fallback when key is unresolved
   h.env.game = { translate_string = function(k) return k end }
-  assert(v.get_menu_label() == "Zone Tactics 1.0.1")
+  assert(v.get_menu_label() == "Zone Tactics 1.0.2")
 
   -- Russian localization
   h.env.game = { translate_string = function(k) return k == "st_gw_addon_menu_badge" and "Тактика Зоны %s" or k end }
-  assert(v.get_menu_label() == "Тактика Зоны 1.0.1", "RU badge mismatch: " .. tostring(v.get_menu_label()))
+  assert(v.get_menu_label() == "Тактика Зоны 1.0.2", "RU badge mismatch: " .. tostring(v.get_menu_label()))
 
   -- English localization
   h.env.game = { translate_string = function(k) return k == "st_gw_addon_menu_badge" and "Zone Tactics %s" or k end }
-  assert(v.get_menu_label() == "Zone Tactics 1.0.1", "EN badge mismatch: " .. tostring(v.get_menu_label()))
+  assert(v.get_menu_label() == "Zone Tactics 1.0.2", "EN badge mismatch: " .. tostring(v.get_menu_label()))
 
   h.env.game = nil
   v.on_game_start()
@@ -619,21 +619,300 @@ test("13. keep_vanilla_loot=false leaves script-granted medkit in corpse loot", 
   assert(h.server_objects[granted_id] ~= nil, "granted medkit must stay when keep_vanilla_loot=false")
 end)
 
-test("14. m_boar.ltx and m_giant.ltx disable broken Run_Attack_* and boar avoids missing critical_hit_torso_0", function()
+test("14. m_giant.ltx restores Run_Attack_* for constructor compat and m_boar.ltx disables broken Run_Attack_* / critical_hit_torso_0", function()
   local creatures_dir = scripts_dir .. "/../configs/creatures"
-  for _, fname in ipairs({ "m_boar.ltx", "m_giant.ltx" }) do
-    local txt = read_file(creatures_dir .. "/" .. fname)
-    for line in (txt .. "\n"):gmatch("([^\n]*)\n") do
-      local code = line:match("^([^;]*)") or ""
-      assert(not code:match("^%s*Run_Attack_Dist%s*="), fname .. " must not have active Run_Attack_Dist: " .. line)
-      assert(not code:match("^%s*Run_Attack_Delay%s*="), fname .. " must not have active Run_Attack_Delay: " .. line)
-    end
+  local giant_txt = read_file(creatures_dir .. "/m_giant.ltx")
+  local giant_has_dist, giant_has_delay = false, false
+  for line in (giant_txt .. "\n"):gmatch("([^\n]*)\n") do
+    local code = line:match("^([^;]*)") or ""
+    if code:match("^%s*Run_Attack_Dist%s*=") then giant_has_dist = true end
+    if code:match("^%s*Run_Attack_Delay%s*=") then giant_has_delay = true end
   end
+  assert(giant_has_dist and giant_has_delay, "m_giant.ltx must define Run_Attack_Dist and Run_Attack_Delay for older binaries")
+
   local boar_txt = read_file(creatures_dir .. "/m_boar.ltx")
   for line in (boar_txt .. "\n"):gmatch("([^\n]*)\n") do
     local code = line:match("^([^;]*)") or ""
+    assert(not code:match("^%s*Run_Attack_Dist%s*="), "m_boar.ltx must not have active Run_Attack_Dist: " .. line)
+    assert(not code:match("^%s*Run_Attack_Delay%s*="), "m_boar.ltx must not have active Run_Attack_Delay: " .. line)
     assert(not code:find("critical_hit_torso_0", 1, true), "m_boar.ltx must not reference missing critical_hit_torso_0: " .. line)
   end
+end)
+
+local function make_strict_stalker(body, mental)
+  local move = { standing = 0, crouch = 1, walk = 0, run = 1, stand = 2, line = 0 }
+  local anim = { free = 0, danger = 1, panic = 2 }
+  local state = { body = body or move.standing, mental = mental or anim.free }
+  local npc = {
+    _id = 42,
+    id = function(self) return self._id end,
+    alive = function() return true end,
+    clsid = function() return 1 end,
+    is_talking = function() return false end,
+    mental_state = function() return state.mental end,
+    body_state = function() return state.body end,
+    target_mental_state = function() return state.mental end,
+    target_body_state = function() return state.body end,
+    set_body_state = function(_, b)
+      if b == move.crouch and state.mental == anim.free then
+        error("FATAL: set_body_state(crouch) while mental_state == free")
+      end
+      state.body = b
+    end,
+    set_mental_state = function(_, m)
+      if m == anim.free and state.body == move.crouch then
+        error("FATAL: set_mental_state(free) while body_state == crouch")
+      end
+      state.mental = m
+    end,
+    set_movement_type = function() end,
+    set_desired_position = function() end,
+    set_desired_direction = function() end,
+    set_sight = function() end,
+    set_path_type = function() end,
+    position = function() return { x = 0, y = 0, z = 0, distance_to_sqr = function() return 100 end } end,
+    direction = function() return { x = 0, y = 0, z = 1 } end,
+    level_vertex_id = function() return 10 end,
+    best_weapon = function() return nil end,
+    active_item = function() return nil end,
+    character_community = function() return "stalker" end,
+    section = function() return "sim_default_stalker_0" end,
+  }
+  return npc, state, move, anim
+end
+
+local function make_strict_mutant(id)
+  return {
+    _id = id or 777,
+    id = function(self) return self._id end,
+    clsid = function() return 99 end,
+    alive = function() return true end,
+    section = function() return "boar_normal" end,
+    name = function() return "boar_normal_777" end,
+    position = function() return { x = 0, y = 0, z = 0, distance_to = function() return 5 end, distance_to_sqr = function() return 25 end } end,
+    character_community = function() error("CharacterCommunity available only for InventoryOwner") end,
+    active_item = function() error("cannot access class member active_item!") end,
+    best_weapon = function() error("cannot access class member best_weapon!") end,
+    best_enemy = function() error("cannot access class member best_enemy!") end,
+  }
+end
+
+test("15. set_body_state/set_mental_state ordering never violates crouch+free invariant", function()
+  local rt_src = read_file(scripts_dir .. "/xr_reach_task.script")
+  local single_body = assert(rt_src:match("(function action_reach_task_location:single_execute%(se_obj%).-\nend)"))
+  local ap_body = assert(rt_src:match("(local function attack_pace%(npc, crouch, squad, keep_danger%).-\nend)"))
+
+  -- Exercise single_execute starting from (crouch, danger)
+  do
+    local npc, st, move, anim = make_strict_stalker(1, 1)
+    local env = setmetatable({
+      move = move, anim = anim, MAX_COUNT_ID_SIZE = 65535,
+      action_reach_task_location = {},
+      alife_object = function() return nil end,
+    }, { __index = _G })
+    local fn = assert(loadstring(single_body, "single_execute"))
+    setfenv(fn, env)
+    fn()
+    env.action_reach_task_location.single_execute({ object = npc }, {})
+    assert(st.body == move.standing and st.mental == anim.free, "single_execute must transition standing then free")
+  end
+
+  -- Exercise attack_pace for both crouch=true from (standing,free) and crouch=false from (crouch,danger)
+  do
+    local npc, st, move, anim = make_strict_stalker(0, 0)
+    local env = setmetatable({
+      move = move, anim = anim, time_global = function() return 1000 end,
+      uncrouch_until = {}, math = math, type = type, level = nil,
+      gw_squad_combat = nil,
+    }, { __index = _G })
+    local fn = assert(loadstring(ap_body .. "\nreturn attack_pace", "attack_pace"))
+    setfenv(fn, env)
+    local attack_pace = fn()
+    attack_pace(npc, true, nil, false)
+    assert(st.mental == anim.danger and st.body == move.crouch, "attack_pace(crouch=true) must set danger before crouch")
+    attack_pace(npc, false, nil, false)
+    assert(st.body == move.standing and st.mental == anim.free, "attack_pace(crouch=false) must set standing before free")
+  end
+
+  -- Static check: no script may call set_body_state(move.crouch) before set_mental_state(anim.danger)
+  for _, spec in ipairs({
+    { file = "xr_wounded.script", bad = "set_body_state%(move%.crouch%) end\n  if type%(npc%.set_mental_state%)" },
+    { file = "gw_zombied.script", bad = "set_body_state%(move%.crouch%) end\n%s*if type%(npc%.set_mental_state%)" },
+    { file = "xr_reach_task.script", bad = "set_body_state%(move%.crouch%)\n%s*npc:set_mental_state%(anim%.danger%)" },
+  }) do
+    local src = read_file(scripts_dir .. "/" .. spec.file)
+    assert(not src:find(spec.bad), spec.file .. " still sets crouch before danger")
+  end
+
+  -- Verify xr_reach_task.script gather crouch has set_mental_state(anim.danger) immediately before it
+  assert(rt_src:find("npc:set_mental_state%(anim%.danger%)\n%s*npc:set_body_state%(move%.crouch%)\n%s*npc:set_sight%(look%.direction, approach%.dir%)"),
+    "xr_reach_task.script gather crouch must set danger immediately before crouch")
+end)
+
+test("16. bind_campfire.script ignores mutants in smart.npc_info and lights campfire for peaceful stalker", function()
+  local now = 10000
+  local turned_on = false
+  local mutant = make_strict_mutant(501)
+  local stalker = make_strict_stalker(0, 0)
+  stalker._id = 502
+  stalker.best_enemy = function() return nil end
+  stalker.clsid = function() return 1 end
+  stalker.name = function() return "sim_default_stalker_502" end
+
+  local env = setmetatable({
+    time_global = function() return now end,
+    IsStalker = function(o) return o and o:clsid() == 1 end,
+    IsWounded = function() return false end,
+    get_object_story_id = function() return nil end,
+    xr_conditions = { surge_started = function() return false end },
+    xr_danger = { has_danger = function() return false end },
+    db = {
+      storage = {
+        [501] = { object = mutant },
+        [502] = { object = stalker },
+      },
+      campfire_table_by_smart_names = {},
+    },
+    SIMBOARD = {
+      smarts_by_names = {
+        test_smart = {
+          npc_info = {
+            [501] = {},
+            [502] = {},
+          },
+        },
+      },
+    },
+    class = function()
+      return function(name)
+        return setmetatable({}, { __index = function() return function() end end })
+      end
+    end,
+    object_binder = { update = function() end, net_destroy = function() end },
+    level = nil,
+  }, { __index = _G })
+  -- Provide a real Luabind-style class("name")(base) stub that registers the global class table.
+  env.class = function(name)
+    return function()
+      local cls = {}
+      cls.__index = cls
+      env[name] = cls
+      return cls
+    end
+  end
+
+  local src = read_file(scripts_dir .. "/bind_campfire.script")
+  local fn = assert(loadstring(src, "bind_campfire.script"))
+  setfenv(fn, env)
+  fn()
+
+  local self = {
+    smart_name = "test_smart",
+    campfire = {
+      is_on = function() return turned_on end,
+      turn_on = function() turned_on = true end,
+    },
+  }
+  env.campfire_binder.update(self, 16)
+  assert(self.__peaceful_since == 10000, "peaceful stalker must start campfire timer despite mutant in smart.npc_info")
+  now = 40000
+  env.campfire_binder.update(self, 16)
+  assert(turned_on == true, "campfire must turn on after 25s peaceful wait with mutant also in smart.npc_info")
+end)
+
+test("17. mutant objects are safe in alun_utils.is_trader, npc_death_sound, dynamic_news_helper.GetWeaponClass", function()
+  local mutant = make_strict_mutant(801)
+  local clsid_tbl = { script_stalker = 1, script_actor = 2, script_trader = 3, trader = 4 }
+  local is_stalker = function(o, c)
+    c = c or (o and o:clsid())
+    return c == clsid_tbl.script_stalker or c == clsid_tbl.script_actor
+  end
+
+  -- alun_utils.is_trader
+  do
+    local src = read_file(scripts_dir .. "/alun_utils.script")
+    local body = assert(src:match("(function is_trader%(%.%.%.%).-\nend)"))
+    local env = setmetatable({ clsid = clsid_tbl, IsStalker = is_stalker, db = { storage = {} } }, { __index = _G })
+    local fn = assert(loadstring(body .. "\nreturn is_trader", "is_trader"))
+    setfenv(fn, env)
+    local is_trader = fn()
+    assert(is_trader(mutant) == false, "is_trader(mutant) must return false without calling character_community")
+    assert(is_trader(nil) == false, "is_trader(nil) must return false")
+  end
+
+  -- npc_death_sound.npc_on_death_callback
+  do
+    local src = read_file(scripts_dir .. "/npc_death_sound.script")
+    local env = setmetatable({
+      IsStalker = is_stalker,
+      math = { random = function() return 1 end },
+      db = { actor = { position = function() return { distance_to = function() return 5 end } end } },
+      RegisterScriptCallback = function() end,
+    }, { __index = _G })
+    local cb
+    env.RegisterScriptCallback = function(name, f) if name == "npc_on_death_callback" then cb = f end end
+    local fn = assert(loadstring(src, "npc_death_sound.script"))
+    setfenv(fn, env)
+    fn()
+    env.on_game_start()
+    cb(mutant) -- must not throw
+  end
+
+  -- dynamic_news_helper.GetWeaponClass
+  do
+    local src = read_file(scripts_dir .. "/dynamic_news_helper.script")
+    local body = assert(src:match("(function GetWeaponClass%(obj%).-\nend)"))
+    local env = setmetatable({ IsStalker = is_stalker }, { __index = _G })
+    local fn = assert(loadstring(body .. "\nreturn GetWeaponClass", "GetWeaponClass"))
+    setfenv(fn, env)
+    local GetWeaponClass = fn()
+    assert(GetWeaponClass(mutant) == 1, "GetWeaponClass(mutant) must return 1 without calling active_item")
+  end
+end)
+
+test("18. regression guards present for active_item and character_community on mutant-reachable paths", function()
+  local gsc = read_file(scripts_dir .. "/gw_squad_combat.script")
+  assert(gsc:find("IsStalker%(enemy%)%) or %(type%(enemy%.id%) == \"function\" and enemy:id%(%) == 0%)%) and type%(enemy%.active_item%) == \"function\" and enemy:active_item%(%)"),
+    "gw_squad_combat.script:1668 must guard enemy:active_item()")
+  assert(gsc:find("local function is_zombied_npc%(npc%)\n  return npc and %(type%(IsStalker%) ~= \"function\" or IsStalker%(npc%)%)"),
+    "gw_squad_combat.script is_zombied_npc must guard with IsStalker")
+
+  local xci = read_file(scripts_dir .. "/xr_combat_ignore.script")
+  assert(xci:find("hostage_list%[ene_id%] and\n%s*%(IsWounded%(enemy%) or not %(%(%(type%(IsStalker%) ~= \"function\" or IsStalker%(enemy%)%) or ene_id == 0%) and type%(enemy%.active_item%) == \"function\" and enemy:active_item%(%)%)%)"),
+    "xr_combat_ignore.script:317 must guard enemy:active_item()")
+
+  local sr = read_file(scripts_dir .. "/sr_camp.script")
+  assert(sr:find("if type%(IsStalker%) == \"function\" and not IsStalker%(sole_npc%) then return end"),
+    "sr_camp.script must guard sole_npc with IsStalker")
+
+  for _, f in ipairs({ "gm_faction_leaders.script", "sim_combat_manager.script" }) do
+    local s = read_file(scripts_dir .. "/" .. f)
+    assert(s:find("IsStalker%(obj%) or %(type%(obj%.id%) == \"function\" and obj:id%(%) == 0%)"),
+      f .. " object_character_community must guard with IsStalker")
+  end
+
+  local xrc = read_file(scripts_dir .. "/xr_conditions.script")
+  assert(not xrc:find("npc_info%.se_obj:character_community%(%)"),
+    "xr_conditions.script must not call npc_info.se_obj:character_community() directly")
+  assert(not xrc:find("[^%w_]character_community%(npc_info%.se_obj%)"),
+    "xr_conditions.script must use alife_character_community(npc_info.se_obj) for server objects")
+  assert(not xrc:find("se_obj:character_community%(%)"),
+    "xr_conditions.script must not call se_obj:character_community() on server objects")
+  assert(xrc:find("alife_character_community%(npc_info%.se_obj%) ~= p%[2%]"),
+    "xr_conditions.script is_only_community_on_jobs must use alife_character_community")
+  assert(xrc:find("alife_character_community%(npc_info%.se_obj%) == p%[2%]"),
+    "xr_conditions.script is_community_on_jobs must use alife_character_community")
+  local arriving_hits = 0
+  for _ in xrc:gmatch("alife_character_community%(se_obj%) == p%[2%]") do arriving_hits = arriving_hits + 1 end
+  assert(arriving_hits == 2, "xr_conditions.script arriving checks must both use alife_character_community (got " .. arriving_hits .. ")")
+
+  local xf = read_file(scripts_dir .. "/xrs_facer.script")
+  assert(xf:find("local function is_zombied_npc%(npc%)\n  return npc ~= nil and %(type%(IsStalker%) ~= \"function\" or IsStalker%(npc%)%)"),
+    "xrs_facer.script is_zombied_npc must guard with IsStalker")
+
+  local gz = read_file(scripts_dir .. "/gw_zombied.script")
+  assert(gz:find("local function is_zombied_comm%(npc%)\n  if not %(npc and %(type%(IsStalker%) ~= \"function\" or IsStalker%(npc%)%)"),
+    "gw_zombied.script is_zombied_comm must guard with IsStalker")
 end)
 
 print("ALL GW ZT ADDON TESTS PASSED (" .. passed .. " cases)")
