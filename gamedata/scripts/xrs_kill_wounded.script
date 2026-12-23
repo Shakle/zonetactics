@@ -219,7 +219,7 @@ local function is_zombied_target(vo)
   if gw_zombied and type(gw_zombied.is_rising) == "function" and gw_zombied.is_rising(vo) == true then
     return true
   end
-  return type(vo.character_community) == "function" and vo:character_community() == "zombied"
+  return IsStalker(vo) and type(vo.character_community) == "function" and vo:character_community() == "zombied"
 end
 
 local function has_standing_enemy_threat(npc)

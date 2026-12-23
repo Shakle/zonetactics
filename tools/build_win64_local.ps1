@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$EngineSrc = "",
     [string]$WorkDir = "C:\gw-build\engine-src",
     [string]$OutDir = "C:\gw-build\win64-bin",
@@ -176,7 +176,7 @@ try {
         Write-Host "Copied to: $CopyOutTo"
     }
     Write-Host ""
-    Write-Host "Next step on macOS to pack GW-ZT-1.0.0-win64.zip:"
+    Write-Host "Next step on macOS to pack GW-ZT-1.0.1-win64.zip:"
     Write-Host '  /opt/homebrew/bin/python3.14 "/Volumes/WD 512GB/gw-alt-ai-addon/tools/build_release.py" --win-bin-dir "/Volumes/WD 512GB/gw-alt-ai-addon/win64-bin" --macos-bin "/Volumes/WD 512GB/Global-War-Mac/macos-native/prebuilt/bin/xr_3da"'
 }
 finally {

@@ -413,7 +413,7 @@ LAG.check_stall_detour = function(npc, st, squad, dest_vid, tg)
     st._stall_detour_vid, st._stall_detour_until, st._stall_detour_pos, st._stall_detour_at = nil, nil, nil, nil
     return false
   end
-  if game_object and game_object.game_path and type(npc.path_type) == "function" and
+  if game_object and game_object.game_path and IsStalker(npc) and type(npc.path_type) == "function" and
       npc:path_type() == game_object.game_path then
     st._stall_detour_vid, st._stall_detour_until, st._stall_detour_pos, st._stall_detour_at = nil, nil, nil, nil
     return false
@@ -979,7 +979,7 @@ local function set_task_destination(npc, target, caller)
         uncrouch_until[gp_key] = gs
       end
       local on_game_path = game_object and game_object.game_path and
-        type(npc.path_type) == "function" and npc:path_type() == game_object.game_path
+        IsStalker(npc) and type(npc.path_type) == "function" and npc:path_type() == game_object.game_path
       if path_failed and on_game_path and tg_dest >= (gs.gp_retry_until or 0) then
         gs.gp_fail_since = gs.gp_fail_since or tg_dest
         if tg_dest - gs.gp_fail_since >= 2000 then

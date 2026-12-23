@@ -1459,7 +1459,7 @@ function step(npc, r, enemy, focus, tg, options)
       if not why then
         if (not post_close and (options.pinned or r.cover_bound) and gw_squad_tactics.recently_fired(npc, tg) and
               not has_support(npc, enemy, focus, tg)) or
-            (not post_close and npc:see(enemy) and type(enemy.character_community) == "function" and
+            (not post_close and npc:see(enemy) and IsStalker(enemy) and type(enemy.character_community) == "function" and
               enemy:character_community() == "zombied" and
               npc:position():distance_to_sqr(enemy:position()) < 22 ^ 2 and
               gw_squad_tactics.recently_fired(npc, tg)) then
@@ -1667,7 +1667,7 @@ function step(npc, r, enemy, focus, tg, options)
       -- Пока остальные перебегают, работающий стрелок продолжает прикрытие.
       local last_coverer = gw_squad_tactics.recently_fired(npc, tg) and not has_support(npc, enemy, focus, tg)
       local zomb_sustain = sees and ready and not gw_squad_tactics.under_fire(id, tg) and
-        type(enemy.character_community) == "function" and enemy:character_community() == "zombied"
+        IsStalker(enemy) and type(enemy.character_community) == "function" and enemy:character_community() == "zombied"
       if not u.phase_round_at and ready and safe and u.applied == "fire" and tg >= (u.safe_until or 0) then
         -- Не уйти за стену прежде первой очереди. Если огонь так и не начнётся,
         -- ограниченные часы no_fire_ms отпустят бойца в обычную схему.

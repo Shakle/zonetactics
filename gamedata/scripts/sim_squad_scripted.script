@@ -492,7 +492,7 @@ function sim_squad_scripted:update()
       local npc = st and st.object
       if npc then
         local on_game_path = game_object and game_object.game_path and
-          type(npc.path_type) == "function" and npc:path_type() == game_object.game_path
+          IsStalker(npc) and type(npc.path_type) == "function" and npc:path_type() == game_object.game_path
         local reach_st = st.reach_task_location
         local in_combat = (type(npc.best_enemy) == "function" and npc:best_enemy() ~= nil) or
           (gw_squad_combat and type(gw_squad_combat.fighting_now) == "function" and gw_squad_combat.fighting_now(npc) == true)

@@ -1120,7 +1120,7 @@ function npc_in_cover(npc)
       if obj then
         --				rx_ai.printf("npc_in_cover[%s]:add enemy[%s]",npc:character_name(),obj:name())
         if (IsStalker(obj) and npc:relation(obj) == game_object.enemy and obj:alive()) then
-          if (obj:id() ~= 0 or not obj:wounded()) then
+          if (obj:id() == 0 or not obj:wounded()) then
             enemies[#enemies+1] = obj
           end
         elseif (IsMonster(obj) and npc:relation(obj) == game_object.enemy and obj:alive()) then
@@ -1135,7 +1135,7 @@ function npc_in_cover(npc)
       if not tt[id] then
         if obj then
           if (IsStalker(obj) and npc:relation(obj) == game_object.enemy and obj:alive()) then
-            if (obj:id() ~= 0 or not obj:wounded()) then
+            if (obj:id() == 0 or not obj:wounded()) then
               enemies[#enemies+1] = obj
             end
           elseif (IsMonster(obj) and npc:relation(obj) == game_object.enemy and obj:alive()) then

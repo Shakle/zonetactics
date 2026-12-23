@@ -1841,10 +1841,10 @@ end
 -- считает раненым) - враг для всех.
 function wounded_taken(npc, enemy, for_finish)
   -- is_enemy зовётся очень часто: сначала дешёвый флаг движка (xr_wounded ставит его на время ранения)
-  if not ENABLED or not (type(enemy.wounded) == "function" and enemy:wounded() and IsWounded(enemy)) or is_companion(npc) then return false end
+  if not ENABLED or not (IsStalker(enemy) and enemy:id() ~= 0 and type(enemy.wounded) == "function" and enemy:wounded() and IsWounded(enemy)) or is_companion(npc) then return false end
   if not npc or (type(npc.alive) == "function" and not npc:alive()) or
       (type(IsWounded) == "function" and IsWounded(npc)) or
-      (type(npc.wounded) == "function" and npc:wounded()) then
+      (IsStalker(npc) and npc:id() ~= 0 and type(npc.wounded) == "function" and npc:wounded()) then
     return true
   end
   -- Native combat and the legacy wounded scheme must not pursue beyond a defensive point.

@@ -120,8 +120,8 @@ MaxAttackDist                                       = 4.0
 as_min_dist                                         = 1.6
 as_step                                             = 0.5
 
-Run_Attack_Dist                                     = 4.0,		6.0
-Run_Attack_Delay                                    = 1000,		3000
+;Run_Attack_Dist                                     = 4.0,		6.0  ; disabled in ZT 1.0.1: stand_attack_run_0 is missing in mutant_boar*_animation.omf (boar uses aom_animation_left/right)
+;Run_Attack_Delay                                    = 1000,		3000
 
 Melee_Rotation_Factor                               = 2.2
 
@@ -236,10 +236,10 @@ critical_wound_decrease_quant                       = 0.
 critical_wound_anim_head                            = critical_hit_head_0
 critical_wound_bones_head                           = boar_critical_wound_bones_head
 
-critical_wound_anim_torso                           = critical_hit_torso_0
+critical_wound_anim_torso                           = critical_hit_head_0
 critical_wound_bones_torso                          = boar_critical_wound_bones_torso
 
-critical_wound_anim_legs                            = critical_hit_torso_0
+critical_wound_anim_legs                            = critical_hit_head_0
 critical_wound_bones_legs                           = boar_critical_wound_bones_legs
 
 ;------------------------------------------------------------------------

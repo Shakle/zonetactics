@@ -356,7 +356,7 @@ local function object(id)
 end
 
 local function is_zombied_obj(e)
-  return e ~= nil and type(e.character_community) == "function" and e:character_community() == "zombied"
+  return e ~= nil and IsStalker(e) and type(e.character_community) == "function" and e:character_community() == "zombied"
 end
 
 local function flat_unit(a, b)
@@ -1244,7 +1244,7 @@ function target(npc, r, allowed, max_range)
         (not allowed or allowed(npc, fallen)) and npc:see(fallen) then
       local is_ris = (rising_f ~= nil and fallen:id() == rising_f:id()) or
         (gw_zombied ~= nil and type(gw_zombied.is_rising) == "function" and gw_zombied.is_rising(fallen) == true)
-      local is_zomb_down = is_ris or (type(fallen.character_community) == "function" and fallen:character_community() == "zombied")
+      local is_zomb_down = is_ris or (IsStalker(fallen) and type(fallen.character_community) == "function" and fallen:character_community() == "zombied")
       local rising_urgent = is_ris and not under_fire(npc:id(), tg) and
         from:distance_to_sqr(fallen:position()) <= 13 ^ 2 and
         not (focus and npc:see(focus) and from:distance_to_sqr(focus:position()) <= 26 ^ 2) and

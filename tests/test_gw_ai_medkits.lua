@@ -498,29 +498,29 @@ test("9. cleaned gm_armament.script removes check_csky_primary/csky_pending and 
   assert(#h.spawned == 0, "saved csky NPC must not be upgraded")
 end)
 
-test("10. gw_zt_version.script exports Zone Tactics 1.0.0 and localized menu badge", function()
+test("10. gw_zt_version.script exports Zone Tactics 1.0.1 and localized menu badge", function()
   local h = make_env()
   local v = h.load_mod("gw_zt_version.script")
   assert(v.ADDON_ID == "gw-zt")
   assert(v.NAME == "Zone Tactics", "NAME mismatch: " .. tostring(v.NAME))
-  assert(v.VERSION == "1.0.0", "VERSION mismatch: " .. tostring(v.VERSION))
+  assert(v.VERSION == "1.0.1", "VERSION mismatch: " .. tostring(v.VERSION))
   assert(v.COMPAT_GW == "0.5.5")
-  assert(v.LABEL == "Zone Tactics 1.0.0", "LABEL mismatch: " .. tostring(v.LABEL))
+  assert(v.LABEL == "Zone Tactics 1.0.1", "LABEL mismatch: " .. tostring(v.LABEL))
 
   -- Fallback without game.translate_string
-  assert(v.get_menu_label() == "Zone Tactics 1.0.0")
+  assert(v.get_menu_label() == "Zone Tactics 1.0.1")
 
   -- Fallback when key is unresolved
   h.env.game = { translate_string = function(k) return k end }
-  assert(v.get_menu_label() == "Zone Tactics 1.0.0")
+  assert(v.get_menu_label() == "Zone Tactics 1.0.1")
 
   -- Russian localization
   h.env.game = { translate_string = function(k) return k == "st_gw_addon_menu_badge" and "Тактика Зоны %s" or k end }
-  assert(v.get_menu_label() == "Тактика Зоны 1.0.0", "RU badge mismatch: " .. tostring(v.get_menu_label()))
+  assert(v.get_menu_label() == "Тактика Зоны 1.0.1", "RU badge mismatch: " .. tostring(v.get_menu_label()))
 
   -- English localization
   h.env.game = { translate_string = function(k) return k == "st_gw_addon_menu_badge" and "Zone Tactics %s" or k end }
-  assert(v.get_menu_label() == "Zone Tactics 1.0.0", "EN badge mismatch: " .. tostring(v.get_menu_label()))
+  assert(v.get_menu_label() == "Zone Tactics 1.0.1", "EN badge mismatch: " .. tostring(v.get_menu_label()))
 
   h.env.game = nil
   v.on_game_start()
@@ -617,6 +617,23 @@ test("13. keep_vanilla_loot=false leaves script-granted medkit in corpse loot", 
   h.emit("npc_on_death_callback", npc)
   assert(#h.released_ids == 0, "must not release when keep_vanilla_loot=false")
   assert(h.server_objects[granted_id] ~= nil, "granted medkit must stay when keep_vanilla_loot=false")
+end)
+
+test("14. m_boar.ltx and m_giant.ltx disable broken Run_Attack_* and boar avoids missing critical_hit_torso_0", function()
+  local creatures_dir = scripts_dir .. "/../configs/creatures"
+  for _, fname in ipairs({ "m_boar.ltx", "m_giant.ltx" }) do
+    local txt = read_file(creatures_dir .. "/" .. fname)
+    for line in (txt .. "\n"):gmatch("([^\n]*)\n") do
+      local code = line:match("^([^;]*)") or ""
+      assert(not code:match("^%s*Run_Attack_Dist%s*="), fname .. " must not have active Run_Attack_Dist: " .. line)
+      assert(not code:match("^%s*Run_Attack_Delay%s*="), fname .. " must not have active Run_Attack_Delay: " .. line)
+    end
+  end
+  local boar_txt = read_file(creatures_dir .. "/m_boar.ltx")
+  for line in (boar_txt .. "\n"):gmatch("([^\n]*)\n") do
+    local code = line:match("^([^;]*)") or ""
+    assert(not code:find("critical_hit_torso_0", 1, true), "m_boar.ltx must not reference missing critical_hit_torso_0: " .. line)
+  end
 end)
 
 print("ALL GW ZT ADDON TESTS PASSED (" .. passed .. " cases)")
