@@ -51,6 +51,75 @@ unique_check_timers = {}
 unique_check_next_update = {}
 
 smart_owners = {}
+local post_load_pending = false
+local post_load_settle_until = nil
+local post_load_await_brain_init = false
+local unique_timers_need_sanitize = false
+local POST_LOAD_SETTLE_MS = 5000
+
+local function is_precache_active()
+  if type(device) ~= "function" then
+    return false
+  end
+  local ok, dev = pcall(device)
+  return ok and dev ~= nil and type(dev.precache_frame) == "number" and dev.precache_frame > 0
+end
+
+local function in_post_load_settle()
+  if is_precache_active() then
+    return true
+  end
+  if post_load_pending then
+    return true
+  end
+  if post_load_settle_until ~= nil then
+    local tg = type(time_global) == "function" and time_global() or nil
+    if type(tg) == "number" and tg < post_load_settle_until and (post_load_settle_until - tg) <= POST_LOAD_SETTLE_MS * 2 then
+      return true
+    end
+    post_load_settle_until = nil
+  end
+  return false
+end
+
+function reset_post_load_state()
+  post_load_pending = true
+  post_load_settle_until = nil
+  post_load_await_brain_init = true
+end
+
+function sanitize_unique_timers(now)
+  if not unique_timers_need_sanitize then
+    return 0
+  end
+  if not (utils and type(utils.sanitize_timer_map) == "function") then
+    unique_timers_need_sanitize = false
+    return 0
+  end
+  local ref = now or (game and type(game.get_game_time) == "function" and game.get_game_time())
+  if not ref then
+    return 0
+  end
+  local clamped
+  unique_check_timers, clamped = utils.sanitize_timer_map(unique_check_timers, ref)
+  unique_timers_need_sanitize = false
+  if clamped > 0 and type(printf) == "function" then
+    printf("[sim_timers] sanitized %d future unique_check_timers entries after load", clamped)
+  end
+  return clamped
+end
+
+function mark_post_load_ready(now)
+  sanitize_unique_timers(now)
+  if sim_brain and type(sim_brain.sanitize_loaded_timers) == "function" then
+    sim_brain.sanitize_loaded_timers(now)
+  end
+  if post_load_pending then
+    post_load_pending = false
+    local tg = type(time_global) == "function" and time_global() or nil
+    post_load_settle_until = type(tg) == "number" and (tg + POST_LOAD_SETTLE_MS) or nil
+  end
+end
 -- UI selection data for dialog system. Types: smarts, levels
 selected_item = nil
 items_type = nil
@@ -577,8 +646,6 @@ function smart_terrain_on_update(smart)
     end
   end
 
-  check_owner(smart)
-
   if not smart.target_smarts then
     smart.target_smarts = {}
   end
@@ -586,6 +653,12 @@ function smart_terrain_on_update(smart)
   if not smart.target_smart_count then
     smart.target_smart_count = 0
   end
+
+  if in_post_load_settle() then
+    return
+  end
+
+  check_owner(smart)
 
   if not sim_brain.initialized then
     return
@@ -653,6 +726,9 @@ function smart_terrain_on_update(smart)
 end
 
 function try_to_respawn_faction(smart)
+  if in_post_load_settle() then
+    return
+  end
   if not (respawn_timers[smart.id]) then
     respawn_timers[smart.id] = game.get_game_time()
     respawn_next_update[smart.id] = 200
@@ -746,6 +822,58 @@ local function any_squad_near_point(smart, radius_sqr, matches)
   return scan(by_level and by_level[smart_level])
 end
 
+local function is_neighbor_smart_squad(squad, smart, distance)
+  local core_r = math.max(tonumber(smart.arrive_dist) or 26, 26)
+  local other_id = (squad.smart_id and squad.smart_id ~= smart.id and squad.smart_id) or
+    (squad.assigned_target_id and squad.assigned_target_id ~= smart.id and squad.assigned_target_id) or nil
+  if not other_id then
+    return false
+  end
+  local other_smart = alife_object(other_id)
+  if not (IsSmart(other_smart) and other_smart.position and squad.position) then
+    return false
+  end
+  local other_dist = squad.position:distance_to_sqr(other_smart.position)
+  local is_established = squad.current_action == 1 or
+    (sim_squad and sim_squad.holds_post and sim_squad.holds_post(squad, other_smart))
+  local neighbor_non_attacker = distance > core_r * core_r and squad.assigned_target_id ~= smart.id
+  if (is_established or neighbor_non_attacker) and other_dist < distance then
+    return true
+  end
+  if distance > (is_established and 20 or core_r) ^ 2 and
+      (is_established or squad.assigned_target_id ~= smart.id) and
+      (isBase(other_smart) or (other_smart.props and (other_smart.props.combat_settlement or 0) > 0)) and
+      other_dist <= point_presence_radius_sqr(other_smart) then
+    return true
+  end
+  return false
+end
+
+local function is_service_squad(squad)
+  if not squad then
+    return false
+  end
+  if IsUniqSquadExcludeLeader and IsUniqSquadExcludeLeader(squad) then
+    return true
+  end
+  if IsUniqSquad and IsUniqSquad(squad) and not (IsLeaderSquad and IsLeaderSquad(squad)) then
+    return true
+  end
+  local sec = type(squad.section_name) == "function" and squad:section_name() or ""
+  if sec == "" and type(squad.name) == "function" then
+    sec = squad:name() or ""
+  end
+  if sec ~= "" then
+    if sec:find("_trader", 1, true) or sec:find("_mechanic", 1, true) or
+        sec:find("_barmen", 1, true) or sec:find("_medik", 1, true) or
+        sec:find("_medic", 1, true) or sec:find("_doctor", 1, true) or
+        sec:find("_explorer", 1, true) or sec:find("_unik", 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
 function hostile_squad_at_point(smart, faction, radius_sqr)
   return any_squad_near_point(smart, radius_sqr, function(squad, distance)
     if not (game_relations.is_factions_enemies(squad:get_squad_community(), faction) and
@@ -766,57 +894,58 @@ function hostile_squad_at_point(smart, faction, radius_sqr)
       return true
     end
     if distance <= 45 * 45 then
-      local core_r = math.max(tonumber(smart.arrive_dist) or 26, 26)
-      local other_id = (squad.smart_id and squad.smart_id ~= smart.id and squad.smart_id) or
-        (squad.assigned_target_id and squad.assigned_target_id ~= smart.id and squad.assigned_target_id) or nil
-      if other_id then
-        local other_smart = alife_object(other_id)
-        if IsSmart(other_smart) and other_smart.position and squad.position then
-          local other_dist = squad.position:distance_to_sqr(other_smart.position)
-          local is_established = squad.current_action == 1 or
-            (sim_squad and sim_squad.holds_post and sim_squad.holds_post(squad, other_smart))
-          local neighbor_non_attacker = distance > core_r * core_r and squad.assigned_target_id ~= smart.id
-          if (is_established or neighbor_non_attacker) and other_dist < distance then
-            return false
-          end
-          if distance > (is_established and 20 or core_r) ^ 2 and
-              (is_established or squad.assigned_target_id ~= smart.id) and
-              (isBase(other_smart) or (other_smart.props and (other_smart.props.combat_settlement or 0) > 0)) and
-              other_dist <= point_presence_radius_sqr(other_smart) then
-            return false
-          end
-        end
-      end
-      return true
+      return not is_neighbor_smart_squad(squad, smart, distance)
     end
     return false
   end)
 end
 
--- Службы не восстанавливаются посреди штурма. Вражеский отряд рядом блокирует
--- респавн и без стрельбы; бой гарнизона учитывает также нападающих с соседней точки.
+-- Службы не восстанавливаются посреди штурма. Вражеский отряд рядом (не гарнизон
+-- соседней точки) или бой собственного боевого гарнизона блокируют респавн;
+-- сторонние перестрелки вдалеке — нет.
 local service_respawn_paused = {}
 local service_respawn_clear_since = {}
 local SERVICE_CLEAR_HYSTERESIS_MS = 20000
 local SERVICE_ATTACK_DIST_SQR = 150 ^ 2
 local SERVICE_OCCUPIED_DIST_SQR = 75 ^ 2
-local function service_point_under_attack(smart)
+local function service_point_under_attack(smart, owner_faction)
   if smart.manual_capture ~= nil or smart.time_to_capture ~= nil then return true end
+  local faction = owner_faction or smart.owning_faction
+  if not faction or faction == "none" then return false end
+  local defense_dist_sqr = math.max(SERVICE_OCCUPIED_DIST_SQR, point_presence_radius_sqr(smart))
   return any_squad_near_point(smart, SERVICE_ATTACK_DIST_SQR, function(squad, distance)
-    local targets_point = squad.smart_id == smart.id or squad.assigned_target_id == smart.id or
-      squad.current_target_id == smart.id or squad.meta_combat_smart_id == smart.id
-    if (targets_point or distance <= SERVICE_OCCUPIED_DIST_SQR) and
-        game_relations.is_factions_enemies(squad:get_squad_community(), smart.owning_faction) and
-        gw_squad_roster.count(squad) > 0 then return true end
-    if squad.sim_combat_manager and not squad.sim_combat_manager.disbanded and gw_squad_roster.count(squad) > 0 then
-      return true
+    if gw_squad_roster.count(squad) <= 0 then
+      return false
     end
-    if squad.online then
-      for member in squad:squad_members() do
-        local st = db.storage[member.id]
-        local npc = st and st.object
-        if npc and npc:alive() and npc:position():distance_to_sqr(smart.position) <= SERVICE_ATTACK_DIST_SQR and
-            gw_squad_combat and gw_squad_combat.combat_active and gw_squad_combat.combat_active(npc) then return true end
+    local is_departing = gw_squad_roster and type(gw_squad_roster.departing) == "function" and
+      gw_squad_roster.departing(squad, smart)
+    local targets_point = squad.assigned_target_id == smart.id or squad.current_target_id == smart.id or
+      squad.meta_combat_smart_id == smart.id or (squad.smart_id == smart.id and not is_departing)
+    local community = squad:get_squad_community()
+    if game_relations.is_factions_enemies(community, faction) then
+      if targets_point then
+        return true
+      end
+      if distance <= SERVICE_OCCUPIED_DIST_SQR and not is_neighbor_smart_squad(squad, smart, distance) then
+        return true
+      end
+      return false
+    end
+    local is_own_garrison = community == faction and not is_departing and not is_service_squad(squad) and
+      (targets_point or (sim_squad and sim_squad.holds_post and sim_squad.holds_post(squad, smart)))
+    if is_own_garrison then
+      if squad.sim_combat_manager and not squad.sim_combat_manager.disbanded then
+        return true
+      end
+      if squad.online and type(squad.squad_members) == "function" then
+        for member in squad:squad_members() do
+          local st = db and db.storage and db.storage[member.id]
+          local npc = st and st.object
+          if npc and npc:alive() and npc:position():distance_to_sqr(smart.position) <= defense_dist_sqr and
+              gw_squad_combat and gw_squad_combat.combat_active and gw_squad_combat.combat_active(npc) then
+            return true
+          end
+        end
       end
     end
     return false
@@ -824,6 +953,9 @@ local function service_point_under_attack(smart)
 end
 
 function check_npc(smart, customTime)
+  if in_post_load_settle() then
+    return
+  end
   -- faction_information only holds sim_tables.active_factions, so a smart owned
   -- by a disabled faction has no entry and must be skipped, not indexed.
   if not sim_factions.faction_information[smart.owning_faction] then
@@ -1285,6 +1417,7 @@ function actor_too_close_for_spawn(smart, radius_sqr)
 end
 
 function spawn_defense_squad(smart)
+  if in_post_load_settle() then return end
   local allowed, arena_level = arena_production_level(smart)
   if not allowed then return end
   local id, faction = smart.id, smart.owning_faction
@@ -1335,14 +1468,29 @@ function spawn_defense_squad(smart)
       })
     end
   else
+    local under_attack = service_point_under_attack(smart, faction)
+    local actor_near = actor_too_close_for_spawn(smart, ACTOR_SPAWN_GUARD_SQR)
     local def_origin = smart
-    if actor_too_close_for_spawn(smart, ACTOR_SPAWN_GUARD_SQR) then
+    if under_attack or actor_near then
       local alt_id = (not legend) and get_nearest_base_on_same_level(smart, faction, function(other)
-        return other.id ~= smart.id and not actor_too_close_for_spawn(other, ACTOR_SPAWN_GUARD_SQR)
+        return other.id ~= smart.id and not actor_too_close_for_spawn(other, ACTOR_SPAWN_GUARD_SQR) and
+          not service_point_under_attack(other, faction)
       end) or nil
       local alt = alt_id and alife_object(alt_id)
       if alt then
         def_origin = alt
+      elseif under_attack then
+        log_defense_skip(smart, "under attack", "wait")
+        return
+      else
+        local actor_faction = sim_brain and sim_brain.actor_faction
+        local actor_hostile = actor_faction ~= nil and faction ~= actor_faction and
+          game_relations and type(game_relations.is_factions_enemies) == "function" and
+          game_relations.is_factions_enemies(faction, actor_faction) == true
+        if actor_hostile then
+          log_defense_skip(smart, "actor nearby", "wait")
+          return
+        end
       end
     end
     if not has_spawn_id_budget(500) then
@@ -1490,6 +1638,7 @@ local function has_attack_source(smart, faction, arena)
 end
 
 function spawn_attack_squad(smart)
+  if in_post_load_settle() then return end
   local allowed, arena_level = arena_production_level(smart)
   if not allowed then return end
   -- faction_information only holds sim_tables.active_factions, so a smart owned
@@ -1708,6 +1857,9 @@ function spawn_attack_squad(smart)
 end
 
 function spawn_mutants(smart)
+  if in_post_load_settle() then
+    return
+  end
   -- Siberian fix: if the timer has not expired yet, skip spawning to prevent spam,
   -- and update the next check interval. Prevents excessive mutant spawn calls.
   if mutant_timers[smart.id] then
@@ -2587,8 +2739,15 @@ end
 
 -- Verify the smart terrain has a valid owning faction. If capture timeout expired,
 function check_owner(smart)
-  if not smart then
+  if not smart or in_post_load_settle() then
     return
+  end
+  if post_load_await_brain_init then
+    if sim_brain and sim_brain.initialized then
+      post_load_await_brain_init = false
+    else
+      return
+    end
   end
 
   if smart.time_to_capture then
@@ -3177,6 +3336,7 @@ local function actor_on_first_update()
   local pda_smart_icons_size = axr_main.config:r_value("mm_options", "pda_smart_icons_size", 2, 24)
 
   sim_smart.pda_smart_icons_size_old = pda_smart_icons_size
+  mark_post_load_ready()
 end
 
 local function save_state(m_data)
@@ -3202,6 +3362,12 @@ end
 local function load_state(m_data)
   defense_check = {}
   attack_check = {}
+  service_respawn_paused = {}
+  service_respawn_clear_since = {}
+  post_load_pending = true
+  post_load_settle_until = nil
+  post_load_await_brain_init = true
+  unique_timers_need_sanitize = true
   already_captured_smarts = m_data.already_captured_smarts ~= nil and m_data.already_captured_smarts or {}
   traderOnSmartTable = m_data.traderOnSmartTable ~= nil and m_data.traderOnSmartTable or {}
   prioritySmartsTable = m_data.prioritySmartsTable ~= nil and m_data.prioritySmartsTable or {}

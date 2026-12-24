@@ -82,8 +82,52 @@ local EXCLUDED_MUTANT_LEVELS = {
 -- CACHES AND STATE
 -- ============================================================================
 local INI_CACHE = {}
-local last_actor_update = 0
+local last_actor_update = nil
 local cached_actor_faction = nil
+local timers_need_sanitize = false
+local first_update_done = false
+
+local function is_precache_active()
+  if type(device) ~= "function" then
+    return false
+  end
+  local ok, dev = pcall(device)
+  return ok and dev ~= nil and type(dev.precache_frame) == "number" and dev.precache_frame > 0
+end
+
+function sanitize_loaded_timers(now)
+  if not timers_need_sanitize then
+    return 0
+  end
+  if not (utils and type(utils.sanitize_timer_map) == "function") then
+    timers_need_sanitize = false
+    return 0
+  end
+  local ref = now or (game and type(game.get_game_time) == "function" and game.get_game_time())
+  if not ref then
+    return 0
+  end
+  local total, n = 0, 0
+  if sim_smart then
+    sim_smart.defense_timers, n = utils.sanitize_timer_map(sim_smart.defense_timers, ref)
+    total = total + n
+    sim_smart.attack_timers, n = utils.sanitize_timer_map(sim_smart.attack_timers, ref)
+    total = total + n
+    sim_smart.mutant_timers, n = utils.sanitize_timer_map(sim_smart.mutant_timers, ref)
+    total = total + n
+    sim_smart.respawn_timers, n = utils.sanitize_timer_map(sim_smart.respawn_timers, ref)
+    total = total + n
+    if sim_smart.unique_check_timers then
+      sim_smart.unique_check_timers, n = utils.sanitize_timer_map(sim_smart.unique_check_timers, ref)
+      total = total + n
+    end
+  end
+  timers_need_sanitize = false
+  if total > 0 and type(printf) == "function" then
+    printf("[sim_timers] sanitized %d future timer entries after load", total)
+  end
+  return total
+end
 
 -- ============================================================================
 -- OPTIMIZED HELPER FUNCTIONS
@@ -253,6 +297,13 @@ local function load_state_optimized(m_data)
 
   if m_data.simulation.faction_information then
     sim_factions.faction_information = m_data.simulation.faction_information
+  end
+
+  timers_need_sanitize = true
+  first_update_done = false
+  last_actor_update = nil
+  if sim_smart and type(sim_smart.reset_post_load_state) == "function" then
+    sim_smart.reset_post_load_state()
   end
 
   m_data.simulation = nil
@@ -598,7 +649,29 @@ end
 -- ============================================================================
 -- OPTIMIZED UPDATE LOOP
 -- ============================================================================
+local function actor_on_first_update_optimized()
+  first_update_done = true
+  last_actor_update = time_global()
+  if sim_offline_control and type(sim_offline_control.rebuild_squads_by_level) == "function" then
+    if not sim_offline_control.squads_by_level or next(sim_offline_control.squads_by_level) == nil then
+      sim_offline_control.rebuild_squads_by_level()
+    end
+  end
+  sanitize_loaded_timers()
+  if sim_smart and type(sim_smart.mark_post_load_ready) == "function" then
+    sim_smart.mark_post_load_ready()
+  end
+end
+
+function actor_on_first_update()
+  actor_on_first_update_optimized()
+end
+
 local function actor_on_update_optimized()
+  if is_precache_active() then
+    return
+  end
+
   local tg = time_global()
 
   if not actor_faction then
@@ -612,6 +685,16 @@ local function actor_on_update_optimized()
       actor_interval = v
     end
   end
+  -- Same-session reloads reset Lua state while time_global() keeps growing:
+  -- seed last_actor_update on first observation so sim_brain waits one full
+  -- interval after load instead of initializing before squads settle.
+  if last_actor_update == nil or tg < last_actor_update then
+    last_actor_update = tg
+    return
+  end
+  if not first_update_done and timers_need_sanitize then
+    return
+  end
   if tg - last_actor_update < actor_interval then
     return
   end
@@ -621,6 +704,7 @@ local function actor_on_update_optimized()
   actor_faction = cached_actor_faction
 
   if not initialized then
+    sanitize_loaded_timers()
     initialize_optimized()
     sim_levels.update()
     sim_factions.update()
@@ -647,6 +731,7 @@ local function on_game_start_optimized()
     {"smart_terrain_on_update", sim_smart.smart_terrain_on_update},
     {"save_state", save_state},
     {"load_state", load_state},
+    {"actor_on_first_update", actor_on_first_update},
     {"actor_on_update_slow", actor_on_update, 10000},
     {"squad_on_update", sim_squad.squad_on_update},
     {"squad_on_npc_creation", squad_on_npc_creation}

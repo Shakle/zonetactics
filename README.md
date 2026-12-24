@@ -5,7 +5,7 @@
 <h1 align="center">Global War — Тактика Зоны (Zone Tactics)</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.4%20DEV-amber" alt="Version">
+  <img src="https://img.shields.io/badge/version-1.0.4-amber" alt="Version">
   <img src="https://img.shields.io/badge/Global%20War-0.5.5%20%2B%20patch5-blue" alt="Global War">
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20ARM64-lightgrey" alt="Platforms">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="License">

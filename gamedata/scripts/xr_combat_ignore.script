@@ -7,8 +7,153 @@ fighting_with_actor_npcs = {}
 safe_zone_npcs = {}
 
 local ignored_zone = {}
+local service_self_defense = {}
+local SERVICE_SELF_DEFENSE_MS = 12000
+local SERVICE_VISIBLE_RANGE_SQR = 9 * 9
+local SERVICE_HIT_RANGE_SQR = 20 * 20
 
 faction_mutant_alliance = {}
+
+local function has_service_suffix(s)
+  if type(s) ~= "string" then
+    return false
+  end
+  return s:find("_explorer", 1, true) ~= nil or
+    s:find("_mechanic", 1, true) ~= nil or
+    s:find("_barmen", 1, true) ~= nil or
+    s:find("_medik", 1, true) ~= nil or
+    s:find("_medic", 1, true) ~= nil or
+    s:find("_doctor", 1, true) ~= nil or
+    s:match("_trader%d*$") ~= nil
+end
+
+function is_service_npc(npc)
+  if not npc or (type(IsStalker) == "function" and not IsStalker(npc)) then
+    return false
+  end
+  if type(npc.has_info) == "function" and npc:has_info("npcx_is_companion") then
+    return false
+  end
+  local id = type(npc.id) == "function" and npc:id() or nil
+  if id and type(get_object_story_id) == "function" and get_object_story_id(id) then
+    return false
+  end
+  if xr_conditions and type(xr_conditions.is_npc_explorer) == "function" then
+    local ok, res = pcall(xr_conditions.is_npc_explorer, nil, npc)
+    if ok and res then
+      return true
+    end
+  end
+  local squad = type(get_object_squad) == "function" and get_object_squad(npc) or nil
+  if squad and type(squad.section_name) == "function" then
+    local ssec = squad:section_name()
+    if type(ssec) == "string" and (
+        ssec:find("_sim_squad_explorer", 1, true) ~= nil or
+        ssec:find("_sim_squad_trader", 1, true) ~= nil or
+        ssec:find("_sim_squad_mechanic", 1, true) ~= nil or
+        ssec:find("_sim_squad_barmen", 1, true) ~= nil or
+        ssec:find("_sim_squad_medik", 1, true) ~= nil or
+        ssec:find("_sim_squad_medic", 1, true) ~= nil or
+        ssec:find("_sim_squad_doctor", 1, true) ~= nil) then
+      return true
+    end
+  end
+  local sec = type(npc.section) == "function" and npc:section() or nil
+  if has_service_suffix(sec) then
+    return true
+  end
+  local nm = type(npc.name) == "function" and npc:name() or nil
+  if has_service_suffix(nm) then
+    return true
+  end
+  return false
+end
+
+local function is_alive_entity(o)
+  if not o then return false end
+  if IsStalker or IsMonster then
+    local is_ent = (IsStalker and IsStalker(o)) or (IsMonster and IsMonster(o)) or
+      (type(o.id) == "function" and o:id() == 0) or
+      (clsid and clsid.helicopter and type(o.clsid) == "function" and o:clsid() == clsid.helicopter)
+    if not is_ent then return false end
+  end
+  return o:alive() == true
+end
+
+function has_service_self_defense(npc_id, tg)
+  local sd = npc_id and service_self_defense[npc_id]
+  if not sd then
+    return false
+  end
+  tg = tg or (type(time_global) == "function" and time_global() or 0)
+  if tg >= sd.until_tg then
+    service_self_defense[npc_id] = nil
+    return false
+  end
+  return true
+end
+
+function is_service_self_defense(npc, enemy, tg)
+  if not (npc and enemy) then
+    return false
+  end
+  local id = npc:id()
+  local sd = service_self_defense[id]
+  if not sd then
+    return false
+  end
+  tg = tg or (type(time_global) == "function" and time_global() or 0)
+  if tg >= sd.until_tg or not is_alive_entity(enemy) then
+    if tg >= sd.until_tg or enemy:id() == sd.attacker_id then
+      service_self_defense[id] = nil
+    end
+    return false
+  end
+  if enemy:id() ~= sd.attacker_id then
+    return false
+  end
+  local sees = type(npc.see) == "function" and npc:see(enemy) == true
+  if sees then
+    return true
+  end
+  local p1 = type(npc.position) == "function" and npc:position() or nil
+  local p2 = type(enemy.position) == "function" and enemy:position() or nil
+  local d2 = (p1 and p2) and p1:distance_to_sqr(p2) or math.huge
+  if d2 <= SERVICE_HIT_RANGE_SQR then
+    if gw_squad_combat and type(gw_squad_combat.wall_blocks_threat) == "function" then
+      return not gw_squad_combat.wall_blocks_threat(npc, enemy, p2)
+    end
+    return true
+  end
+  return false
+end
+
+local function heal_stale_service_ignore(obj)
+  if not (obj and utils and type(utils.load_var) == "function" and type(utils.save_var) == "function") then
+    return false
+  end
+  if not is_service_npc(obj) then
+    return false
+  end
+  if utils.load_var(obj, "xr_combat_ignore_enabled", true) ~= false then
+    return false
+  end
+  local id = obj:id()
+  if fighting_with_actor_npcs[id] then
+    return false
+  end
+  local st = db and db.storage and db.storage[id]
+  if st and st.hitted_by == 0 then
+    return false
+  end
+  if db and db.actor and type(obj.relation) == "function" and
+      type(game_object) == "table" and game_object.enemy ~= nil and
+      obj:relation(db.actor) >= game_object.enemy then
+    return false
+  end
+  utils.save_var(obj, "xr_combat_ignore_enabled", nil)
+  return true
+end
 
 local function get_base_faction(community)
   if community and string.sub(community, 1, 6) == "actor_" then
@@ -27,7 +172,14 @@ local function npc_on_hit_callback(npc, amount, local_direction, who, bone_index
 end
 
 local function npc_on_death_callback(npc, who)
-  safe_zone_npcs[npc:id()] = nil
+  local nid = npc:id()
+  safe_zone_npcs[nid] = nil
+  service_self_defense[nid] = nil
+  for k, sd in pairs(service_self_defense) do
+    if sd and sd.attacker_id == nid then
+      service_self_defense[k] = nil
+    end
+  end
 end
 
 local function squad_on_npc_death(squad, npc)
@@ -63,16 +215,6 @@ function load_mutant_alliances()
   end
 end
 
-local function is_alive_entity(o)
-  if not o then return false end
-  if IsStalker or IsMonster then
-    local is_ent = (IsStalker and IsStalker(o)) or (IsMonster and IsMonster(o)) or
-      (type(o.id) == "function" and o:id() == 0) or
-      (clsid and clsid.helicopter and type(o.clsid) == "function" and o:clsid() == clsid.helicopter)
-    if not is_ent then return false end
-  end
-  return o:alive() == true
-end
 
 function is_enemy(obj, enemy, no_memory)
   if IsMonster(enemy) and IsStalker(obj) then
@@ -324,8 +466,27 @@ function is_enemy(obj, enemy, no_memory)
   end
 
   -- Store Pure enemy (Enemy without overrides)
+  local is_svc = obj_is_stalker and ene_id ~= 0 and is_service_npc(obj) or false
+  if is_svc then
+    heal_stale_service_ignore(obj)
+    local tg = time_global()
+    if is_service_self_defense(obj, enemy, tg) then
+      if st and obj:relation(enemy) >= game_object.enemy then
+        st.enemy_id = ene_id
+      end
+      return true
+    end
+    local pos1 = obj:position()
+    local pos2 = enemy:position()
+    local dist_sqr = (pos1 and pos2) and pos1:distance_to_sqr(pos2) or math.huge
+    local sees = type(obj.see) == "function" and obj:see(enemy) == true
+    if not (sees and dist_sqr <= SERVICE_VISIBLE_RANGE_SQR) then
+      return false
+    end
+  end
+
   if (obj:relation(enemy) >= game_object.enemy) then
-    st.enemy_id = ene_id
+    if st then st.enemy_id = ene_id end
   end
 
   -- Ignore enemies by overrides
@@ -344,6 +505,12 @@ function ignore_enemy_by_overrides(obj, enemy, no_check_job)
   end
   if not (obj:alive() and is_alive_entity(enemy)) then
     return false
+  end
+  if is_service_npc(obj) then
+    heal_stale_service_ignore(obj)
+    if is_service_self_defense(obj, enemy, time_global()) then
+      return false
+    end
   end
   if utils.load_var(obj, "xr_combat_ignore_enabled", true) == false then
     return false
@@ -416,7 +583,11 @@ function action_process_enemy:enemy_callback(npc, enemy)
 end
 
 function action_process_enemy:hit_callback(obj, amount, local_direction, who, bone_index)
-  if (utils.load_var(obj, "xr_combat_ignore_enabled") == false) then
+  local is_svc = is_service_npc(obj)
+  if is_svc then
+    heal_stale_service_ignore(obj)
+  end
+  if (not is_svc and utils.load_var(obj, "xr_combat_ignore_enabled") == false) then
     return
   end
   if not (amount > 0 and is_alive_entity(who)) then
@@ -427,6 +598,12 @@ function action_process_enemy:hit_callback(obj, amount, local_direction, who, bo
   local hit_by_actor = actor and w_id == actor:id()
 
   if hit_by_actor then
+    if is_svc and db.storage[obj:id()] then
+      db.storage[obj:id()].hitted_by = w_id
+    end
+    if utils.load_var(obj, "xr_combat_ignore_enabled") == false then
+      return
+    end
     local sim = alife()
     local se_obj = sim:object(obj:id())
     if (se_obj) then
@@ -451,9 +628,22 @@ function action_process_enemy:hit_callback(obj, amount, local_direction, who, bo
     return
   end
 
-  -- Попадание от вражеского НПС/мутанта: снять игнор боя у этого персонажа (торговцы/медики вступают в бой).
+  -- Попадание от вражеского НПС/мутанта:
+  -- для сервисных НПС — временная самооборона против конкретного атакующего (без записи в pstor),
+  -- для остальных — прежнее снятие игнора боя.
   if (IsStalker(who) or IsMonster(who)) and obj:relation(who) >= game_object.enemy then
-    utils.save_var(obj, "xr_combat_ignore_enabled", false)
+    if is_svc then
+      local overrides = db.storage[obj:id()] and db.storage[obj:id()].overrides
+      if not overrides or overrides.combat_ignore_keep_when_attacked ~= true then
+        local tg = type(time_global) == "function" and time_global() or 0
+        service_self_defense[obj:id()] = {
+          attacker_id = w_id,
+          until_tg = tg + SERVICE_SELF_DEFENSE_MS
+        }
+      end
+    else
+      utils.save_var(obj, "xr_combat_ignore_enabled", false)
+    end
   end
 end
 
@@ -481,6 +671,7 @@ function reset_generic_scheme(npc, scheme, section, stype, st)
   end
   npc:set_enemy_callback(storage.action.enemy_callback, storage.action)
   xr_logic.subscribe_action_for_events(npc, storage, storage.action)
+  heal_stale_service_ignore(npc)
   --storage.enabled = true
 end
 

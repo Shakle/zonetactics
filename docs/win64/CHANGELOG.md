@@ -4,20 +4,29 @@ All notable changes to **Global War — Тактика Зоны (Zone Tactics) f
 
 The format follows [Semantic Versioning](https://semver.org/).
 
-## [1.0.4 DEV] - 2026-12-24
+## [1.0.4] - 2026-12-24
 
-Pure script release (zero C++ engine changes; reuses verified `1.0.2` Windows x64 binaries — no VM rebuild required).
+Pure script release (zero C++ engine changes; reuses verified `1.0.2` binaries on both macOS ARM64 and Windows x64).
 
 ### Fixed
-- **Peaceful ladder and squad-order branches in `post_combat_idle.script` (Bug #1):** `on_ladder_now` and `order_active` branches now disarm `self.st.timer = 0` instead of arming `nil` (and the `on_ladder_now` branch also stops and clears `self.st.animation`), preventing infinite ladder/scaffolding ping-pong and bogus post-march idle waits after peaceful ladders or squad orders/marches while preserving real combat (`best_enemy ~= nil -> nil`) post-combat idle waits.
+- **Reload timer corruption (`utils.script`, `sim_brain.script`, `sim_smart.script`):** `utils.deserialize_timer_map()` now restores valid saved CTime tables/userdata directly during `load_state` (which runs in C++ before `time_manager().load()`) instead of overwriting every timer with `start_time + 1h` (causing mass instant spawns after reload). Added `utils.sanitize_timer_map(timer_map, now)` executed post-load once game time is loaded (`actor_on_first_update`, callback-order independent, plus defensive pre-init pass) to clamp only genuinely future/corrupt/NaN timers to `now`.
+- **Same-session reload premature `sim_brain` init & defense spawns (`sim_brain.script`, `sim_smart.script`):** gated loading/precache frames (`device().precache_frame > 0`), initialized `last_actor_update = nil`, rebuilt `squads_by_level` on `actor_on_first_update`, added a 5 s post-load settle window and `post_load_await_brain_init` so `check_owner` cannot transiently wipe saved timers before `sim_brain.initialized`. In `spawn_defense_squad` on the actor's level, bases under attack always redirect to a safe same-level base or defer (`"under attack"`, `"wait"`) without consuming `defense_timers`; bases with `actor <= 70m` redirect to a safe alternate base when available and defer (`"actor nearby"`, `"wait"`) only when the actor is hostile, allowing peaceful non-hostile single bases to spawn normally (`R17_1`).
+- **False pauses in service NPC respawn (`sim_smart.script`):** `service_point_under_attack()` now ignores distant unrelated fights (140 m), established neighbor-smart garrisons (e.g. behind `pri_shop_books`), and service squads, while still pausing on real attacks, active captures, and own combat garrison fights (including named 1-man combat officers). Save/load does not bypass pause.
+- **Service NPC behavior around ambient fights (`xr_combat_ignore.script`, `gw_squad_combat.script`, `xr_danger.script`, `xr_meet.script`):** traders, mechanics, medics, barmen, and explorers (excluding faction leaders, story NPCs, and companions) stay anchored at their animpoint during walled/courtyard fights, engage only visible `<= 9m` threats or a specific direct-hit attacker via a 12 s runtime `service_self_defense` window (never disabling persistent `xr_combat_ignore_enabled` in pstor, respecting `combat_ignore_keep_when_attacked`), and auto-heal stale old-save `xr_combat_ignore_enabled == false`. `xr_danger` suppresses ambient/indirect dangers and hear callbacks, clamps inertion to `<= 4.5s`, holds `hide_na` in place on allowed service dangers (`grenade <= 8m`, `attacked`, `hit`, `visual <= 8m`) without leaking to the C++ `action_danger_planner`, and anchors leash to the `xr_gulag` job position (`4m`). `gw_squad_combat` marks all service squads `duty_area = {kind = "service"}`, skips `npc_on_hear_callback` alarms, anchors `service_post` / `leash_center` to the `xr_gulag` job position when present, and `xr_meet.evaluator_contact` keeps service NPCs talkable when `best_enemy() == nil`.
+- **Peaceful ladder and squad-order branches in `post_combat_idle.script`:** `on_ladder_now` and `order_active` branches now disarm `self.st.timer = 0` instead of arming `nil` (and `on_ladder_now` also stops/clears `self.st.animation`), preventing infinite ladder/scaffolding ping-pong and bogus post-march idle waits while preserving real combat waits.
+- **Invalid weapon scope filter in `gm_armament.script`:** added `is_valid_attachable_scope()` filtering out `wpn_addon_scope*`, dummy `slot_type` (`99999`/`65545`), and entries absent or non-`scope` in `[addons_table]`.
 
 ### Added
-- **`tests/test_post_combat_idle.lua`:** 9 regression tests covering peaceful ladder crossings, mid-wait ladder abort/no ping-pong, peaceful `player_order` / `transit_march` / `assault_march`, real combat waits, `squad_combat_active`, clearing armed timers from prior combat, and `eval_cache` invalidation / edge cases.
+- **`tests/test_post_combat_idle.lua`:** 9 regression tests for ladder/order/combat idle transitions.
+- **`macos-native/tests/test_reload_and_service_spawn_104.lua`:** 11 regression tests covering post-load timer restoration/sanitization, same-session reload guards, `spawn_defense_squad` siege/hostile/peaceful rules, and `service_point_under_attack` filtering.
+- **`macos-native/tests/test_service_npc_behavior_104.lua`:** 5 regression tests covering service NPC `xr_combat_ignore`, `gw_squad_combat`, `xr_danger`, and `xr_meet` invariants.
 
 ### Verified
-- `luajit tests/test_gw_ai_medkits.lua gamedata/scripts`: **19/19 PASS**.
+- `luajit tests/test_gw_ai_medkits.lua gamedata/scripts`: **20/20 PASS**.
 - `luajit tests/test_gw_offline_garrison.lua gamedata/scripts`: **16/16 PASS**.
 - `luajit tests/test_post_combat_idle.lua gamedata/scripts`: **9/9 PASS**.
+- `luajit macos-native/tests/test_reload_and_service_spawn_104.lua gamedata/scripts`: **11/11 PASS**.
+- `luajit macos-native/tests/test_service_npc_behavior_104.lua`: **5/5 PASS**.
 - `luajit -bl` bytecode check passes across all scripts; `audit_delta.py --verify --strict` OK.
 
 ## [1.0.3] - 2026-12-23

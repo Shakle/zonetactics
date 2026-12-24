@@ -1,4 +1,4 @@
-# Global War — Тактика Зоны (Zone Tactics) 1.0.4 DEV — Документация для разработчиков и моддеров (macOS ARM64)
+# Global War — Тактика Зоны (Zone Tactics) 1.0.4 — Документация для разработчиков и моддеров (macOS ARM64)
 
 Техническая карта аддона: архитектура, где что лежит, какой код движка и скриптов менялся, зачем и почему, а также как безопасно перенести отдельные наработки в другие моды на базе OpenXRay / Global War / Call of Chernobyl.
 
@@ -14,7 +14,7 @@
 | Движок (C++ форк `ChugunovRoman/xray-16`) | `macos-native/engine-src/` | Overlay VFS, AI/физика/навигация/SmartCover/UI/OpenGL-правки (145 файлов, `+5150 / -778` строк), CI-скрипт сборки ARM64 |
 | Лаунчер (форк `launcher-gw`) | `macos-native/launcher-src/` | Tauri v2 лаунчер `GWD Launcher Mac.app` с установкой `.zip` по SHA-256 и переключателем «Вкл/Выкл» |
 
-### Структура готового релизного архива (`GW-ZT-1.0.4 DEV-macos-arm64.zip`)
+### Структура готового релизного архива (`GW-ZT-1.0.4-macos-arm64.zip`)
 
 ```text
 README-INSTALL.txt              # Инструкция прямо рядом с папкой addons/ (в архиве)
@@ -24,7 +24,7 @@ addons/zonetactics/             # Единственная папка аддон
 ├── Start-ZT-Debug-Mac.command  # CLI-пускач со спавнером (-dbg, клавиша S в главном меню)
 ├── fsgame_zt.ltx               # Справочный шаблон оверлея для fsgame.ltx
 ├── README-INSTALL.txt          # Краткая инструкция установки (RU/EN)
-├── PATCH-NOTES.md              # Подробное описание и патч-ноут 1.0.4 DEV
+├── PATCH-NOTES.md              # Подробное описание и патч-ноут 1.0.4
 ├── DEVELOPER-GUIDE.md          # Эта техническая документация
 ├── CHANGELOG.md                # История версий (SemVer)
 ├── LICENSE                     # MIT + атрибуции + дисклеймер GSC
@@ -163,7 +163,7 @@ addons/zonetactics/             # Единственная папка аддон
 | `gw_ai_medkits.script` | ~8 КБ | Скриптовая выдача аптечек NPC + удаление неиспользованных при смерти | `ai_tweaks/gw_squad_combat.ltx` | Нет (чистый Lua) |
 | `gw_lair_trace.script` | ~3 КБ | Диагностический лог гарнизонов у логов мутантов (не меняет состояние) | — | Нет |
 | `gw_squad_roster.script` | ~1.6 КБ | Подсчёт живого состава отряда для ПДА | — | Нет |
-| `gw_zt_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.4 DEV"`, `LABEL = "Zone Tactics 1.0.4 DEV"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.4 DEV` / `Zone Tactics 1.0.4 DEV`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
+| `gw_zt_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.4"`, `LABEL = "Zone Tactics 1.0.4"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.4` / `Zone Tactics 1.0.4`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
 
 ### 4.2. Изменённые ванильные скрипты (по группам)
 - **Боевые схемы и поведение:** `ai_stalker.script`, `rx_ff.script`, `xr_combat*.script`, `xr_cover.script`, `xr_danger.script`, `xr_eat_medkit.script`, `xr_help_wounded.script`, `xr_wounded.script`, `xrs_facer.script`, `xrs_kill_wounded.script`, `axr_fight_from_cover.script`, `axr_stalker_panic.script`, `post_combat_idle.script`, `xr_camper.script`, `xr_corpse_detection.script`, `xr_gather_items.script`.
@@ -172,7 +172,7 @@ addons/zonetactics/             # Единственная папка аддон
 - **Служебные правки совместимости:**
   - `_g.script` — добавлен POSIX-only guard для `package.path`; строка `VERSION = "DEV"` сохранена для парсинга лаунчером.
   - `gm_armament.script` — удалено принудительное переоснащение «Чистого Неба» (`csky_pending` / `check_csky_primary`), оставлены защиты `config_file_exists` и `ini:section_exist`.
-  - `ui_main_menu.script` — добавлена отдельная янтарная строка `Тактика Зоны 1.0.4 DEV` / `Zone Tactics 1.0.4 DEV` над версией игры.
+  - `ui_main_menu.script` — добавлена отдельная янтарная строка `Тактика Зоны 1.0.4` / `Zone Tactics 1.0.4` над версией игры.
   - `xr_motivator.script`, `bind_stalker_ext.script`, `bind_monster.script`, `bind_campfire.script` — подключение коллбэков систем аддона.
   - Удалены незарегистрированные обращения `clsid.wpn_auto_shotgun` / `clsid.wpn_fort_s` (`gw_squad_tactics.script`, `gw_squad_combat.script`, `post_combat_idle.script`, `state_mgr_weapon.script`, `xr_reach_task.script`); устранена гонка `new_game()` с `smart_alife_task` (`sim_squad.script`, `smart_terrain.script`).
 

@@ -586,26 +586,6 @@ local function is_ctime_table(value)
     value.ms ~= nil
 end
 
-local function ctime_add_game_hours(base_ct, hours)
-  local add_h = hours or 1
-  local Y, M, D, h, m, s, ms = 0, 0, 0, 0, 0, 0, 0
-  Y, M, D, h, m, s, ms = base_ct:get(Y, M, D, h, m, s, ms)
-  h = h + add_h
-  while h >= 24 do
-    h = h - 24
-    D = D + 1
-  end
-  local out = game.CTime()
-  out:set(Y, M, D, h, m, s, ms)
-  return out
-end
-
-local DESERIALIZE_TIMER_FALLBACK_GAME_HOURS = 1
-
-local function timer_map_entry_from_invalid_save()
-  return ctime_add_game_hours(game.get_game_time(), DESERIALIZE_TIMER_FALLBACK_GAME_HOURS)
-end
-
 function serialize_timer_map(timer_map)
   local serialized = {}
   for smart_id, timer in pairs(timer_map or {}) do
@@ -618,6 +598,10 @@ function serialize_timer_map(timer_map)
   return serialized
 end
 
+-- During load_state, C++ has not called time_manager().load() yet, so
+-- game.get_game_time() still holds alife.ltx start_date/start_time.
+-- Restore valid saved CTime values directly without rejecting them against
+-- the pre-load clock; call sanitize_timer_map() once game time is loaded.
 function deserialize_timer_map(timer_map)
   local deserialized = {}
   for smart_id_key, timer in pairs(timer_map or {}) do
@@ -626,36 +610,41 @@ function deserialize_timer_map(timer_map)
       if is_ctime_table(timer) then
         local ok, restored = pcall(CTime_from_table, timer)
         if ok and restored then
-          local ok2, diff =
-            pcall(
-            function()
-              return game.get_game_time():diffSec(restored)
-            end
-          )
-          if ok2 and diff >= 0 then
-            deserialized[smart_id] = restored
-          else
-            deserialized[smart_id] = timer_map_entry_from_invalid_save()
-          end
-        else
-          deserialized[smart_id] = timer_map_entry_from_invalid_save()
+          deserialized[smart_id] = restored
         end
       elseif type(timer) == "userdata" and timer.timeToString then
-        local ok2, diff =
-          pcall(
-          function()
-            return game.get_game_time():diffSec(timer)
-          end
-        )
-        if ok2 and diff >= 0 then
-          deserialized[smart_id] = timer
-        else
-          deserialized[smart_id] = timer_map_entry_from_invalid_save()
-        end
+        deserialized[smart_id] = timer
       end
     end
   end
   return deserialized
+end
+
+-- Post-load pass: clamp only entries that are corrupt or genuinely in the
+-- future relative to the loaded game clock, resetting them to `now` so a
+-- full normal interval elapses instead of spawning immediately.
+function sanitize_timer_map(timer_map, now)
+  if type(timer_map) ~= "table" then
+    return {}, 0
+  end
+  local ref = now or (game and type(game.get_game_time) == "function" and game.get_game_time())
+  if not ref then
+    return timer_map, 0
+  end
+  local clamped = 0
+  for smart_id, timer in pairs(timer_map) do
+    local ok, diff =
+      pcall(
+      function()
+        return ref:diffSec(timer)
+      end
+    )
+    if not ok or type(diff) ~= "number" or diff ~= diff or diff < 0 then
+      timer_map[smart_id] = ref
+      clamped = clamped + 1
+    end
+  end
+  return timer_map, clamped
 end
 
 function CTimeToSec(ct)

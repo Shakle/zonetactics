@@ -812,6 +812,7 @@ function FIGHT.service_in_combat(other, tg)
       if (type(o.best_enemy) == "function" and o:best_enemy() ~= nil) or
           (utils and type(utils.load_var) == "function" and utils.load_var(o, "xr_combat_ignore_enabled", true) == false) or
           (xr_combat_ignore and xr_combat_ignore.fighting_with_actor_npcs and xr_combat_ignore.fighting_with_actor_npcs[m.id]) or
+          (xr_combat_ignore and type(xr_combat_ignore.has_service_self_defense) == "function" and xr_combat_ignore.has_service_self_defense(m.id, tg)) or
           (tactics.recently_fired and tactics.recently_fired(o, tg, 8000)) or
           (tactics.evidence_at and tactics.evidence_at(m.id) > 0 and tg - tactics.evidence_at(m.id) < 12000) then
         return true
@@ -1192,12 +1193,12 @@ function duty_area(squad, tg)
   local area = nil
   local faction = squad.player_id
   if faction and faction ~= "zombied" and not (is_squad_monster and is_squad_monster[faction]) then
-    if FIGHT.is_explorer_squad(squad) then
+    if is_service_squad(squad) then
       local id = squad.smart_id or squad.assigned_target_id
       local smart = id and alife_object(id)
       local center = (IsSmart(smart) and smart.position) or squad.position
       area = {kind = "service", center = center}
-    elseif not is_service_squad(squad) then
+    else
       local id = squad.current_action == 1 and squad.smart_id or (squad.current_action == 0 and squad.assigned_target_id)
       local smart = id and alife_object(id)
       if IsSmart(smart) and smart.position then
@@ -1566,20 +1567,24 @@ function task_ignores(npc, enemy)
   local area = duty_area(squad, tg)
   if not area then return false end
   if area.kind == "service" then
+    local eid = enemy:id()
+    if eid == 0 and ((xr_combat_ignore and xr_combat_ignore.fighting_with_actor_npcs and
+        xr_combat_ignore.fighting_with_actor_npcs[id]) or
+        (utils and type(utils.load_var) == "function" and utils.load_var(npc, "xr_combat_ignore_enabled", true) == false)) then
+      return false
+    end
     local epos = enemy:position()
     local pos = npc:position()
     local gap = (epos and pos) and epos:distance_to_sqr(pos) or math.huge
-    local home_d2 = (area.center and epos) and epos:distance_to_sqr(area.center) or gap
-    if gap <= 18 ^ 2 and (not area.center or home_d2 <= 22 ^ 2) then return false end
-    local eid = enemy:id()
-    if tactics.fired_at(id, eid, tg) then return false end
-    local gs = groups[squad.id]
-    if gs and ((gs.shooter_id == eid and gs.fire_at and tg - gs.fire_at < FIGHT.hot_ms) or
-        (gs.shooters and gs.shooters[eid] and tg - gs.shooters[eid] < FIGHT.hot_ms)) then
+    local sees = type(npc.see) == "function" and npc:alive() and enemy:alive() and npc:see(enemy) == true
+    -- Direct very close visible threat only (never trigger through walls over courtyard fights)
+    if sees and gap <= 9 ^ 2 then return false end
+    -- Specific attacker who directly hit this service NPC within the temporary self-defense window
+    if xr_combat_ignore and type(xr_combat_ignore.is_service_self_defense) == "function" and
+        xr_combat_ignore.is_service_self_defense(npc, enemy, tg) then
       return false
     end
-    if hit_at[id] and tg - hit_at[id] < FIGHT.hot_ms and gap <= 35 ^ 2 and
-        type(npc.see) == "function" and npc:alive() and enemy:alive() and npc:see(enemy) then
+    if tactics.fired_at(id, eid, tg) and (sees or (gap <= 20 ^ 2 and not wall_blocks_threat(npc, enemy, epos))) then
       return false
     end
     return true
@@ -16927,25 +16932,47 @@ end
       -- A medic/bar attendant may fight back from his post. Do not send him
       -- forward with a fire team or make him take over a combat squad's sweep.
       for i, npc in ipairs(fighters) do
-        local prior = roles[npc:id()]
+        local nid = npc:id()
+        local prior = roles[nid]
         local post = prior and prior.service_post
         local hpos = home and home.position
+        local jpos, jvid
+        if xr_gulag and type(xr_gulag.get_npc_smart) == "function" then
+          local gsmart = xr_gulag.get_npc_smart(npc)
+          local ninfo = gsmart and gsmart.npc_info and gsmart.npc_info[nid]
+          local job = ninfo and ninfo.job
+          local task = job and job.alife_task
+          if task then
+            if type(task.position) == "function" then jpos = task:position() end
+            if type(task.level_vertex_id) == "function" then jvid = task:level_vertex_id() end
+          end
+        end
+        local anchor_ref = jpos or hpos
         if not post or post.home ~= (home and home.id) or
-            (hpos and post.pos and post.pos:distance_to_sqr(hpos) > 15 ^ 2) then
+            (anchor_ref and post.pos and post.pos:distance_to_sqr(anchor_ref) > 15 ^ 2) then
           local npos = npc:position()
-          local use_home = hpos ~= nil and (not npos or npos:distance_to_sqr(hpos) > 15 ^ 2)
-          local anchor_vid = use_home and
-            ((home.m_level_vertex_id and usable_vid(npc, home.m_level_vertex_id) and home.m_level_vertex_id) or
-              FIGHT.nav.nearest_level(hpos) or npc:level_vertex_id()) or npc:level_vertex_id()
-          local anchor_pos = use_home and vector():set(hpos) or vector():set(npos)
-          post = {home = home and home.id, pos = anchor_pos, anchor = anchor_vid}
+          if jpos then
+            local anchor_vid = (jvid and usable_vid(npc, jvid) and jvid) or
+              FIGHT.nav.nearest_level(jpos) or npc:level_vertex_id()
+            post = {home = home and home.id, pos = vector():set(jpos), anchor = anchor_vid}
+          else
+            local use_home = hpos ~= nil and (not npos or npos:distance_to_sqr(hpos) > 15 ^ 2)
+            local anchor_vid = use_home and
+              ((home.m_level_vertex_id and usable_vid(npc, home.m_level_vertex_id) and home.m_level_vertex_id) or
+                FIGHT.nav.nearest_level(hpos) or npc:level_vertex_id()) or npc:level_vertex_id()
+            local anchor_pos = use_home and vector():set(hpos) or vector():set(npos)
+            post = {home = home and home.id, pos = anchor_pos, anchor = anchor_vid}
+          end
         end
         set_role(npc, "hold", post.anchor, tg)
-        local r = roles[npc:id()]
+        local r = roles[nid]
         r.service_post, r.bound_origin, r.bound_limit = post, post.pos, 5
-        if hpos then
+        if jpos then
+          r.leash_center = vector():set(jpos)
+          r.leash_sqr = 15 ^ 2
+        elseif hpos then
           r.leash_center = hpos
-          r.leash_sqr = FIGHT.is_explorer_squad(squad) and (15 ^ 2) or FIGHT.defense.leash_sqr(home)
+          r.leash_sqr = 15 ^ 2
         end
       end
     elseif mode == "redeploy" and home and home.position then
@@ -22353,12 +22380,14 @@ end
 
 local function npc_on_hear_callback(npc, who_id, kind, dist_sqr, power, pos)
   if is_zombied_npc(npc) then return end
+  local squad = get_object_squad(npc)
+  local is_svc = (IsSquad(squad) and is_service_squad(squad)) or
+    (xr_combat_ignore and type(xr_combat_ignore.is_service_npc) == "function" and xr_combat_ignore.is_service_npc(npc)) or false
+  if is_svc then return end
   -- aimed - очередь в нашу сторону (тревога и направление), direct - она же на рабочей дальности (обстрел отряда)
   local who, impact, aimed, direct, hear_wall_blocked = tactics.on_hear(npc, who_id, kind, dist_sqr, power, pos)
   if not (ENABLED and who) then return end
   local tg = time_global()
-  local squad = get_object_squad(npc)
-  local is_svc = IsSquad(squad) and is_service_squad(squad) or false
   local npos = npc:position()
   local area = IsSquad(squad) and duty_area(squad, tg) or nil
   if IsSquad(squad) and FIGHT.origin_departing(npc, squad, tg, area, false) and
