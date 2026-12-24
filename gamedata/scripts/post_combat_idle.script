@@ -118,7 +118,11 @@ function evaluator_combat_enemy:evaluate()
   if not has_best_enemy then
     local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
     if lad_fn and lad_fn(npc) ~= nil then
-      self.st.timer = nil
+      self.st.timer = 0
+      if self.st.animation then
+        self.st.animation:set_state(nil, true)
+        self.st.animation = nil
+      end
       self.st.eval_cache = nil
       return false
     end
@@ -166,7 +170,7 @@ function evaluator_combat_enemy:evaluate()
   end
 
   if best_enemy == nil and order_active then
-    self.st.timer = nil
+    self.st.timer = 0
     if self.st.animation then
       self.st.animation:set_state(nil, true)
       self.st.animation = nil

@@ -4,6 +4,22 @@ All notable changes to **Global War — Тактика Зоны (Zone Tactics) f
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.0.4 DEV] - 2026-12-24
+
+Pure script release (zero C++ engine changes; reuses verified `1.0.2` Windows x64 binaries — no VM rebuild required).
+
+### Fixed
+- **Peaceful ladder and squad-order branches in `post_combat_idle.script` (Bug #1):** `on_ladder_now` and `order_active` branches now disarm `self.st.timer = 0` instead of arming `nil` (and the `on_ladder_now` branch also stops and clears `self.st.animation`), preventing infinite ladder/scaffolding ping-pong and bogus post-march idle waits after peaceful ladders or squad orders/marches while preserving real combat (`best_enemy ~= nil -> nil`) post-combat idle waits.
+
+### Added
+- **`tests/test_post_combat_idle.lua`:** 9 regression tests covering peaceful ladder crossings, mid-wait ladder abort/no ping-pong, peaceful `player_order` / `transit_march` / `assault_march`, real combat waits, `squad_combat_active`, clearing armed timers from prior combat, and `eval_cache` invalidation / edge cases.
+
+### Verified
+- `luajit tests/test_gw_ai_medkits.lua gamedata/scripts`: **19/19 PASS**.
+- `luajit tests/test_gw_offline_garrison.lua gamedata/scripts`: **16/16 PASS**.
+- `luajit tests/test_post_combat_idle.lua gamedata/scripts`: **9/9 PASS**.
+- `luajit -bl` bytecode check passes across all scripts; `audit_delta.py --verify --strict` OK.
+
 ## [1.0.3] - 2026-12-23
 
 Pure script/config release (zero C++ engine changes; reuses verified `1.0.2` Windows x64 binaries — no VM rebuild required).

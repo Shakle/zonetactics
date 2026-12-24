@@ -1,4 +1,4 @@
-# Global War — Тактика Зоны (Zone Tactics) 1.0.3 — Документация для разработчиков и моддеров
+# Global War — Тактика Зоны (Zone Tactics) 1.0.4 DEV — Документация для разработчиков и моддеров
 
 Техническая карта аддона: архитектура, где что лежит, какой код движка и скриптов менялся, зачем и почему, а также как безопасно перенести отдельные наработки в другие моды на базе OpenXRay / Global War / Call of Chernobyl.
 
@@ -25,7 +25,7 @@ addons/zonetactics/             # Единственная папка аддон
 ├── Start-ZT-Mac.command        # (macOS) резервный CLI-пускач
 ├── fsgame_zt.ltx               # Справочный шаблон оверлея для fsgame.ltx
 ├── README-INSTALL.txt          # Краткая инструкция установки (RU/EN)
-├── PATCH-NOTES.md              # Подробное описание и патч-ноут 1.0.3
+├── PATCH-NOTES.md              # Подробное описание и патч-ноут 1.0.4 DEV
 ├── DEVELOPER-GUIDE.md          # Эта техническая документация
 ├── CHANGELOG.md                # История версий (SemVer)
 ├── LICENSE                     # MIT + атрибуции + дисклеймер GSC
@@ -169,7 +169,7 @@ addons/zonetactics/             # Единственная папка аддон
 | `gw_ai_medkits.script` | ~8 КБ | Скриптовая выдача аптечек NPC + удаление неиспользованных при смерти | `ai_tweaks/gw_squad_combat.ltx` | Нет (чистый Lua) |
 | `gw_lair_trace.script` | ~3 КБ | Диагностический лог гарнизонов у логов мутантов (не меняет состояние) | — | Нет |
 | `gw_squad_roster.script` | ~1.6 КБ | Подсчёт живого состава отряда для ПДА | — | Нет |
-| `gw_zt_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.3"`, `LABEL = "Zone Tactics 1.0.3"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.3` / `Zone Tactics 1.0.3`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
+| `gw_zt_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.4 DEV"`, `LABEL = "Zone Tactics 1.0.4 DEV"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.4 DEV` / `Zone Tactics 1.0.4 DEV`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
 
 ### 4.2. Изменённые ванильные скрипты (по группам)
 - **Боевые схемы и поведение:** `ai_stalker.script`, `rx_ff.script`, `xr_combat*.script`, `xr_cover.script`, `xr_danger.script`, `xr_eat_medkit.script`, `xr_help_wounded.script`, `xr_wounded.script`, `xrs_facer.script`, `xrs_kill_wounded.script`, `axr_fight_from_cover.script`, `axr_stalker_panic.script`, `post_combat_idle.script`, `xr_camper.script`, `xr_corpse_detection.script`, `xr_gather_items.script`.
@@ -178,7 +178,7 @@ addons/zonetactics/             # Единственная папка аддон
 - **Служебные правки совместимости:**
   - `_g.script` — добавлен POSIX-only guard для `package.path` (на Windows не влияет); строка `VERSION = "DEV"` сохранена для парсинга лаунчером.
   - `gm_armament.script` — удалено принудительное переоснащение «Чистого Неба» (`csky_pending` / `check_csky_primary`), оставлены защиты `config_file_exists` и `ini:section_exist`.
-  - `ui_main_menu.script` — добавлена отдельная янтарная строка `Тактика Зоны 1.0.3` / `Zone Tactics 1.0.3` над версией игры.
+  - `ui_main_menu.script` — добавлена отдельная янтарная строка `Тактика Зоны 1.0.4 DEV` / `Zone Tactics 1.0.4 DEV` над версией игры.
   - `xr_motivator.script`, `bind_stalker_ext.script`, `bind_monster.script`, `bind_campfire.script` — подключение коллбэков систем аддона.
 
 ### 4.3. Конфиги (`gamedata/configs/`)

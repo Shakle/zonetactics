@@ -1,21 +1,21 @@
-Global War — Тактика Зоны (Zone Tactics) 1.0.3 (macOS ARM64)
+Global War — Тактика Зоны (Zone Tactics) 1.0.4 DEV (macOS ARM64)
 ============================================================
 
 RU — Установка (офлайн, без перезаписи ванильных файлов)
 -------------------------------------------------------
 Предварительно скачайте:
 1. Чистый Global War 0.5.5 (с установленными патчами 0.5.5-patch1..5).
-2. Архив аддона GW-ZT-1.0.3-macos-arm64.zip.
+2. Архив аддона GW-ZT-1.0.4 DEV-macos-arm64.zip.
 
 Установка (через GWD Launcher Mac.app):
 1. Откройте GWD Launcher Mac.app, выберите (или добавьте локально) папку Global War 0.5.5.
 2. В блоке «Тактика Зоны (Zone Tactics)» нажмите «Установить из .zip» и выберите
-   GW-ZT-1.0.3-macos-arm64.zip.
+   GW-ZT-1.0.4 DEV-macos-arm64.zip.
 3. Лаунчер проверит addon.json и SHA-256 и аккуратно распакует аддон
    в addons/zonetactics/, не трогая корень, bin/ и gamedata/.
 4. Переключайте галочку «Вкл / Выкл» в любой момент перед запуском:
    - Выкл -> чистый Global War
-   - Вкл  -> Global War + Тактика Зоны 1.0.3 (над версией игры появится янтарная строка «Тактика Зоны 1.0.3»)
+   - Вкл  -> Global War + Тактика Зоны 1.0.4 DEV (над версией игры появится янтарная строка «Тактика Зоны 1.0.4 DEV»)
 
 Резервный запуск из Terminal (и режим со спавнером):
 - Обычный запуск: addons/zonetactics/Start-ZT-Mac.command
@@ -54,7 +54,7 @@ EN — Quick Install (Offline, Non-Destructive Overlay)
 -----------------------------------------------------
 Pre-download:
 1. Clean Global War 0.5.5 (with patches 0.5.5-patch1..5).
-2. The macOS ARM64 addon archive GW-ZT-1.0.3-macos-arm64.zip.
+2. The macOS ARM64 addon archive GW-ZT-1.0.4 DEV-macos-arm64.zip.
 
 Install (via GWD Launcher Mac.app):
 Select your GW 0.5.5 folder -> "Install from .zip" -> toggle On/Off anytime before launch.

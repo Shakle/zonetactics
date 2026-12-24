@@ -1,7 +1,7 @@
 {
   "id": "gw-zt",
   "name": "Global War — Тактика Зоны (Zone Tactics)",
-  "version": "1.0.3",
+  "version": "1.0.4 DEV",
   "compat_gw_version": "0.5.5",
   "compat_gw_patches": [
     "0.5.5-patch5"

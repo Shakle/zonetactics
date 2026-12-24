@@ -89,7 +89,7 @@ local function make_env(opts)
       random_0 = "wpn_ak74, 100",
     },
   }
-  local sys_sections = {
+  local sys_sections = opts.sys_sections or {
     wpn_pm = { ammo_class = "ammo_9x18_fmj", scope_status = "0", silencer_status = "0", grenade_launcher_status = "0" },
     wpn_ak74 = { ammo_class = "ammo_5.45x39_fmj", scope_status = "0", silencer_status = "0", grenade_launcher_status = "0" },
     wpn_custom_rifle = { ammo_class = "ammo_5.45x39_fmj", scope_status = "0", silencer_status = "0", grenade_launcher_status = "0" },
@@ -222,7 +222,7 @@ local function make_env(opts)
       end,
     },
     sim_tables = { factions = { "csky" } },
-    ranks = nil,
+    ranks = opts.ranks,
   }
   env._G = env
 
@@ -498,29 +498,29 @@ test("9. cleaned gm_armament.script removes check_csky_primary/csky_pending and 
   assert(#h.spawned == 0, "saved csky NPC must not be upgraded")
 end)
 
-test("10. gw_zt_version.script exports Zone Tactics 1.0.3 and localized menu badge", function()
+test("10. gw_zt_version.script exports Zone Tactics 1.0.4 DEV and localized menu badge", function()
   local h = make_env()
   local v = h.load_mod("gw_zt_version.script")
   assert(v.ADDON_ID == "gw-zt")
   assert(v.NAME == "Zone Tactics", "NAME mismatch: " .. tostring(v.NAME))
-  assert(v.VERSION == "1.0.3", "VERSION mismatch: " .. tostring(v.VERSION))
+  assert(v.VERSION == "1.0.4 DEV", "VERSION mismatch: " .. tostring(v.VERSION))
   assert(v.COMPAT_GW == "0.5.5")
-  assert(v.LABEL == "Zone Tactics 1.0.3", "LABEL mismatch: " .. tostring(v.LABEL))
+  assert(v.LABEL == "Zone Tactics 1.0.4 DEV", "LABEL mismatch: " .. tostring(v.LABEL))
 
   -- Fallback without game.translate_string
-  assert(v.get_menu_label() == "Zone Tactics 1.0.3")
+  assert(v.get_menu_label() == "Zone Tactics 1.0.4 DEV")
 
   -- Fallback when key is unresolved
   h.env.game = { translate_string = function(k) return k end }
-  assert(v.get_menu_label() == "Zone Tactics 1.0.3")
+  assert(v.get_menu_label() == "Zone Tactics 1.0.4 DEV")
 
   -- Russian localization
   h.env.game = { translate_string = function(k) return k == "st_gw_addon_menu_badge" and "Тактика Зоны %s" or k end }
-  assert(v.get_menu_label() == "Тактика Зоны 1.0.3", "RU badge mismatch: " .. tostring(v.get_menu_label()))
+  assert(v.get_menu_label() == "Тактика Зоны 1.0.4 DEV", "RU badge mismatch: " .. tostring(v.get_menu_label()))
 
   -- English localization
   h.env.game = { translate_string = function(k) return k == "st_gw_addon_menu_badge" and "Zone Tactics %s" or k end }
-  assert(v.get_menu_label() == "Zone Tactics 1.0.3", "EN badge mismatch: " .. tostring(v.get_menu_label()))
+  assert(v.get_menu_label() == "Zone Tactics 1.0.4 DEV", "EN badge mismatch: " .. tostring(v.get_menu_label()))
 
   h.env.game = nil
   v.on_game_start()
@@ -1070,6 +1070,113 @@ test("19. service squads cannot claim or steal wounded enemies and keep self-def
   env.db.storage[39001] = { object = closer_npc }
   assert(wounded_taken(closer_npc, enemy_wounded, false) == false, "closer combat squad must still steal wounded claim")
   assert(env.FIGHT.wounded_claims[44807].squad == 39000, "closer combat squad must become claim owner")
+end)
+
+test("20. gm_armament filters dead legacy scopes and unattachable slot_types while preserving valid scopes", function()
+  local function count_item(list, target)
+    local n = 0
+    for _, s in ipairs(list) do
+      if s == target then n = n + 1 end
+    end
+    return n
+  end
+
+  local function roll_weapon(wpn_entry, sys_sections, scope_flag)
+    local spawned_all = {}
+    local arm_cfg = {
+      leader_set = {
+        rank = "leader",
+        scope = scope_flag or 0,
+        random_0 = wpn_entry .. ", 100",
+      },
+    }
+    local h = make_env({
+      default_armament = arm_cfg,
+      sys_sections = sys_sections,
+      ranks = { get_obj_rank_name = function() return "leader" end },
+    })
+    local arm = h.load_mod("gm_armament.script")
+    arm.on_game_start()
+    for i = 1, 40 do
+      local npc = h.new_npc({
+        id = 60000 + i,
+        name = "scope_test_npc_" .. i,
+        community = "csky",
+        rank = "leader",
+        section = "sim_default_csky_4_leader",
+        inv = {},
+      })
+      h.emit("npc_on_net_spawn", npc)
+      for _, sec in ipairs(npc.inv) do
+        spawned_all[#spawned_all + 1] = sec
+      end
+    end
+    return spawned_all
+  end
+
+  local base_sections = {
+    ["ammo_5.45x39_fmj"] = {},
+    addons_table = { ps01 = "scope" },
+    wpn_addon_scope = { slot_type = "99999" },
+    wpn_addon_scope_bino = { slot_type = "99999" },
+    scope_sentinel_99999 = { slot_type = "99999" },
+    scope_sentinel_65545 = { slot_type = "65545" },
+    scope_not_in_addons = { slot_type = "2" },
+    ps01 = { slot_type = "2", addon_type = "base_scope" },
+    wpn_stub_fallback = { ammo_class = "ammo_5.45x39_fmj", scope_status = "2", scope_name = "wpn_addon_scope" },
+    wpn_stub_bino = { ammo_class = "ammo_5.45x39_fmj", scope_status = "2", scope_name = "wpn_addon_scope_bino" },
+    wpn_sent_99999 = { ammo_class = "ammo_5.45x39_fmj", scope_status = "2", scope_name = "scope_sentinel_99999" },
+    wpn_sent_65545 = { ammo_class = "ammo_5.45x39_fmj", scope_status = "2", scope_name = "scope_sentinel_65545" },
+    wpn_unlisted = { ammo_class = "ammo_5.45x39_fmj", scope_status = "2", scope_name = "scope_not_in_addons" },
+    wpn_valid_ps01 = { ammo_class = "ammo_5.45x39_fmj", scope_status = "2", scopes_sect = "wpn_addon_scope,scope_sentinel_99999,ps01" },
+  }
+
+  -- 1. defines.ltx fallback wpn_addon_scope must NEVER spawn (both random leader rolls and explicit scope=1)
+  assert(count_item(roll_weapon("wpn_stub_fallback", base_sections, 0), "wpn_addon_scope") == 0,
+    "wpn_addon_scope fallback must never spawn on leader rolls")
+  assert(count_item(roll_weapon("wpn_stub_fallback", base_sections, 1), "wpn_addon_scope") == 0,
+    "wpn_addon_scope fallback must never spawn even when scope=1")
+
+  -- 2. wpn_addon_scope_bino, sentinel slot_type 99999/65545, and sections missing from addons_table must spawn 0
+  assert(count_item(roll_weapon("wpn_stub_bino", base_sections, 1), "wpn_addon_scope_bino") == 0,
+    "wpn_addon_scope_bino must never spawn")
+  assert(count_item(roll_weapon("wpn_sent_99999", base_sections, 1), "scope_sentinel_99999") == 0,
+    "slot_type=99999 scope must never spawn")
+  assert(count_item(roll_weapon("wpn_sent_65545", base_sections, 1), "scope_sentinel_65545") == 0,
+    "slot_type=65545 scope must never spawn")
+  assert(count_item(roll_weapon("wpn_unlisted", base_sections, 1), "scope_not_in_addons") == 0,
+    "scope missing from [addons_table] must never spawn when [addons_table] exists")
+
+  -- 3. Valid attachable scope (ps01 in addons_table=scope, slot_type=2) still spawns and stubs in same list are ignored
+  local valid_inv = roll_weapon("wpn_valid_ps01", base_sections, 1)
+  assert(count_item(valid_inv, "ps01") == 40, "valid ps01 scope must spawn on all scope=1 rolls")
+  assert(count_item(valid_inv, "wpn_addon_scope") == 0 and count_item(valid_inv, "scope_sentinel_99999") == 0,
+    "stub scopes in mixed scopes_sect list must be filtered out")
+
+  -- 4. Explicit |ps01 on weapon skips extra random/scope=1 duplicate spawn (only the 1 explicit ps01)
+  local explicit_inv = roll_weapon("wpn_valid_ps01|ps01", base_sections, 1)
+  assert(count_item(explicit_inv, "ps01") == 40, "explicit |ps01 must not spawn a second duplicate ps01")
+
+  -- 5. Minimal mock ini without [addons_table] still rejects ^wpn_addon_scope & slot_type 99999/65545, allows normal scope
+  local no_table_sections = {
+    ["ammo_5.45x39_fmj"] = {},
+    wpn_addon_scope = { slot_type = "2" },
+    scope_sentinel_99999 = { slot_type = "99999" },
+    scope_sentinel_65545 = { slot_type = "65545" },
+    normal_scope = { slot_type = "2" },
+    wpn_nt_stub = { ammo_class = "ammo_5.45x39_fmj", scope_status = "2", scope_name = "wpn_addon_scope" },
+    wpn_nt_99999 = { ammo_class = "ammo_5.45x39_fmj", scope_status = "2", scope_name = "scope_sentinel_99999" },
+    wpn_nt_65545 = { ammo_class = "ammo_5.45x39_fmj", scope_status = "2", scope_name = "scope_sentinel_65545" },
+    wpn_nt_ok = { ammo_class = "ammo_5.45x39_fmj", scope_status = "2", scope_name = "normal_scope" },
+  }
+  assert(count_item(roll_weapon("wpn_nt_stub", no_table_sections, 1), "wpn_addon_scope") == 0,
+    "no addons_table: ^wpn_addon_scope must still be rejected")
+  assert(count_item(roll_weapon("wpn_nt_99999", no_table_sections, 1), "scope_sentinel_99999") == 0,
+    "no addons_table: slot_type=99999 must still be rejected")
+  assert(count_item(roll_weapon("wpn_nt_65545", no_table_sections, 1), "scope_sentinel_65545") == 0,
+    "no addons_table: slot_type=65545 must still be rejected")
+  assert(count_item(roll_weapon("wpn_nt_ok", no_table_sections, 1), "normal_scope") == 40,
+    "no addons_table: valid normal_scope must still spawn")
 end)
 
 print("ALL GW ZT ADDON TESTS PASSED (" .. passed .. " cases)")

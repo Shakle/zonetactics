@@ -16,6 +16,38 @@ function getFilePath(faction)
   return strformat(FILE_NAME, faction)
 end
 
+local function is_valid_attachable_scope(ini, sec)
+  if not sec or sec == "" or not ini:section_exist(sec) then
+    return false
+  end
+  if string.find(sec, "^wpn_addon_scope") then
+    return false
+  end
+  local slot_raw = nil
+  if type(ini.r_string_ex) == "function" then
+    slot_raw = ini:r_string_ex(sec, "slot_type")
+  end
+  if slot_raw == nil and type(ini.r_float_ex) == "function" then
+    slot_raw = ini:r_float_ex(sec, "slot_type")
+  end
+  local slot_type = tonumber(slot_raw)
+  if slot_type == 99999 or slot_type == 65545 then
+    return false
+  end
+  if ini:section_exist("addons_table") then
+    if type(ini.line_exist) ~= "function" or not ini:line_exist("addons_table", sec) then
+      return false
+    end
+    if type(ini.r_string_ex) == "function" then
+      local kind = ini:r_string_ex("addons_table", sec)
+      if kind ~= nil and kind ~= "scope" then
+        return false
+      end
+    end
+  end
+  return true
+end
+
 local function spawn_wpn(section, npc, item, faction)
   local ini = system_ini()
   local wpn_section = section
@@ -97,7 +129,7 @@ local function spawn_wpn(section, npc, item, faction)
         local valid_scopes = {}
         for i = 1, #scope_choices do
           local sec = scope_choices[i]
-          if sec and sec ~= "" and ini:section_exist(sec) then
+          if is_valid_attachable_scope(ini, sec) then
             valid_scopes[#valid_scopes + 1] = sec
           end
         end
