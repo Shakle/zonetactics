@@ -1,0 +1,1490 @@
+{
+  "checkpoints": {
+    "garbage_base": "latest:l02_garbage",
+    "darkscape_base": "latest:k01_darkscape",
+    "darkvalley_early": "latest:l04_darkvalley",
+    "predban_base": "latest:predban",
+    "marsh_base": "latest:k00_marsh",
+    "underpass_base": "latest:jupiter_underground",
+    "bar_base": "latest:l05_bar",
+    "trucks_base": "latest:k02_trucks_cemetery",
+    "limansk_base": "latest:l10_limansk",
+    "agru_base": "latest:l03u_agr_underground"
+  },
+  "suites": {
+    "smoke": [
+      "forest-1v1-skirmish",
+      "lugashi-defense",
+      "workshop-doorway-breach",
+      "darkvalley-stairs-up",
+      "pole-orders-lifecycle"
+    ],
+    "full": [
+      "forest-1v1-skirmish",
+      "forest-2v1-reinforce",
+      "lugashi-defense",
+      "workshop-doorway-breach",
+      "warehouse-multi-entrance",
+      "darkvalley-stairs-up",
+      "darkvalley-stairs-down",
+      "predban-multifloor-2v2",
+      "predban-multifloor-3v2-reinforce",
+      "pole-orders-lifecycle"
+    ],
+    "pda-ops": [
+      "pole-pda-commands-matrix",
+      "pole-pda-capture-neutral",
+      "pole-midcombat-redirect-retreat",
+      "pole-pda-reinforce-under-fire",
+      "pole-multiwave-garrison-defense",
+      "warehouse-pda-2squad-regroup-assault"
+    ],
+    "stage2": [
+      "pole-pda-4v2-redirect-operation",
+      "pole-pda-5v2-mass-operation",
+      "warehouse-pda-single-gate-queue",
+      "pole-pda-saveload-midbattle",
+      "pole-alife-online-offline-transition",
+      "pole-micro-perception-lane-ammo",
+      "pole-micro-wounded-medic-hostage"
+    ],
+    "stage3": [
+      "marsh-detour-rally-skirmish",
+      "underpass-tunnel-gate-breach",
+      "bar-alert-barman-continuity",
+      "trucks-containers-peek-lane",
+      "limansk-twofloor-courtyard-assault"
+    ],
+    "tactical-mastery": [
+      "forest-hill-ridge-skirmish",
+      "predban-smartcover-assault",
+      "limansk-grenade-courtyard",
+      "pole-night-rain-firefight",
+      "darkvalley-mixed-arms-push"
+    ],
+    "all": [
+      "forest-1v1-skirmish",
+      "forest-2v1-reinforce",
+      "lugashi-defense",
+      "workshop-doorway-breach",
+      "warehouse-multi-entrance",
+      "darkvalley-stairs-up",
+      "darkvalley-stairs-down",
+      "predban-multifloor-2v2",
+      "predban-multifloor-3v2-reinforce",
+      "pole-orders-lifecycle",
+      "pole-pda-commands-matrix",
+      "pole-pda-capture-neutral",
+      "pole-midcombat-redirect-retreat",
+      "pole-pda-reinforce-under-fire",
+      "pole-multiwave-garrison-defense",
+      "warehouse-pda-2squad-regroup-assault",
+      "pole-pda-4v2-redirect-operation",
+      "pole-pda-5v2-mass-operation",
+      "warehouse-pda-single-gate-queue",
+      "pole-pda-saveload-midbattle",
+      "pole-alife-online-offline-transition",
+      "pole-micro-perception-lane-ammo",
+      "pole-micro-wounded-medic-hostage",
+      "marsh-detour-rally-skirmish",
+      "underpass-tunnel-gate-breach",
+      "bar-alert-barman-continuity",
+      "trucks-containers-peek-lane",
+      "limansk-twofloor-courtyard-assault"
+    ]
+  },
+  "scenarios": {
+    "forest-1v1-skirmish": {
+      "description": "1v1 forest combat with trees/occlusion and resident defenders at ds_forest_lair",
+      "mode": "staged-skirmish",
+      "checkpoint": "darkscape_base",
+      "duration": 60,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "k01_darkscape",
+        "anchor_smart": "ds_forest_lair",
+        "observer_vertex": 314110,
+        "defend_anchor": true,
+        "resident_defender": true,
+        "resident_defender_max": 1,
+        "attacker_spawns": [
+          {"vertex": 330041, "game_vertex": 1424, "section": "varyag_sim_squad_legend"}
+        ],
+        "regions": {
+          "forest_contact": {"min": {"x": -49, "y": -4, "z": -350}, "max": {"x": -19, "y": 3, "z": -301}}
+        }
+      },
+      "assertions": {
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "min_shooter_ratio": 0.5,
+        "max_blind_pacing_npcs": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "forest-2v1-reinforce": {
+      "description": "Delayed reinforcement joins an active forest battle while initial wave still fights",
+      "mode": "staged-skirmish",
+      "checkpoint": "darkscape_base",
+      "duration": 75,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "reinforce": true,
+      "fixture": {
+        "level_name": "k01_darkscape",
+        "anchor_smart": "ds_forest_lair",
+        "observer_vertex": 314110,
+        "defend_anchor": true,
+        "resident_defender": true,
+        "resident_defender_max": 1,
+        "attacker_spawns": [
+          {"vertex": 330041, "game_vertex": 1424, "section": "varyag_sim_squad_master"}
+        ],
+        "reinforcement": {
+          "vertex": 334076, "game_vertex": 1204, "section": "varyag_sim_squad_advanced", "delay_ms": 0
+        },
+        "regions": {
+          "forest_contact": {"min": {"x": -49, "y": -4, "z": -350}, "max": {"x": -19, "y": 3, "z": -301}}
+        }
+      },
+      "assertions": {
+        "require_reinforcement_overlap": true,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "lugashi-defense": {
+      "description": "Multi-squad resident village defense under 2-squad attack at pol_smart_terrain_1_1",
+      "mode": "staged-skirmish",
+      "save": "last",
+      "duration": 75,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_smart_terrain_1_1",
+        "observer_vertex": 162108,
+        "defend_anchor": true,
+        "resident_defender": true,
+        "resident_defender_max": 2,
+        "attacker_spawns": [
+          {"vertex": 134081, "game_vertex": 5704, "section": "varyag_sim_squad_advanced"},
+          {"vertex": 152980, "game_vertex": 5589, "section": "varyag_sim_squad_advanced"}
+        ],
+        "regions": {
+          "lugashi_contact": {"min": {"x": -145, "y": -24, "z": -54}, "max": {"x": -101, "y": -14, "z": -15}}
+        }
+      },
+      "assertions": {
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_defender_objective_dist_m": 60,
+        "max_blind_pacing_npcs": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "workshop-doorway-breach": {
+      "description": "Assault through narrow workshop doorway against interior defenders",
+      "mode": "staged-skirmish",
+      "save": "last",
+      "duration": 90,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_smart_terrain_1_3",
+        "observer_vertex": 120170,
+        "sample_period_ms": 250,
+        "defend_anchor": false,
+        "hold_defenders_at_spawn": true,
+        "attacker_spawns": [
+          {"vertex": 107532, "game_vertex": 5573, "section": "csky_sim_squad_master"}
+        ],
+        "defender_spawns": [
+          {"vertex": 100850, "game_vertex": 5574, "section": "varyag_sim_squad_advanced"}
+        ],
+        "regions": {
+          "doorway": {"min": {"x": -163.3, "y": -0.5, "z": 185.9}, "max": {"x": -162.2, "y": 1.5, "z": 187.3}},
+          "interior": {"min": {"x": -170.0, "y": -0.5, "z": 185.5}, "max": {"x": -162.8, "y": 1.5, "z": 190.0}}
+        }
+      },
+      "assertions": {
+        "min_region_attackers": {"doorway": 1, "interior": 1},
+        "min_region_hits_either": {"interior": 1},
+        "forbid_total_attacker_wipeout": true,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "warehouse-multi-entrance": {
+      "description": "Multi-squad 3x2 base assault from multiple entrances at pol_bar",
+      "mode": "staged-skirmish",
+      "save": "last",
+      "duration": 105,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 240,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_bar",
+        "observer_vertex": 321339,
+        "defend_anchor": true,
+        "attacker_spawns": [
+          {"vertex": 313766, "section": "varyag_sim_squad_advanced"},
+          {"vertex": 315674, "section": "varyag_sim_squad_advanced"},
+          {"vertex": 325902, "section": "varyag_sim_squad_advanced"}
+        ],
+        "defender_spawns": [
+          {"vertex": 327546, "section": "csky_sim_squad_advanced"},
+          {"vertex": 331595, "section": "csky_sim_squad_advanced"}
+        ],
+        "regions": {
+          "sw_approach": {"min": {"x": 115, "y": -2, "z": -5}, "max": {"x": 165, "y": 4, "z": 40}},
+          "north_approach": {"min": {"x": 160, "y": -2, "z": 90}, "max": {"x": 215, "y": 4, "z": 135}},
+          "warehouse_yard": {"min": {"x": 165, "y": -2, "z": 30}, "max": {"x": 220, "y": 6, "z": 85}}
+        }
+      },
+      "assertions": {
+        "min_attacking_squads_contact": 3,
+        "min_contact_bearing_spread_deg": 45,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_blind_pacing_npcs": 0,
+        "min_shooter_ratio": 0.5,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "darkvalley-stairs-up": {
+      "description": "Multi-flight stairwell ascent against upper-floor defenders at val_base_zavod",
+      "mode": "staged-skirmish",
+      "checkpoint": "darkvalley_early",
+      "duration": 105,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "l04_darkvalley",
+        "anchor_smart": "val_base_zavod",
+        "observer_vertex": 174786,
+        "sample_period_ms": 200,
+        "defend_anchor": false,
+        "hold_defenders_at_spawn": true,
+        "attacker_spawns": [
+          {"vertex": 216110, "game_vertex": 1636, "section": "varyag_sim_squad_advanced"}
+        ],
+        "defender_spawns": [
+          {"vertex": 222047, "game_vertex": 1650, "section": "csky_sim_squad_advanced"}
+        ],
+        "regions": {
+          "stairwell": {"min": {"x": 39.7, "y": 1.3, "z": -42.4}, "max": {"x": 44.3, "y": 11.4, "z": -39.6}},
+          "upper_landing": {"min": {"x": 42.6, "y": 11.4, "z": -44.5}, "max": {"x": 46.5, "y": 12.3, "z": -39.5}},
+          "upper_floor": {"min": {"x": 39.5, "y": 11.4, "z": -46}, "max": {"x": 51, "y": 13, "z": -31}}
+        }
+      },
+      "assertions": {
+        "min_region_attackers": {"upper_landing": 2, "upper_floor": 2},
+        "min_region_hits_either": {"upper_floor": 1},
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "darkvalley-stairs-down": {
+      "description": "Multi-flight stairwell descent from upper floor to ground defenders at val_base_zavod",
+      "mode": "staged-skirmish",
+      "checkpoint": "darkvalley_early",
+      "duration": 95,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "l04_darkvalley",
+        "anchor_smart": "val_base_zavod",
+        "observer_vertex": 174786,
+        "sample_period_ms": 200,
+        "defend_anchor": false,
+        "hold_defenders_at_spawn": true,
+        "attacker_spawns": [
+          {"vertex": 222047, "game_vertex": 1650, "section": "varyag_sim_squad_advanced"}
+        ],
+        "defender_spawns": [
+          {"vertex": 216110, "game_vertex": 1636, "section": "csky_sim_squad_advanced"}
+        ],
+        "regions": {
+          "stairwell": {"min": {"x": 39.7, "y": 1.3, "z": -42.4}, "max": {"x": 44.3, "y": 11.4, "z": -39.6}},
+          "upper_landing": {"min": {"x": 42.6, "y": 11.4, "z": -44.5}, "max": {"x": 46.5, "y": 12.3, "z": -39.5}},
+          "ground_foot": {"min": {"x": 39.0, "y": 0.0, "z": -44.0}, "max": {"x": 50.0, "y": 2.5, "z": -35.0}}
+        }
+      },
+      "assertions": {
+        "min_region_attackers": {"stairwell": 2, "ground_foot": 1},
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "predban-multifloor-2v2": {
+      "description": "Simultaneous multi-floor indoor and street 2v2 battle at pre_baza2",
+      "mode": "staged-skirmish",
+      "checkpoint": "predban_base",
+      "duration": 120,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "predban",
+        "anchor_smart": "pre_baza2",
+        "observer_vertex": 129263,
+        "sample_period_ms": 250,
+        "defend_anchor": true,
+        "hold_defenders_at_spawn": false,
+        "attacker_spawns": [
+          {"vertex": 193527, "section": "csky_sim_squad_master"},
+          {"vertex": 149611, "section": "csky_sim_squad_master"}
+        ],
+        "defender_spawns": [
+          {"vertex": 181354, "section": "varyag_sim_squad_advanced"},
+          {"vertex": 147578, "section": "varyag_sim_squad_nachunaushu"}
+        ],
+        "regions": {
+          "ground_courtyard": {"min": {"x": -542, "y": -1.5, "z": -165}, "max": {"x": -495, "y": 3.5, "z": -120}},
+          "upper_floor_1": {"min": {"x": -542, "y": 4.2, "z": -165}, "max": {"x": -484, "y": 8.5, "z": -120}},
+          "upper_floor_2": {"min": {"x": -542, "y": 8.8, "z": -135}, "max": {"x": -528, "y": 12.5, "z": -118}},
+          "street_outside": {"min": {"x": -535, "y": -2.0, "z": -182}, "max": {"x": -485, "y": 3.5, "z": -138}}
+        }
+      },
+      "assertions": {
+        "min_region_attackers": {"upper_floor_1": 1},
+        "min_region_hits_either": {"ground_courtyard": 1},
+        "max_passive_alert_npcs": 1,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "predban-multifloor-3v2-reinforce": {
+      "description": "Multi-floor 2v2 battle at pre_baza2 plus delayed 3rd street attacking reinforcement",
+      "mode": "staged-skirmish",
+      "checkpoint": "predban_base",
+      "duration": 120,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "reinforce": true,
+      "fixture": {
+        "level_name": "predban",
+        "anchor_smart": "pre_baza2",
+        "observer_vertex": 129263,
+        "sample_period_ms": 250,
+        "defend_anchor": true,
+        "hold_defenders_at_spawn": false,
+        "attacker_spawns": [
+          {"vertex": 149611, "section": "csky_sim_squad_advanced"},
+          {"vertex": 193527, "section": "csky_sim_squad_advanced"}
+        ],
+        "defender_spawns": [
+          {"vertex": 147554, "section": "varyag_sim_squad_advanced"},
+          {"vertex": 147578, "section": "varyag_sim_squad_advanced"}
+        ],
+        "reinforcement": {
+          "vertex": 150608, "section": "csky_sim_squad_advanced", "delay_ms": 1500
+        },
+        "regions": {
+          "ground_courtyard": {"min": {"x": -542, "y": -1.5, "z": -165}, "max": {"x": -495, "y": 3.5, "z": -120}},
+          "upper_floor_1": {"min": {"x": -542, "y": 4.2, "z": -165}, "max": {"x": -495, "y": 8.5, "z": -120}},
+          "street_outside": {"min": {"x": -535, "y": -2.0, "z": -182}, "max": {"x": -485, "y": 3.5, "z": -138}}
+        }
+      },
+      "assertions": {
+        "require_reinforcement_overlap": true,
+        "max_passive_alert_npcs": 1,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "pole-orders-lifecycle": {
+      "description": "In-engine verification of manual point orders, mid-march redirect, squad target, self-order rejection, and post-arrival hold protection",
+      "mode": "orders-lifecycle",
+      "save": "last",
+      "duration": 75,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_smart_terrain_1_2",
+        "redirect_smart": "pol_smart_terrain_1_1",
+        "observer_vertex": 162108,
+        "attacker_spawns": [
+          {"vertex": 183426, "game_vertex": 5704, "section": "csky_sim_squad_advanced"},
+          {"vertex": 152980, "game_vertex": 5589, "section": "csky_sim_squad_advanced"}
+        ],
+        "defender_spawns": [
+          {"vertex": 116372, "game_vertex": 5573, "section": "varyag_sim_squad_advanced"}
+        ]
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "max_lua_errors": 0
+      }
+    },
+    "pole-pda-commands-matrix": {
+      "description": "Real pda_pda_flagger dispatch matrix: defence, attack, capture redirect, follow, follow-cancel, self-order rejection, and pda:packed reserve unpack",
+      "mode": "pda-ops",
+      "save": "last",
+      "duration": 65,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_smart_terrain_1_2",
+        "redirect_smart": "pol_smart_terrain_2_2",
+        "reserve_smart": "pol_smart_terrain_1_3",
+        "observer_vertex": 162108,
+        "hold_defenders_at_spawn": true,
+        "pda_scenario": "commands_matrix",
+        "attacker_spawns": [
+          {"vertex": 134081, "game_vertex": 5704, "section": "csky_sim_squad_advanced"},
+          {"vertex": 152980, "game_vertex": 5589, "section": "csky_sim_squad_advanced"}
+        ],
+        "defender_spawns": [
+          {"vertex": 116372, "game_vertex": 5573, "section": "varyag_sim_squad_advanced"}
+        ]
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "pda_defence_order",
+          "pda_auto_override_blocked",
+          "pda_attack_squad_order",
+          "pda_self_order_rejected",
+          "pda_defence_march_progress",
+          "pda_capture_redirect",
+          "pda_follow_order",
+          "pda_follow_active_and_moving",
+          "pda_follow_cancel_to_defence",
+          "pda_packed_reserve_unpack",
+          "pda_follow_cancel_progress",
+          "pda_packed_reserve_online_progress"
+        ],
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "pole-pda-capture-neutral": {
+      "description": "A live PDA squad approaches an empty neutral point from outside capture range and takes ownership for its faction",
+      "mode": "pda-ops",
+      "save": "last",
+      "duration": 90,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_smart_terrain_1_2",
+        "observer_vertex": 120170,
+        "hold_defenders_at_spawn": true,
+        "pda_scenario": "capture_neutral",
+        "attacker_spawns": [
+          {"vertex": 152980, "game_vertex": 5589, "section": "csky_sim_squad_advanced"}
+        ],
+        "defender_spawns": [
+          {"vertex": 116372, "game_vertex": 5573, "section": "varyag_sim_squad_advanced"}
+        ]
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "pda_capture_neutral_start",
+          "pda_capture_order_accepted",
+          "pda_capture_approach",
+          "pda_capture_arrived",
+          "pda_capture_owner_changed",
+          "pda_capture_owner_held"
+        ],
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "pole-midcombat-redirect-retreat": {
+      "description": "Live combat engagement followed by mid-combat PDA defence redirect to regroup smart behind the squad",
+      "mode": "pda-combat-ops",
+      "save": "last",
+      "duration": 115,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_smart_terrain_1_2",
+        "redirect_smart": "pol_smart_terrain_2_2",
+        "observer_vertex": 162108,
+        "hold_defenders_at_spawn": true,
+        "pda_scenario": "midcombat_redirect",
+        "attacker_spawns": [
+          {"vertex": 134081, "game_vertex": 5704, "section": "csky_sim_squad_legend"}
+        ],
+        "defender_spawns": [
+          {"vertex": 152980, "game_vertex": 5589, "section": "varyag_sim_squad_advanced"}
+        ]
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "midcombat_initial_attack",
+          "combat_started_before_redirect",
+          "midcombat_redirect_accepted",
+          "midcombat_redirect_auto_blocked",
+          "midcombat_regroup_toward_redirect"
+        ],
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "pole-pda-reinforce-under-fire": {
+      "description": "Vanguard engages enemy defenders while a packed garrison reserve is unpacked and ordered in via pda:packed under active fire",
+      "mode": "pda-combat-ops",
+      "save": "last",
+      "duration": 90,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "reinforce": true,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_smart_terrain_1_1",
+        "reserve_smart": "pol_smart_terrain_1_1",
+        "observer_vertex": 162108,
+        "hold_defenders_at_spawn": true,
+        "pda_scenario": "packed_reinforce_under_fire",
+        "attacker_spawns": [
+          {"vertex": 134081, "game_vertex": 5704, "section": "csky_sim_squad_advanced"}
+        ],
+        "defender_spawns": [
+          {"vertex": 152980, "game_vertex": 5589, "section": "varyag_sim_squad_master"},
+          {"vertex": 152988, "game_vertex": 5589, "section": "varyag_sim_squad_advanced"}
+        ],
+        "packed_reinforcement": {
+          "section": "csky_sim_squad_master",
+          "delay_ms": 0
+        }
+      },
+      "assertions": {
+        "require_reinforcement_overlap": true,
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "vanguard_attack_order",
+          "packed_reinforce_dispatched",
+          "packed_reinforce_protected"
+        ],
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "pole-multiwave-garrison-defense": {
+      "description": "Resident defenders hold pol_smart_terrain_1_1 against Wave 1 + delayed Wave 2 enemy assault",
+      "mode": "staged-skirmish",
+      "save": "last",
+      "duration": 105,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "reinforce": true,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_smart_terrain_1_1",
+        "observer_vertex": 162108,
+        "defend_anchor": true,
+        "resident_defender": true,
+        "resident_defender_max": 2,
+        "attacker_spawns": [
+          {"vertex": 134081, "game_vertex": 5704, "section": "varyag_sim_squad_veteran"}
+        ],
+        "reinforcement": {
+          "vertex": 152980,
+          "game_vertex": 5589,
+          "section": "varyag_sim_squad_advanced",
+          "delay_ms": 0
+        }
+      },
+      "assertions": {
+        "require_reinforcement_overlap": true,
+        "min_attacking_squads_contact": 2,
+        "max_defender_objective_dist_m": 60,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_blind_pacing_npcs": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "warehouse-pda-2squad-regroup-assault": {
+      "description": "Two friendly squads start in PDA attack + follow formation at the pol_dvor approach fork, then transition the wingman into independent assault",
+      "mode": "pda-combat-ops",
+      "save": "last",
+      "duration": 115,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 240,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_dvor",
+        "observer_vertex": 313136,
+        "defend_anchor": false,
+        "hold_defenders_at_spawn": true,
+        "pda_scenario": "follow_to_assault",
+        "attacker_spawns": [
+          {"vertex": 308907, "section": "csky_sim_squad_master"},
+          {"vertex": 310080, "section": "csky_sim_squad_master"}
+        ],
+        "defender_spawns": [
+          {"vertex": 317273, "section": "varyag_sim_squad_veteran"},
+          {"vertex": 320054, "section": "varyag_sim_squad_advanced"}
+        ]
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "wingman_follow_started",
+          "wingman_follow_to_assault"
+        ],
+        "min_attacking_squads_contact": 2,
+        "min_contact_bearing_spread_deg": 25,
+        "forbid_total_attacker_wipeout": true,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "pole-pda-4v2-redirect-operation": {
+      "description": "Four friendly squads receive PDA attack on pol_bar while squad 4 is redirected mid-march to pol_dvor; remaining three maintain operation and engage defenders",
+      "mode": "pda-combat-ops",
+      "save": "last",
+      "duration": 100,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 250,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_bar",
+        "redirect_smart": "pol_dvor",
+        "observer_vertex": 321339,
+        "defend_anchor": true,
+        "pda_scenario": "op_4v2_redirect",
+        "attacker_spawns": [
+          {"vertex": 313766, "section": "csky_sim_squad_advanced"},
+          {"vertex": 315674, "section": "csky_sim_squad_advanced"},
+          {"vertex": 333031, "section": "csky_sim_squad_advanced"},
+          {"vertex": 315183, "section": "csky_sim_squad_advanced"}
+        ],
+        "defender_spawns": [
+          {"vertex": 327546, "section": "varyag_sim_squad_veteran"},
+          {"vertex": 331595, "section": "varyag_sim_squad_veteran"}
+        ],
+        "regions": {
+          "warehouse_yard": {"min": {"x": 165, "y": -2, "z": 30}, "max": {"x": 220, "y": 6, "z": 85}}
+        }
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "op4v2_all_4_ordered",
+          "op4v2_sq4_redirected_midmarch",
+          "op4v2_sq4_progressed_to_redirect",
+          "op4v2_remaining_3_engaged"
+        ],
+        "min_attacking_squads_contact": 3,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_blind_pacing_npcs": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "pole-pda-5v2-mass-operation": {
+      "description": "Five friendly squads ordered in staggered waves onto pol_bar; verifies 5-squad coordination, frame budget, and C11 post-capture continuity",
+      "mode": "pda-combat-ops",
+      "save": "last",
+      "duration": 105,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 250,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_bar",
+        "observer_vertex": 321339,
+        "defend_anchor": true,
+        "pda_scenario": "op_5v2_mass",
+        "attacker_spawns": [
+          {"vertex": 313766, "section": "csky_sim_squad_advanced"},
+          {"vertex": 315674, "section": "csky_sim_squad_advanced"},
+          {"vertex": 325902, "section": "csky_sim_squad_advanced"},
+          {"vertex": 316465, "section": "csky_sim_squad_advanced"},
+          {"vertex": 333031, "section": "csky_sim_squad_advanced"}
+        ],
+        "defender_spawns": [
+          {"vertex": 327546, "section": "varyag_sim_squad_veteran"},
+          {"vertex": 331595, "section": "varyag_sim_squad_veteran"}
+        ],
+        "regions": {
+          "warehouse_yard": {"min": {"x": 165, "y": -2, "z": 30}, "max": {"x": 220, "y": 6, "z": 85}}
+        }
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "op5v2_wave1_3squads_ordered",
+          "op5v2_wave2_2squads_ordered",
+          "op5v2_all_5_accounted_and_progressed",
+          "op5v2_c11_overcapacity_continuity_and_clean_targets"
+        ],
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_blind_pacing_npcs": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "warehouse-pda-single-gate-queue": {
+      "description": "Three friendly squads queued outside the single north gate of pol_bar advance sequentially through the chokepoint into warehouse_yard",
+      "mode": "pda-combat-ops",
+      "save": "last",
+      "duration": 100,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 250,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_bar",
+        "observer_vertex": 321339,
+        "defend_anchor": false,
+        "hold_defenders_at_spawn": true,
+        "pda_scenario": "single_gate_queue",
+        "attacker_spawns": [
+          {"vertex": 334622, "section": "csky_sim_squad_master"},
+          {"vertex": 334246, "section": "csky_sim_squad_master"},
+          {"vertex": 325902, "section": "csky_sim_squad_master"}
+        ],
+        "defender_spawns": [
+          {"vertex": 327546, "section": "varyag_sim_squad_advanced"},
+          {"vertex": 331595, "section": "varyag_sim_squad_advanced"}
+        ],
+        "regions": {
+          "north_gate": {"min": {"x": 192, "y": -2, "z": 80}, "max": {"x": 224, "y": 5, "z": 95}},
+          "warehouse_yard": {"min": {"x": 165, "y": -2, "z": 30}, "max": {"x": 220, "y": 6, "z": 79.5}}
+        }
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "single_gate_all_3_ordered",
+          "single_gate_queue_progressed"
+        ],
+        "min_region_attackers": {"north_gate": 4, "warehouse_yard": 4},
+        "min_region_hits_either": {"warehouse_yard": 1},
+        "min_attacking_squads_contact": 2,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "garbage-depot-east-gate": {
+      "description": "Three Clear Sky squads attack the Bandit-held Garbage Depot via its east gate, cross the entry yard, and spread out under fire",
+      "mode": "pda-combat-ops",
+      "checkpoint": "garbage_base",
+      "duration": 110,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 180,
+      "fixture": {
+        "level_name": "l02_garbage",
+        "anchor_smart": "gar_smart_terrain_depo",
+        "observer_vertex": 136598,
+        "defend_anchor": true,
+        "hold_defenders_at_spawn": true,
+        "pda_scenario": "gate_assault",
+        "opposing_min_npcs": 6,
+        "attacker_spawns": [
+          {"vertex": 139181, "game_vertex": 682, "section": "csky_sim_squad_veteran"},
+          {"vertex": 140461, "game_vertex": 657, "section": "csky_sim_squad_advanvet"},
+          {"vertex": 144383, "game_vertex": 657, "section": "csky_sim_squad_advanvet"}
+        ],
+        "defender_spawns": [
+          {"vertex": 129368, "game_vertex": 682, "section": "bandit_sim_squad_advanced"},
+          {"vertex": 121795, "game_vertex": 682, "section": "bandit_sim_squad_advanced"}
+        ],
+        "regions": {
+          "east_approach": {"min": {"x": -37, "y": -2, "z": -5}, "max": {"x": 4, "y": 2.5, "z": 27}},
+          "east_gate": {"min": {"x": -43, "y": -2, "z": 9.8}, "max": {"x": -37.1, "y": 2.5, "z": 13.4}},
+          "east_yard_and_shed": {"min": {"x": -114, "y": -2, "z": 2}, "max": {"x": -45, "y": 2.5, "z": 20}},
+          "south_lane": {"min": {"x": -114, "y": -2, "z": 2}, "max": {"x": -45, "y": 2.5, "z": 7}},
+          "center_lane": {"min": {"x": -114, "y": -2, "z": 7.1}, "max": {"x": -45, "y": 2.5, "z": 13}},
+          "north_lane": {"min": {"x": -114, "y": -2, "z": 13.1}, "max": {"x": -45, "y": 2.5, "z": 20}}
+        }
+      },
+      "assertions": {
+        "required_order_checks": ["gate_assault_orders_accepted"],
+        "gate_transit": {
+          "approach": "east_approach",
+          "threshold": "east_gate",
+          "interior": "east_yard_and_shed",
+          "lanes": ["south_lane", "center_lane", "north_lane"],
+          "min_attackers": 5,
+          "min_squads": 2,
+          "min_simultaneous_lanes": 3,
+          "min_hits_from_inside": 1,
+          "max_threshold_dwell_ms": 10000
+        },
+        "min_attacking_squads_contact": 2,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "pole-pda-saveload-midbattle": {
+      "description": "True two-boot native save/load test: Boot 1 engages enemy, unpacks packed reserve, records deaths & orders, saves qa_midbattle; Boot 2 loads qa_midbattle and verifies zero resurrection/duplicates and preserved orders",
+      "mode": "pda-saveload-ops",
+      "save": "last",
+      "duration": 45,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_smart_terrain_1_1",
+        "redirect_smart": "pol_smart_terrain_2_2",
+        "reserve_smart": "pol_smart_terrain_1_2",
+        "observer_vertex": 162108,
+        "hold_defenders_at_spawn": true,
+        "pda_scenario": "saveload_midbattle",
+        "attacker_spawns": [
+          {"vertex": 134081, "game_vertex": 5704, "section": "csky_sim_squad_legend"},
+          {"vertex": 183426, "game_vertex": 5704, "section": "csky_sim_squad_advanced"}
+        ],
+        "defender_spawns": [
+          {"vertex": 152980, "game_vertex": 5589, "section": "varyag_sim_squad_advanced"}
+        ]
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "saveload_boot1_snapshot_valid",
+          "saveload_orders_preserved",
+          "saveload_packed_meta_preserved",
+          "saveload_no_dead_resurrected_or_dups",
+          "saveload_postload_progress_completed"
+        ],
+        "max_same_side_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "pole-alife-online-offline-transition": {
+      "description": "Verifies C8 online commander handoff, natural switch_distance (>350m) offline transition, C6 offline PDA order, C12 offline encounter consistency, and first-online-frame integrity after return",
+      "mode": "alife-transition-ops",
+      "save": "last",
+      "duration": 110,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 250,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_bar",
+        "redirect_smart": "pol_smart_terrain_2_2",
+        "observer_vertex": 321339,
+        "far_observer_vertex": 50,
+        "defend_anchor": true,
+        "pda_scenario": "alife_transition",
+        "attacker_spawns": [
+          {"vertex": 316465, "section": "csky_sim_squad_master"},
+          {"vertex": 315257, "section": "csky_sim_squad_advanced"}
+        ],
+        "defender_spawns": [
+          {"vertex": 327546, "section": "varyag_sim_squad_veteran"}
+        ]
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "c8_commander_handoff_online",
+          "c6_switched_offline_naturally",
+          "c6_offline_pda_order_accepted",
+          "c12_offline_encounter_consistent",
+          "c6_returned_online_first_frame_valid",
+          "c6_post_return_online_progress"
+        ],
+        "max_same_side_hits": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "pole-micro-perception-lane-ammo": {
+      "description": "Controlled workshop micro-episode verifying A2 sound/hit distinction, A1 LOS-loss no-wallhack memory, A3 friendly muzzle-lane hold/resume, and A8 empty-mag reload recovery",
+      "mode": "micro-episodes",
+      "save": "last",
+      "duration": 65,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 200,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_smart_terrain_1_3",
+        "observer_vertex": 120170,
+        "sample_period_ms": 250,
+        "defend_anchor": false,
+        "hold_defenders_at_spawn": true,
+        "pda_scenario": "perception_lane_ammo",
+        "attacker_spawns": [
+          {"vertex": 113208, "section": "csky_sim_squad_master", "max_members": 2}
+        ],
+        "defender_spawns": [
+          {"vertex": 95160, "section": "varyag_sim_squad_advanced", "max_members": 1}
+        ]
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "a2_sound_vs_confirmed_hit",
+          "a1_los_loss_no_wallhack",
+          "a3_hold_fire_when_ally_in_lane",
+          "a3_resume_fire_when_lane_clear",
+          "a8_empty_mag_reload_and_resume"
+        ],
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "pole-micro-wounded-medic-hostage": {
+      "description": "Workshop micro-episode verifying A7 dead role cleanup, B8 post-combat clear, and B9 medic healing wounded ally while protected hostage remains unharmed",
+      "mode": "micro-episodes",
+      "save": "last",
+      "duration": 70,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 200,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_smart_terrain_1_3",
+        "observer_vertex": 120170,
+        "sample_period_ms": 250,
+        "defend_anchor": false,
+        "hold_defenders_at_spawn": true,
+        "pda_scenario": "wounded_medic_hostage",
+        "attacker_spawns": [
+          {"vertex": 113219, "game_vertex": 5573, "section": "csky_sim_squad_advanced", "max_members": 3}
+        ],
+        "defender_spawns": [
+          {"vertex": 108172, "game_vertex": 5574, "section": "varyag_sim_squad_advanced", "max_members": 2}
+        ]
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "a7_dead_fighter_releases_role",
+          "b9_medic_heals_wounded_ally",
+          "b9_hostage_not_executed"
+        ],
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "marsh-detour-rally-skirmish": {
+      "description": "Stage 3 (k00_marsh): 5-man squad detours around swamp water to mar_fish_hutor, rallying all members for combat (A6, B1)",
+      "mode": "pda-combat-ops",
+      "checkpoint": "marsh_base",
+      "duration": 125,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 240,
+      "fixture": {
+        "level_name": "k00_marsh",
+        "anchor_smart": "mar_fish_hutor",
+        "observer_vertex": 145133,
+        "defend_anchor": true,
+        "pda_scenario": "marsh_detour_rally",
+        "attacker_spawns": [
+          {"vertex": 128521, "section": "csky_sim_squad_advanced"}
+        ],
+        "defender_spawns": [
+          {"vertex": 157148, "section": "varyag_sim_squad_advanced", "max_members": 3}
+        ],
+        "regions": {
+          "detour_bend": {"min": {"x": -22, "y": -2, "z": -268}, "max": {"x": 10, "y": 5, "z": -244}},
+          "fish_hutor_zone": {"min": {"x": 4, "y": -1, "z": -260}, "max": {"x": 46, "y": 7, "z": -218}}
+        }
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "marsh_detour_order_accepted",
+          "marsh_detour_bend_traversed",
+          "marsh_rally_cohesion_and_last_arrival"
+        ],
+        "min_region_attackers": {"detour_bend": 2, "fish_hutor_zone": 2},
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "underpass-tunnel-gate-breach": {
+      "description": "Stage 3 (jupiter_underground): 2 fighters approach closed pas_b400_door_tunnel, detect native gate opening, traverse and clear threshold (A6, B2)",
+      "mode": "pda-combat-ops",
+      "checkpoint": "underpass_base",
+      "duration": 120,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "jupiter_underground",
+        "anchor_smart": "pas_trains",
+        "observer_vertex": 24702,
+        "sample_period_ms": 250,
+        "defend_anchor": false,
+        "hold_defenders_at_spawn": true,
+        "pda_scenario": "underpass_gate_breach",
+        "attacker_spawns": [
+          {"vertex": 26737, "section": "csky_sim_squad_master", "max_members": 2}
+        ],
+        "defender_spawns": [
+          {"vertex": 38583, "section": "varyag_sim_squad_advanced", "max_members": 2}
+        ],
+        "regions": {
+          "gate_south_approach": {"min": {"x": 13, "y": -1, "z": 45.0}, "max": {"x": 27, "y": 3, "z": 54.9}},
+          "gate_threshold": {"min": {"x": 13, "y": -1, "z": 54.9}, "max": {"x": 27, "y": 3, "z": 57.5}},
+          "beyond_gate_north": {"min": {"x": 11, "y": -1, "z": 57.8}, "max": {"x": 68, "y": 3, "z": 120.0}}
+        }
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "underpass_approached_closed_gate",
+          "underpass_gate_opened_natively",
+          "underpass_both_passed_and_cleared_gate"
+        ],
+        "min_region_attackers": {"gate_south_approach": 2, "beyond_gate_north": 2},
+        "forbid_total_attacker_wipeout": true,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "bar-alert-barman-continuity": {
+      "description": "Stage 3 (l05_bar): Garrison responds to post alert at bar_central_build, restores post after threat ends, and Barman stays trade-ready (B7, C9)",
+      "mode": "pda-combat-ops",
+      "checkpoint": "bar_base",
+      "duration": 100,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "l05_bar",
+        "anchor_smart": "bar_central_build",
+        "observer_vertex": 35781,
+        "defend_anchor": false,
+        "preserve_story_ids": ["bar_visitors_barman_stalker_trader_squad", "bar_visitors_barman_stalker_trader"],
+        "pda_scenario": "bar_alert_continuity",
+        "attacker_spawns": [
+          {"vertex": 35128, "section": "csky_sim_squad_master"}
+        ],
+        "defender_spawns": [
+          {"vertex": 33270, "section": "varyag_sim_squad_advanced", "max_members": 2}
+        ],
+        "regions": {
+          "bar_post": {"min": {"x": 112, "y": -2, "z": 46}, "max": {"x": 135, "y": 4, "z": 70}}
+        }
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "bar_post_alert_triggered",
+          "bar_garrison_restores_post",
+          "bar_barman_available_for_trade"
+        ],
+        "forbid_total_attacker_wipeout": true,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "trucks-containers-peek-lane": {
+      "description": "Stage 3 (k02_trucks_cemetery): Container peek, hidden reposition without wallhack, opposite re-emergence, and ally crossing hold/resume (A1-A3)",
+      "mode": "micro-episodes",
+      "checkpoint": "trucks_base",
+      "duration": 70,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "k02_trucks_cemetery",
+        "anchor_smart": "trc_camp_vehs",
+        "observer_vertex": 308612,
+        "sample_period_ms": 250,
+        "defend_anchor": false,
+        "hold_defenders_at_spawn": true,
+        "pda_scenario": "containers_peek_lane",
+        "attacker_spawns": [
+          {"vertex": 317202, "section": "csky_sim_squad_master", "max_members": 2}
+        ],
+        "defender_spawns": [
+          {"vertex": 293594, "section": "varyag_sim_squad_advanced", "max_members": 1}
+        ],
+        "regions": {
+          "container_peek_left": {"min": {"x": -113.5, "y": 4.5, "z": -311.5}, "max": {"x": -108.0, "y": 9.0, "z": -306.0}},
+          "container_occluded_back": {"min": {"x": -117.0, "y": 4.5, "z": -304.0}, "max": {"x": -111.5, "y": 9.0, "z": -298.0}},
+          "container_peek_right": {"min": {"x": -114.0, "y": 4.0, "z": -295.5}, "max": {"x": -108.5, "y": 8.5, "z": -289.5}}
+        }
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "trc_a1_initial_peek_acquired",
+          "trc_a1_hidden_reposition_not_leaked",
+          "trc_a2_opposite_emergence_updates_pos_and_action",
+          "trc_a3_ally_crossing_hold_and_resume"
+        ],
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "limansk-twofloor-courtyard-assault": {
+      "description": "Stage 3 (l10_limansk): Urban operation across courtyard, building entrance, ground and upper floors at lim_twofloor_build (B2, B4, B6)",
+      "mode": "pda-combat-ops",
+      "checkpoint": "limansk_base",
+      "duration": 110,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "l10_limansk",
+        "anchor_smart": "lim_twofloor_build",
+        "observer_vertex": 12194,
+        "sample_period_ms": 250,
+        "defend_anchor": false,
+        "hold_defenders_at_spawn": true,
+        "pda_scenario": "limansk_urban_assault",
+        "attacker_spawns": [
+          {"vertex": 19344, "section": "csky_sim_squad_master"},
+          {"vertex": 16530, "section": "csky_sim_squad_master"}
+        ],
+        "defender_spawns": [
+          {"vertex": 8187, "section": "varyag_sim_squad_advanced", "max_members": 3},
+          {"vertex": 7902, "section": "varyag_sim_squad_advanced", "max_members": 3}
+        ],
+        "regions": {
+          "courtyard": {"min": {"x": -44.0, "y": -5.8, "z": -250.5}, "max": {"x": -10.0, "y": -4.2, "z": -234.0}},
+          "building_entry": {"min": {"x": -26.5, "y": -5.3, "z": -259.0}, "max": {"x": -21.0, "y": -4.0, "z": -252.0}},
+          "ground_floor": {"min": {"x": -48.5, "y": -4.8, "z": -262.8}, "max": {"x": -26.8, "y": -3.6, "z": -251.8}},
+          "upper_floor": {"min": {"x": -48.5, "y": -1.6, "z": -262.8}, "max": {"x": -27.0, "y": 0.4, "z": -251.8}}
+        }
+      },
+      "assertions": {
+        "require_all_order_checks_pass": true,
+        "required_order_checks": [
+          "limansk_outdoor_courtyard_battle",
+          "limansk_assigned_group_entered_indoors",
+          "limansk_multifloor_separation_and_progress"
+        ],
+        "min_attacking_squads_contact": 2,
+        "min_region_attackers": {"courtyard": 2, "ground_floor": 1},
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_blind_pacing_npcs": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "forest-hill-ridge-skirmish": {
+      "description": "Stage 4 (k01_darkscape): Ridge/slope engagement with hull-down terrain cover and cover-hopping advance",
+      "mode": "staged-skirmish",
+      "checkpoint": "darkscape_base",
+      "duration": 70,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "k01_darkscape",
+        "anchor_smart": "ds_forest_lair",
+        "observer_vertex": 314110,
+        "defend_anchor": true,
+        "attacker_spawns": [
+          {"vertex": 330041, "game_vertex": 1424, "section": "csky_sim_squad_master"}
+        ],
+        "defender_spawns": [
+          {"vertex": 335609, "game_vertex": 1424, "section": "varyag_sim_squad_zelen"}
+        ]
+      },
+      "assertions": {
+        "min_shooter_ratio": 0.5,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_blind_pacing_npcs": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "predban-smartcover-assault": {
+      "description": "Stage 4 (predban): Multi-squad urban SmartCover assault at pre_baza2 with dynamic SmartCover usage and eviction",
+      "mode": "staged-skirmish",
+      "checkpoint": "predban_base",
+      "duration": 100,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "predban",
+        "anchor_smart": "pre_baza2",
+        "observer_vertex": 129263,
+        "sample_period_ms": 250,
+        "defend_anchor": true,
+        "hold_defenders_at_spawn": false,
+        "attacker_spawns": [
+          {"vertex": 193527, "section": "csky_sim_squad_master"},
+          {"vertex": 149611, "section": "csky_sim_squad_master"}
+        ],
+        "defender_spawns": [
+          {"vertex": 181354, "section": "varyag_sim_squad_advanced"},
+          {"vertex": 147578, "section": "varyag_sim_squad_advanced"}
+        ]
+      },
+      "assertions": {
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_passive_alert_npcs": 1,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "limansk-grenade-courtyard": {
+      "description": "Stage 4 (l10_limansk): Tight urban courtyard firefight exercising cover hopping, grenade flushing, and zero friendly fire",
+      "mode": "staged-skirmish",
+      "checkpoint": "limansk_base",
+      "duration": 95,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "l10_limansk",
+        "anchor_smart": "lim_twofloor_build",
+        "observer_vertex": 12194,
+        "sample_period_ms": 250,
+        "defend_anchor": false,
+        "hold_defenders_at_spawn": true,
+        "attacker_spawns": [
+          {"vertex": 19344, "section": "csky_sim_squad_master", "max_members": 3},
+          {"vertex": 16530, "section": "csky_sim_squad_master", "max_members": 3}
+        ],
+        "defender_spawns": [
+          {"vertex": 8187, "section": "varyag_sim_squad_advanced", "max_members": 3},
+          {"vertex": 7902, "section": "varyag_sim_squad_advanced", "max_members": 3}
+        ]
+      },
+      "assertions": {
+        "min_shooter_ratio": 0.5,
+        "min_attacking_squads_contact": 2,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_blind_pacing_npcs": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "pole-night-rain-firefight": {
+      "description": "Stage 4 (y04_pole): Night rain combat verifying sr_light torch preservation and combat effectiveness in low light",
+      "mode": "staged-skirmish",
+      "save": "last",
+      "duration": 80,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 240,
+      "fixture": {
+        "level_name": "y04_pole",
+        "anchor_smart": "pol_bar",
+        "observer_vertex": 321339,
+        "weather_preset": "night_rain",
+        "defend_anchor": true,
+        "attacker_spawns": [
+          {"vertex": 313766, "section": "csky_sim_squad_advanced"},
+          {"vertex": 315674, "section": "csky_sim_squad_advanced"}
+        ],
+        "defender_spawns": [
+          {"vertex": 327546, "section": "varyag_sim_squad_veteran"},
+          {"vertex": 331595, "section": "varyag_sim_squad_veteran"}
+        ]
+      },
+      "assertions": {
+        "min_shooter_ratio": 0.5,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_blind_pacing_npcs": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "darkvalley-mixed-arms-push": {
+      "description": "Stage 4 (l04_darkvalley): Mixed-weapon factory push with multi-elevation pressure, medkit cover gating, and voice callouts",
+      "mode": "staged-skirmish",
+      "checkpoint": "darkvalley_early",
+      "duration": 95,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 220,
+      "fixture": {
+        "level_name": "l04_darkvalley",
+        "anchor_smart": "val_base_zavod",
+        "observer_vertex": 174786,
+        "sample_period_ms": 250,
+        "defend_anchor": false,
+        "hold_defenders_at_spawn": true,
+        "attacker_spawns": [
+          {"vertex": 216110, "game_vertex": 1636, "section": "csky_sim_squad_master", "max_members": 3}
+        ],
+        "defender_spawns": [
+          {"vertex": 222047, "game_vertex": 1650, "section": "varyag_sim_squad_veteran", "max_members": 3}
+        ]
+      },
+      "assertions": {
+        "min_shooter_ratio": 0.33,
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "agru-spiral-down-assault": {
+      "description": "Confined underground spiral-staircase descent (l03u_agr_underground) from agr_u_soldiers through 1-cell curved flights and stacked floors to agr_u_bloodsucker_2",
+      "mode": "staged-skirmish",
+      "checkpoint": "agru_base",
+      "duration": 120,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 180,
+      "fixture": {
+        "level_name": "l03u_agr_underground",
+        "anchor_smart": "agr_u_bloodsucker_2",
+        "observer_vertex": 3408,
+        "sample_period_ms": 200,
+        "defend_anchor": false,
+        "hold_defenders_at_spawn": true,
+        "attacker_spawns": [
+          {"vertex": 3948, "section": "csky_sim_squad_master"}
+        ],
+        "defender_spawns": [
+          {"vertex": 2760, "section": "varyag_sim_squad_advanced", "max_members": 3}
+        ],
+        "regions": {
+          "spiral_mid": {"min": {"x": 33, "y": 0.5, "z": 26}, "max": {"x": 45, "y": 6.0, "z": 40}},
+          "spiral_bottom": {"min": {"x": 32, "y": -9.5, "z": 26}, "max": {"x": 44, "y": -3.0, "z": 40}},
+          "lower_tunnels": {"min": {"x": -5, "y": -10.0, "z": 41}, "max": {"x": 42, "y": -5.5, "z": 115}}
+        }
+      },
+      "assertions": {
+        "min_region_attackers": {"spiral_mid": 3, "spiral_bottom": 3, "lower_tunnels": 3},
+        "min_region_hits_either": {"lower_tunnels": 1},
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "agru-spiral-up-assault": {
+      "description": "Confined underground spiral-staircase ascent (l03u_agr_underground) from lower tunnel through stacked 1-cell spiral flights up into agr_u_soldiers room",
+      "mode": "staged-skirmish",
+      "checkpoint": "agru_base",
+      "duration": 120,
+      "observer": "invisible-freecam",
+      "isolate_arena": true,
+      "isolate_radius_m": 180,
+      "fixture": {
+        "level_name": "l03u_agr_underground",
+        "anchor_smart": "agr_u_soldiers",
+        "observer_vertex": 3408,
+        "sample_period_ms": 200,
+        "defend_anchor": false,
+        "hold_defenders_at_spawn": true,
+        "attacker_spawns": [
+          {"vertex": 2566, "section": "csky_sim_squad_master"}
+        ],
+        "defender_spawns": [
+          {"vertex": 3948, "section": "varyag_sim_squad_advanced", "max_members": 3}
+        ],
+        "regions": {
+          "spiral_bottom": {"min": {"x": 32, "y": -9.5, "z": 26}, "max": {"x": 44, "y": -3.0, "z": 40}},
+          "spiral_mid": {"min": {"x": 33, "y": 0.5, "z": 26}, "max": {"x": 45, "y": 6.0, "z": 40}},
+          "soldiers_room": {"min": {"x": 40, "y": 2.5, "z": -2}, "max": {"x": 56, "y": 6.5, "z": 22}}
+        }
+      },
+      "assertions": {
+        "min_region_attackers": {"spiral_bottom": 3, "spiral_mid": 3, "soldiers_room": 2},
+        "min_region_hits_either": {"soldiers_room": 1},
+        "max_same_side_hits": 0,
+        "max_external_hits": 0,
+        "max_fire_stall_8s": 0,
+        "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    }
+  }
+}

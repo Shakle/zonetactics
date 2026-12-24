@@ -1,0 +1,449 @@
+-- QA-only observer. Called only in a disposable copy of the game world.
+local MAX_CANDIDATES = 256
+local INVALID_VERTEX = 4294967295
+local function readpos(obj)
+  local ok, p = pcall(function() return obj:position() end)
+  if not ok then p = obj.position end
+  if not p or type(p.x) ~= 'number' or type(p.y) ~= 'number' or type(p.z) ~= 'number' then error('position_unavailable') end
+  return {x = p.x, y = p.y, z = p.z}
+end
+local function dist2(a, b)
+  return (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 + (a.z - b.z) ^ 2
+end
+local function native(p)
+  return vector():set(p.x, p.y, p.z)
+end
+local function result(status, reason, counts)
+  counts.status, counts.reason = status, reason
+  return counts
+end
+local function implementation(actor, plan, run_id)
+  local counts = {candidates = 0, ray_checks = 0, defenders = 0, members = 0, vertices = 0}
+  if not (actor and plan and plan.target_id and plan.staging_id and plan.level_id and
+      type(plan.friendly_ids) == 'table' and type(plan.defender_ids) == 'table' and
+      level and level.vertex_id and level.ray_vision_transparency and level.ray_pick_cover and
+      utils and utils.level_vertex_position and SIMBOARD and SIMBOARD.smarts) then
+    return result('inconclusive', 'observer_inputs_or_api_unavailable', counts)
+  end
+  local a = alife()
+  local target = alife_object(plan.target_id)
+  local stage = alife_object(plan.staging_id)
+  if not (a and target and stage) then return result('inconclusive', 'observer_points_unavailable', counts) end
+  local tp, sp = readpos(target), readpos(stage)
+  local switch = a:switch_distance()
+  if type(switch) ~= 'number' or switch <= 10 then return result('inconclusive', 'observer_switch_distance_unavailable', counts) end
+  local members, enemies, seen = {}, {}, {}
+  local function collect(ids, is_enemy)
+    for _, id in ipairs(ids) do
+      local squad = alife_object(id)
+      if not squad then error('selected_squad_unavailable:' .. tostring(id)) end
+      for member in squad:squad_members() do
+        local mid = member and member.id
+        if not mid then error('selected_member_id_unavailable') end
+        local server = alife_object(mid)
+        if not server then error('selected_member_unavailable:' .. tostring(mid)) end
+        if server:alive() and not seen[mid] then
+          seen[mid] = true
+          local st = db and db.storage and db.storage[mid]
+          local object = st and st.object or server
+          local p = readpos(object)
+          members[#members + 1] = p
+          if is_enemy then enemies[#enemies + 1] = p end
+        end
+      end
+    end
+  end
+  collect(plan.defender_ids, true)
+  collect(plan.friendly_ids, false)
+  counts.members, counts.defenders = #members, #enemies
+  if #enemies == 0 or #members == 0 then return result('inconclusive', 'observer_members_unavailable', counts) end
+  local mid = {x = (tp.x + sp.x) / 2, y = (tp.y + sp.y) / 2, z = (tp.z + sp.z) / 2}
+  local anchors = {mid}
+  local graph = game_graph()
+  for id in pairs(SIMBOARD.smarts) do
+    local point = alife_object(id)
+    if point and IsSmart(point) then
+      local gv = point.m_game_vertex_id
+      if type(gv) == 'number' and graph:valid_vertex_id(gv) and graph:vertex(gv):level_id() == plan.level_id then
+        local p = readpos(point)
+        if dist2(p, tp) <= 140 ^ 2 and dist2(p, sp) <= 140 ^ 2 then anchors[#anchors + 1] = p end
+      end
+    end
+  end
+  table.sort(anchors, function(x, y) return dist2(x, mid) < dist2(y, mid) end)
+  local seen_vid = {}
+  local function test(p)
+    if counts.candidates >= MAX_CANDIDATES then return nil end
+    counts.candidates = counts.candidates + 1
+    if dist2(p, tp) > 140 ^ 2 or dist2(p, sp) > 140 ^ 2 then return nil end
+    local vid = level.vertex_id(native(p))
+    if type(vid) ~= 'number' or vid < 0 or vid >= INVALID_VERTEX or seen_vid[vid] then return nil end
+    seen_vid[vid] = true
+    local v = utils.level_vertex_position(vid)
+    if not v then return nil end
+    local floor = {x = v.x, y = v.y, z = v.z}
+    if math.abs(floor.y - p.y) >= 1.5 or (floor.x - p.x) ^ 2 + (floor.z - p.z) ^ 2 >= 4 then return nil end
+    counts.vertices = counts.vertices + 1
+    if dist2(floor, tp) > 140 ^ 2 or dist2(floor, sp) > 140 ^ 2 then return nil end
+    for _, m in ipairs(members) do if dist2(floor, m) > (switch - 10) ^ 2 then return nil end end
+    for _, enemy in ipairs(enemies) do
+      local origin = {x = enemy.x, y = enemy.y + 1.55, z = enemy.z}
+      for _, height in ipairs({0.4, 1.0, 1.6}) do
+        local dx, dy, dz = floor.x - origin.x, floor.y + height - origin.y, floor.z - origin.z
+        local length = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if length <= 0.5 then return nil end
+        local direction = vector():set(dx / length, dy / length, dz / length)
+        local from = native(origin)
+        counts.ray_checks = counts.ray_checks + 1
+        local visibility = level.ray_vision_transparency(from, direction, length - 0.5)
+        if type(visibility) ~= 'number' or visibility < 0 or visibility >= 0.4 then return nil end
+        counts.ray_checks = counts.ray_checks + 1
+        local cover = level.ray_pick_cover(from, direction, length - 0.5)
+        if type(cover) ~= 'number' or cover < 0 then return nil end
+      end
+    end
+    return floor, vid
+  end
+  local floor, vid
+  for _, anchor in ipairs(anchors) do
+    for _, radius in ipairs({0, 4, 8, 16, 24, 36, 52, 72}) do
+      local n = radius == 0 and 1 or 8
+      for i = 0, n - 1 do
+        local angle = 2 * math.pi * i / n
+        floor, vid = test({x = anchor.x + radius * math.cos(angle), y = anchor.y, z = anchor.z + radius * math.sin(angle)})
+        if floor then break end
+        if counts.candidates >= MAX_CANDIDATES then break end
+      end
+      if floor or counts.candidates >= MAX_CANDIDATES then break end
+    end
+    if floor or counts.candidates >= MAX_CANDIDATES then break end
+  end
+  if not floor then return result('inconclusive', 'no_covered_observer_position', counts) end
+  local before = readpos(actor)
+  actor:set_actor_position(native(floor))
+  local after = readpos(actor)
+  if dist2(after, floor) > 4 then error('actor_relocation_not_confirmed') end
+  local camera = {x = mid.x, y = mid.y + 5, z = mid.z}
+  local console = get_console()
+  if not console then error('console_unavailable') end
+  local safe_id = tostring(run_id or 'run'):gsub('[^%w_-]', '_'):sub(1, 80)
+  console:execute('demo_record qa_observer_' .. safe_id)
+  console:execute(string.format('demo_set_cam_position %.3f,%.3f,%.3f', camera.x, camera.y, camera.z))
+  counts.before, counts.after, counts.camera = before, after, camera
+  counts.level_vertex_id = vid
+  counts.mode = 'free_camera_hidden_body'
+  return result('ready', nil, counts)
+end
+function prepare(actor, plan, run_id)
+  local ok, value = pcall(implementation, actor, plan, run_id)
+  if not ok then return {status = 'error', reason = tostring(value)} end
+  return value
+end
+
+-- Independent camera for the existing actor-only invisibility debug mode.
+local function safe_observer_body(actor, plan, tp, sp)
+  if not (actor and plan and tp and sp and level and level.vertex_id and utils and utils.level_vertex_position) then
+    return nil
+  end
+  local a = alife()
+  local switch = a and a:switch_distance()
+  if type(switch) ~= 'number' or switch <= 40 then return nil end
+  local points = {tp, sp}
+  for _, smart_id in ipairs({plan.anchor_smart_id, plan.redirect_smart_id, plan.reserve_smart_id}) do
+    if smart_id then
+      local obj = alife_object(smart_id)
+      local p = obj and readpos(obj)
+      if p then points[#points + 1] = p end
+    end
+  end
+  for _, p in ipairs(plan.placements or {}) do
+    if p and p.role ~= 'observer' and p.position then
+      points[#points + 1] = p.position
+    end
+  end
+  if plan.reinforcement and plan.reinforcement.placement and plan.reinforcement.placement.position then
+    points[#points + 1] = plan.reinforcement.placement.position
+  end
+  local cur = readpos(actor)
+  local dx, dz = tp.x - sp.x, tp.z - sp.z
+  local seg_len = math.sqrt(dx * dx + dz * dz)
+  local ux, uz = 1, 0
+  if seg_len > 0.5 then ux, uz = dx / seg_len, dz / seg_len end
+  local px, pz = -uz, ux
+  local function perp_dist(p)
+    if seg_len <= 0.5 then return math.sqrt((p.x - tp.x) ^ 2 + (p.z - tp.z) ^ 2) end
+    return math.abs((p.x - sp.x) * px + (p.z - sp.z) * pz)
+  end
+  local function min_point_dist2(p)
+    local best = math.huge
+    for _, pt in ipairs(points) do
+      local d2 = dist2(p, pt)
+      if d2 < best then best = d2 end
+    end
+    return best
+  end
+  local min_cand_d = plan.min_observer_point_dist or 26
+  local min_cur_d = math.max(38, min_cand_d)
+  if min_point_dist2(cur) >= min_cur_d ^ 2 and perp_dist(cur) >= 28 then
+    return nil
+  end
+  local mid = {x = (tp.x + sp.x) / 2, y = (tp.y + sp.y) / 2, z = (tp.z + sp.z) / 2}
+  local max_d2 = (switch - 20) ^ 2
+  local seen_vid = {}
+  local best_floor, best_score = nil, -1
+  local radii = min_cand_d > 38 and {48, 56, 64, 40, 72, 80, 34} or {48, 56, 64, 40, 72, 34}
+  for _, radius in ipairs(radii) do
+    for i = 0, 15 do
+      local angle = 2 * math.pi * i / 16
+      local cand = {x = mid.x + radius * math.cos(angle), y = mid.y, z = mid.z + radius * math.sin(angle)}
+      local vid = level.vertex_id(native(cand))
+      if type(vid) == 'number' and vid >= 0 and vid < INVALID_VERTEX and not seen_vid[vid] then
+        seen_vid[vid] = true
+        local v = utils.level_vertex_position(vid)
+        if v then
+          local floor = {x = v.x, y = v.y, z = v.z}
+          if math.abs(floor.y - mid.y) <= 12 and (floor.x - cand.x) ^ 2 + (floor.z - cand.z) ^ 2 <= 9 then
+            local ok_range = true
+            for _, pt in ipairs(points) do
+              if dist2(floor, pt) >= max_d2 then ok_range = false; break end
+            end
+            if ok_range then
+              local mp_d2 = min_point_dist2(floor)
+              local pd = perp_dist(floor)
+              if mp_d2 >= min_cand_d ^ 2 and pd >= 20 then
+                local score = math.min(math.sqrt(mp_d2), 70) + math.min(pd, 60)
+                if score > best_score then
+                  best_floor, best_score = floor, score
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    if best_floor and best_score >= 85 then break end
+  end
+  if best_floor then
+    actor:set_actor_position(native(best_floor))
+    return best_floor
+  end
+  return nil
+end
+
+function start_camera(actor, plan, run_id)
+  local ok, value = pcall(function()
+    local target = plan and plan.target_id and alife_object(plan.target_id)
+    local stage = plan and plan.staging_id and alife_object(plan.staging_id)
+    local tp, sp = target and readpos(target), stage and readpos(stage)
+    sp = sp or readpos(actor)
+    tp = tp or sp
+    pcall(safe_observer_body, actor, plan, tp, sp)
+    local camera = {x = (tp.x + sp.x) / 2, y = (tp.y + sp.y) / 2 + 5, z = (tp.z + sp.z) / 2}
+    local safe_id = tostring(run_id or 'run'):gsub('[^%w_-]', '_'):sub(1, 80)
+    local filename = ('qa_observer_' .. safe_id):lower()
+    get_console():execute('demo_record ' .. filename)
+    get_console():execute(string.format('demo_set_cam_position %.3f,%.3f,%.3f', camera.x, camera.y, camera.z))
+    return {status = 'ready', mode = 'free_camera', camera = camera, body = readpos(actor), demo_file = filename .. '.xrdemo'}
+  end)
+  if not ok then return {status = 'error', reason = tostring(value)} end
+  return value
+end
+
+local function clamp(x, lo, hi)
+  if x < lo then return lo elseif x > hi then return hi else return x end
+end
+
+local function smoothstep(t)
+  t = clamp(t, 0, 1)
+  return t * t * (3 - 2 * t)
+end
+
+local function damp3(pos, vel, target, omega, dt)
+  local f = 1 + 2 * dt * omega
+  local oo = omega * omega
+  local dt_oo = dt * oo
+  local dt2_oo = dt * dt_oo
+  local det_inv = 1 / (f + dt2_oo)
+  for _, k in ipairs({'x', 'y', 'z'}) do
+    local det_x = f * pos[k] + dt * vel[k] + dt2_oo * target[k]
+    local det_v = vel[k] + dt_oo * (target[k] - pos[k])
+    pos[k] = det_x * det_inv
+    vel[k] = det_v * det_inv
+  end
+end
+
+local function floor_y_at(x, ref_y, z)
+  if not (level and level.vertex_id and utils and utils.level_vertex_position) then return nil end
+  local vid = level.vertex_id(native({x = x, y = ref_y, z = z}))
+  if type(vid) == 'number' and vid >= 0 and vid < INVALID_VERTEX then
+    local v = utils.level_vertex_position(vid)
+    if v and type(v.y) == 'number' and math.abs(v.y - ref_y) <= 22 then
+      return v.y
+    end
+  end
+  return nil
+end
+
+local function ray_clear_score(look_target, cam_cand)
+  if not (level and level.ray_vision_transparency and level.ray_pick_cover) then
+    return 1.0, 0
+  end
+  local dx = cam_cand.x - look_target.x
+  local dy = cam_cand.y - look_target.y
+  local dz = cam_cand.z - look_target.z
+  local len = math.sqrt(dx * dx + dy * dy + dz * dz)
+  if len <= 1.0 then return 0, 100 end
+  local dir = vector():set(dx / len, dy / len, dz / len)
+  local from = native(look_target)
+  local vis = level.ray_vision_transparency(from, dir, len - 0.5)
+  local cov = level.ray_pick_cover(from, dir, len - 0.5)
+  local v_score = (type(vis) == 'number' and vis >= 0) and vis or 0
+  local blocked_penalty = (type(cov) == 'number' and cov >= 0) and 0.45 or 0
+  return v_score - blocked_penalty, cov or -1
+end
+
+local function pick_clear_vantage(look_target, base_az, radius, height_rel, cur_avoid)
+  local az_offsets = {0, 0.35, -0.35, 0.75, -0.75, 1.25, -1.25, 1.85, -1.85, 2.5}
+  local h_boosts = {0, 3.0, 6.5}
+  local best_pos, best_d_az, best_score = nil, 0, -999
+  for _, h_add in ipairs(h_boosts) do
+    for _, d_az in ipairs(az_offsets) do
+      local az = base_az + cur_avoid + d_az
+      local cx = look_target.x + radius * math.cos(az)
+      local cz = look_target.z + radius * math.sin(az)
+      local cy = look_target.y + height_rel + h_add
+      local fy = floor_y_at(cx, look_target.y, cz)
+      if fy and cy < fy + 2.6 then cy = fy + 2.6 end
+      local cand = {x = cx, y = cy, z = cz}
+      local clarity = ray_clear_score(look_target, cand)
+      local score = clarity * 10 - math.abs(d_az) * 0.6 - h_add * 0.15
+      if score > best_score then
+        best_score = score
+        best_pos = cand
+        best_d_az = d_az
+      end
+      if clarity >= 0.85 and d_az == 0 and h_add == 0 then
+        return best_pos, 0
+      end
+    end
+  end
+  return best_pos or {
+    x = look_target.x + radius * math.cos(base_az),
+    y = look_target.y + height_rel + 3.0,
+    z = look_target.z + radius * math.sin(base_az),
+  }, best_d_az
+end
+
+function create_director(initial_cam)
+  local start_cam = {x = initial_cam.x, y = initial_cam.y + 5.0, z = initial_cam.z}
+  local start_look = {x = initial_cam.x, y = initial_cam.y, z = initial_cam.z}
+  return {
+    cam_pos = start_cam,
+    cam_vel = {x = 0, y = 0, z = 0},
+    look_pos = start_look,
+    look_vel = {x = 0, y = 0, z = 0},
+    desired_cam = {x = start_cam.x, y = start_cam.y, z = start_cam.z},
+    desired_look = {x = start_look.x, y = start_look.y, z = start_look.z},
+    orbit_angle = 0.45,
+    avoid_offset = 0.0,
+    start_t_ms = nil,
+    last_plan_t = -1000,
+    init_look = false,
+  }
+end
+
+function update_director(dir, snapshot, now_ms, dt_s)
+  if not dir then return nil end
+  local dt = clamp(dt_s or 0.016, 0.001, 0.05)
+  dir.start_t_ms = dir.start_t_ms or now_ms
+  dir.orbit_angle = dir.orbit_angle + 0.125 * dt
+
+  if now_ms - dir.last_plan_t >= 100 then
+    dir.last_plan_t = now_ms
+    local all_x, all_y, all_z, all_w = 0, 0, 0, 0
+    local att_x, att_y, att_z, att_w = 0, 0, 0, 0
+    local def_x, def_y, def_z, def_w = 0, 0, 0, 0
+    local fighters = snapshot and snapshot.fighters or {}
+    for _, f in ipairs(fighters) do
+      local w = 1.0 + (f.active and 1.2 or 0) + (f.hot and 2.2 or 0)
+      all_x = all_x + f.pos.x * w
+      all_y = all_y + f.pos.y * w
+      all_z = all_z + f.pos.z * w
+      all_w = all_w + w
+      if f.side == 'attacker' then
+        att_x, att_y, att_z, att_w = att_x + f.pos.x * w, att_y + f.pos.y * w, att_z + f.pos.z * w, att_w + w
+      elseif f.side == 'defender' then
+        def_x, def_y, def_z, def_w = def_x + f.pos.x * w, def_y + f.pos.y * w, def_z + f.pos.z * w, def_w + w
+      end
+    end
+
+    local all_c = all_w > 0 and {x = all_x / all_w, y = all_y / all_w, z = all_z / all_w} or dir.look_pos
+    local att_c = att_w > 0 and {x = att_x / att_w, y = att_y / att_w, z = att_z / att_w} or all_c
+    local def_c = def_w > 0 and {x = def_x / def_w, y = def_y / def_w, z = def_z / def_w} or all_c
+
+    local spread_sum, spread_w = 0, 0
+    for _, f in ipairs(fighters) do
+      local d2 = (f.pos.x - all_c.x) ^ 2 + (f.pos.z - all_c.z) ^ 2
+      spread_sum = spread_sum + d2
+      spread_w = spread_w + 1
+    end
+    local spread = spread_w > 0 and clamp(math.sqrt(spread_sum / spread_w), 9.0, 26.0) or 14.0
+
+    local hs = snapshot and snapshot.hotspot
+    local hs_fresh = hs and hs.t and (now_ms - hs.t) <= 5000
+    local hot_focus = hs_fresh and {
+      x = all_c.x * 0.4 + hs.x * 0.6,
+      y = all_c.y * 0.4 + hs.y * 0.6,
+      z = all_c.z * 0.4 + hs.z * 0.6,
+    } or {
+      x = att_c.x * 0.55 + def_c.x * 0.45,
+      y = att_c.y * 0.55 + def_c.y * 0.45,
+      z = att_c.z * 0.55 + def_c.z * 0.45,
+    }
+
+    local shots = {
+      {h = 10.0, r = spread * 0.90 + 11.5, fx = all_c.x, fy = all_c.y, fz = all_c.z},
+      {h = 4.6,  r = 13.0,                 fx = hot_focus.x, fy = hot_focus.y, fz = hot_focus.z},
+      {h = 13.5, r = spread * 1.00 + 13.0, fx = all_c.x, fy = all_c.y, fz = all_c.z},
+      {h = 5.4,  r = 11.5,                 fx = hot_focus.x, fy = hot_focus.y, fz = hot_focus.z},
+    }
+
+    local t_sec = (now_ms - dir.start_t_ms) * 0.001
+    local seg_dur = 15.0
+    local idx0 = (math.floor(t_sec / seg_dur) % #shots) + 1
+    local idx1 = (idx0 % #shots) + 1
+    local local_t = t_sec % seg_dur
+    local blend = local_t > (seg_dur - 3.5) and smoothstep((local_t - (seg_dur - 3.5)) / 3.5) or 0
+    local s0, s1 = shots[idx0], shots[idx1]
+
+    local h_rel = s0.h + (s1.h - s0.h) * blend
+    local radius = s0.r + (s1.r - s0.r) * blend
+    local look_target = {
+      x = s0.fx + (s1.fx - s0.fx) * blend,
+      y = s0.fy + (s1.fy - s0.fy) * blend + 1.35,
+      z = s0.fz + (s1.fz - s0.fz) * blend,
+    }
+    if not dir.init_look then
+      dir.look_pos = {x = look_target.x, y = look_target.y, z = look_target.z}
+      dir.init_look = true
+    end
+
+    local cand, d_az = pick_clear_vantage(look_target, dir.orbit_angle, radius, h_rel, dir.avoid_offset)
+    dir.avoid_offset = dir.avoid_offset + clamp(d_az, -0.35, 0.35) * 0.25
+    dir.desired_look = look_target
+    dir.desired_cam = cand
+  end
+
+  damp3(dir.cam_pos, dir.cam_vel, dir.desired_cam, 1.9, dt)
+  damp3(dir.look_pos, dir.look_vel, dir.desired_look, 2.6, dt)
+  local fy = floor_y_at(dir.cam_pos.x, dir.look_pos.y, dir.cam_pos.z)
+  if fy and dir.cam_pos.y < fy + 2.0 then
+    dir.cam_pos.y = fy + 2.0
+    if dir.cam_vel.y < 0 then dir.cam_vel.y = 0 end
+  end
+
+  local console = get_console()
+  console:execute(string.format('demo_set_cam_position %.3f,%.3f,%.3f', dir.cam_pos.x, dir.cam_pos.y, dir.cam_pos.z))
+  console:execute(string.format('demo_set_cam_lookat %.3f,%.3f,%.3f', dir.look_pos.x, dir.look_pos.y, dir.look_pos.z))
+  return {x = dir.cam_pos.x, y = dir.cam_pos.y, z = dir.cam_pos.z}
+end

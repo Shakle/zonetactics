@@ -1,0 +1,222 @@
+-- Prepare a checkpoint only in an isolated NativeQA run.
+local MODE = 'prepare-scene-save'
+local SAVE_STEM = 'qa_scene'
+local STATE_PATH = 'native-scene-transfer.state'
+local EVENT_PATH = 'native-scene-transfer.jsonl'
+local RESULT_PATH = 'native-scene-transfer.json'
+local FRAME_TIMEOUT_MS = 90000
+local READY_MS, READY_FRAMES = 2000, 5
+local SAVE_SETTLE_MS, PAIR_STABLE_MS = 2000, 500
+
+local cfg, phase, game_saves, level_name, driver, finished, god_before
+local last_ms, phase_started_ms, ready_ms, ready_frames, ready_level
+local next_check_ms, pair_since_ms, pair_scop_bytes, pair_scoc_bytes
+
+local function quote(value)
+  return '"' .. value:gsub('[%c\\"]', function(c)
+    if c == '"' then return '\\"' end
+    if c == '\\' then return '\\\\' end
+    return string.format('\\u%04x', string.byte(c))
+  end) .. '"'
+end
+
+local function json(record)
+  local fields = {}
+  for key, value in pairs(record) do
+    local serialized = type(value) == 'string' and quote(value) or tostring(value)
+    fields[#fields + 1] = quote(key) .. ':' .. serialized
+  end
+  return '{' .. table.concat(fields, ',') .. '}\n'
+end
+
+local function write(path, mode, content)
+  local handle = assert(io.open(path, mode))
+  local written, write_error = handle:write(content)
+  local closed, close_error = handle:close()
+  assert(written, write_error)
+  assert(closed, close_error)
+end
+
+local function replace(path, content)
+  local temp = path .. '.tmp'
+  write(temp, 'wb', content)
+  assert(os.rename(temp, path))
+end
+
+local function with_context(data)
+  data.run_id, data.destination_level = cfg.run_id, cfg.destination_level
+  data.level_name, data.phase = level_name or '', phase or ''
+  return data
+end
+
+local function emit(event, data)
+  data = with_context(data or {})
+  data.event, data.t_ms = event, last_ms
+  write(EVENT_PATH, 'ab', json(data))
+end
+
+local function resume_phase()
+  local handle, err, errno = io.open(STATE_PATH, 'rb')
+  if not handle then
+    assert(errno == 2, err)
+    return 'initial'
+  end
+  local run_id, destination, saved_phase = handle:read('*l', '*l', '*l')
+  assert(handle:close())
+  assert(run_id == cfg.run_id and destination == cfg.destination_level, 'transfer state identity mismatch')
+  assert(saved_phase == 'transfer_dispatched' or saved_phase == 'save_dispatched', 'invalid transfer state')
+  return saved_phase
+end
+
+local function advance(new_phase)
+  -- A level change can unload Lua immediately. Persist intent before issuing either native command.
+  replace(STATE_PATH, cfg.run_id .. '\n' .. cfg.destination_level .. '\n' .. new_phase .. '\n')
+  phase, phase_started_ms = new_phase, last_ms
+end
+
+local function finish(status, reason)
+  if finished then return end
+  finished = true
+  local result = with_context({
+    mode = MODE, status = status, error = reason, game_saves = game_saves or '',
+    save_stem = SAVE_STEM, callback_driver = driver,
+    scop_bytes = pair_scop_bytes, scoc_bytes = pair_scoc_bytes
+  })
+  local ok, err = pcall(replace, RESULT_PATH, json(result))
+  if not ok then
+    printf('[native_scene_transfer] result write failed: %s', tostring(err))
+  end
+  pcall(emit, 'result', result)
+  printf('[native_scene_transfer] %s %s', status, tostring(reason or level_name))
+  if god_before ~= nil then
+    pcall(function() get_console():execute(god_before and 'g_god on' or 'g_god off') end)
+  end
+  get_console():execute('quit')
+end
+
+local function save_path(extension)
+  return game_saves .. '/' .. SAVE_STEM .. extension
+end
+
+local function file_size(path)
+  local handle = io.open(path, 'rb')
+  if not handle then return 0 end
+  local size = handle:seek('end')
+  handle:close()
+  return size or 0
+end
+
+local function wait_for_save(now)
+  if now - phase_started_ms < SAVE_SETTLE_MS or now < next_check_ms then return end
+  next_check_ms = now + 250
+  local scop_bytes, scoc_bytes = file_size(save_path('.scop')), file_size(save_path('.scoc'))
+  if scop_bytes == 0 or scoc_bytes == 0 then
+    pair_since_ms = nil
+    return
+  end
+  if not pair_since_ms or pair_scop_bytes ~= scop_bytes or pair_scoc_bytes ~= scoc_bytes then
+    pair_since_ms, pair_scop_bytes, pair_scoc_bytes = now, scop_bytes, scoc_bytes
+    return
+  end
+  if now - pair_since_ms >= PAIR_STABLE_MS then finish('saved_requested') end
+end
+
+local function tick()
+  local now = time_global()
+  if last_ms and now < last_ms then
+    phase_started_ms, ready_ms, pair_since_ms, next_check_ms = nil, nil, nil, 0
+  end
+  last_ms = now
+  level_name = level.name()
+  if not phase_started_ms then
+    phase_started_ms = now
+    emit('frame_start', {game_saves = game_saves, callback_driver = driver})
+  end
+  if now - phase_started_ms >= FRAME_TIMEOUT_MS then
+    error('timed out in phase ' .. phase .. ' on level ' .. tostring(level_name), 0)
+  end
+
+  if phase == 'save_dispatched' then
+    if level_name == cfg.destination_level then wait_for_save(now) end
+    return
+  end
+
+  local actor = db and db.actor
+  local render = device()
+  local precache = render.precache_frame
+  if not actor or not actor:alive() or precache > 1 or render:is_paused() then
+    ready_ms = nil
+    return
+  end
+  if not ready_ms or ready_level ~= level_name then
+    ready_ms, ready_frames, ready_level = now, 0, level_name
+  end
+  ready_frames = ready_frames + 1
+
+  if now - ready_ms < READY_MS or ready_frames < READY_FRAMES then return end
+  if level_name == cfg.destination_level then
+    local position = actor:position()
+    emit('destination_ready', {
+      actor_id = actor:id(), actor_x = position.x, actor_y = position.y, actor_z = position.z,
+      precache = precache, ready_frames = ready_frames
+    })
+    for _, extension in ipairs({'.scop', '.scoc'}) do
+      assert(not lfs.symlinkattributes(save_path(extension)), 'checkpoint already exists: ' .. extension)
+    end
+    if actor.health < 1 then actor.health = 1 end
+    advance('save_dispatched')
+    emit('save_dispatched', {save_stem = SAVE_STEM})
+    get_console():execute('save ' .. SAVE_STEM)
+  elseif phase == 'initial' then
+    advance('transfer_dispatched')
+    emit('transfer_dispatched', {actor_id = actor:id(), precache = precache})
+    assert(JumpToLevel(cfg.destination_level), 'native JumpToLevel could not find the destination')
+  end
+end
+
+local function on_frame()
+  if finished then return end
+  local ok, err = pcall(tick)
+  if not ok then finish('error', tostring(err)) end
+end
+
+local function initialize()
+  local fs = getFS()
+  if not fs:exist('$game_scripts$', 'zz_native_battle_qa_config.script') then return end
+  local config = _G.zz_native_battle_qa_config
+  if type(config) ~= 'table' or config.mode ~= MODE then return end
+  cfg = config
+  assert(type(cfg.run_id) == 'string' and cfg.run_id:match('^[%w_.-]+$'), 'invalid run ID')
+  assert(type(cfg.destination_level) == 'string' and cfg.destination_level:match('^[a-z0-9_]+$'), 'invalid destination level')
+  god_before = get_console():get_bool('g_god')
+  get_console():execute('g_god on')
+
+  game_saves = fs:update_path('$game_saves$', ''):gsub('[/\\]+$', '')
+  local expected = assert(lfs.currentdir()) .. '/appdata/savedgames'
+  assert(game_saves == expected and lfs.symlinkattributes(game_saves, 'mode') == 'directory',
+    'native save directory does not match the isolated run: ' .. game_saves)
+  phase = resume_phase()
+  next_check_ms = 0
+  if lfs.attributes(RESULT_PATH, 'mode') == 'file' then
+    finished = true
+    get_console():execute('quit')
+    return
+  end
+
+  if event_bus and type(event_bus.subscribe) == 'function' and event_bus.subscribe('level_on_frame', on_frame) then
+    driver = 'level_on_frame'
+  else
+    RegisterScriptCallback('actor_on_update', on_frame)
+    driver = 'actor_on_update'
+  end
+  emit('initialized', {game_saves = game_saves, callback_driver = driver})
+end
+
+function on_game_start()
+  if finished then return end
+  local ok, err = pcall(initialize)
+  if not ok then
+    if cfg then finish('error', tostring(err))
+    else printf('[native_scene_transfer] initialization failed: %s', tostring(err)) end
+  end
+end

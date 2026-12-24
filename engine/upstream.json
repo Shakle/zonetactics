@@ -1,0 +1,17 @@
+{
+  "repository": "https://github.com/ChugunovRoman/xray-16.git",
+  "branch": "globalwar",
+  "base_commit": "dc4d8a9ab9999ed4abc042946a214c8ff1cb7246",
+  "patch_file": "xray-16-zt.patch",
+  "overlay_binary_files": [],
+  "overlay_added_files": [
+    ".github/workflows/build-zt.yml",
+    "misc/windows/Start-ZT.cpp",
+    "misc/windows/Start-ZT.rc",
+    "misc/windows/build_zt_local.ps1",
+    "src/xrCDB/xrCDB_ray_filter.h",
+    "src/xrGame/npc_surface_alignment.h",
+    "src/xrGame/npc_update_cl_delta.h",
+    "src/xrMaterialSystem/GameMtlRayFilter.h"
+  ]
+}

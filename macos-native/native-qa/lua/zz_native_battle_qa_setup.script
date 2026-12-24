@@ -1,0 +1,883 @@
+-- QA ONLY: run exclusively on a disposable copy of the world/save.
+-- No orders are issued here. The caller must wait for poll() == ready.
+local function prop(o, k)
+  if not o then return nil end
+  local ok, v = pcall(function() return o[k] end)
+  if ok then return v end
+end
+local function call(o, k, ...)
+  if not o then return nil end
+  local args = {...}
+  local ok, v = pcall(function() return o[k](o, unpack(args)) end)
+  if ok then return v end
+end
+local function pos(o)
+  local p = call(o, 'position') or prop(o, 'position')
+  if not p then return nil end
+  local ok, x, y, z = pcall(function() return p.x, p.y, p.z end)
+  if ok and type(x) == 'number' and type(y) == 'number' and type(z) == 'number' then return {x = x, y = y, z = z} end
+end
+local function distance2(a, b)
+  return (a.x - b.x) ^ 2 + (a.y - b.y) ^ 2 + (a.z - b.z) ^ 2
+end
+local function on_level(o, graph, lid)
+  local v = prop(o, 'm_game_vertex_id') or call(o, 'game_vertex_id')
+  return type(v) == 'number' and graph:valid_vertex_id(v) and graph:vertex(v):level_id() == lid
+end
+local function live_members(s)
+  local ids = {}
+  for m in s:squad_members() do
+    local id = m and m.id
+    local o = id and alife_object(id)
+    if o and IsStalker(o) and call(o, 'alive') == true then ids[#ids + 1] = id end
+  end
+  return ids
+end
+local function is_protected_or_service(s, id, members)
+  local section = call(s, 'section_name')
+  local scripted = prop(s, 'scripted_target')
+  local special = (type(IsUniqSquad) == 'function' and IsUniqSquad(s)) or
+    (type(IsLeaderSquad) == 'function' and IsLeaderSquad(s)) or
+    (type(get_object_story_id) == 'function' and get_object_story_id(id)) or
+    (axr_companions and axr_companions.companion_squads and axr_companions.companion_squads[id]) or
+    (section and sim_tables and sim_tables.ignore and sim_tables.ignore[section])
+  if special then return true end
+  local service = not section or section:find('_trader', 1, true) or section:find('_medik', 1, true) or
+    section:find('_medic', 1, true) or section:find('_mechanic', 1, true) or
+    section:find('_barmen', 1, true) or section:find('_explorer', 1, true) or
+    section:find('_doctor', 1, true) or section:find('_leader', 1, true) or section:find('_unik', 1, true)
+  if service or (scripted and scripted ~= '') then return true end
+  for _, member_id in ipairs(members or live_members(s)) do
+    if type(get_object_story_id) == 'function' and get_object_story_id(member_id) then return true end
+    local ok, companion = pcall(function() return alife():has_info(member_id, 'npcx_is_companion') end)
+    if not ok or companion then return true end
+  end
+  return false
+end
+local function local_defenders(point, faction, graph, lid)
+  local ids, total, counted = {}, 0, {}
+  local p = pos(point)
+  local ini = ini_file('ai_tweaks\\gw_squad_combat.ltx')
+  local enabled = ini:r_bool_ex('settings', 'assault_sectors', true)
+  local radius = ini:r_float_ex('settings', 'complex_radius') or 60
+  for point_id, board in pairs(SIMBOARD.smarts) do
+    local other = alife_object(point_id)
+    local op = other and pos(other)
+    if other and IsSmart(other) and on_level(other, graph, lid) and
+        (point_id == point.id or enabled and prop(other, 'owning_faction') == faction and op and distance2(op, p) <= radius * radius) then
+      for id in pairs(board and board.squads or {}) do
+        local s = alife_object(id)
+        if not counted[id] and s and IsSquad(s) and not prop(s, '__gw_released') and call(s, 'get_squad_community') == faction and on_level(s, graph, lid) then
+          local sp = pos(s)
+          if sp and distance2(sp, p) <= 150 * 150 then
+            local members = live_members(s)
+            if #members > 0 then counted[id] = true; ids[#ids + 1] = id; total = total + #members end
+          end
+        end
+      end
+    end
+  end
+  table.sort(ids)
+  return ids, total
+end
+local function existing_friendly(point, faction, graph, lid, squad_count)
+  local choices, board = {}, SIMBOARD.smarts[point.id]
+  local anchor = pos(point)
+  for id in pairs(board and board.squads or {}) do
+    local s = alife_object(id)
+    if s and IsSquad(s) and not prop(s, '__gw_released') and call(s, 'get_squad_community') == faction and on_level(s, graph, lid) then
+      local p = pos(s)
+      local members = live_members(s)
+      if p and distance2(p, anchor) <= 150 * 150 and #members > 0 and not is_protected_or_service(s, id, members) then
+        choices[#choices + 1] = {id = id, online = prop(s, 'online') == true}
+      end
+    end
+  end
+  table.sort(choices, function(a, b)
+    if a.online ~= b.online then return a.online end
+    return a.id < b.id
+  end)
+  local ids = {}
+  for i = 1, math.min(squad_count, #choices) do ids[#ids + 1] = choices[i].id end
+  return ids, #choices
+end
+local function section_size(ini, section)
+  if not ini:section_exist(section) then return nil end
+  local ok, value = pcall(function() return ini:r_string(section, 'npc_in_squad') end)
+  if not ok or type(value) ~= 'string' then return nil end
+  local low = tonumber(value:match('^%s*(%d+)'))
+  return low and low > 0 and low or nil
+end
+local function cap(point, faction, lid)
+  return sim_smart.map_spawn_capacity(point, faction, lid)
+end
+local function client(id)
+  local st = db and db.storage and db.storage[id]
+  if st and st.object then return st.object end
+  if level and type(level.object_by_id) == 'function' then
+    local ok, obj = pcall(level.object_by_id, id)
+    if ok then return obj end
+  end
+end
+local function result(status, reason, extra)
+  local r = extra or {}
+  r.status, r.reason = status, reason
+  return r
+end
+
+local STAGED_RANKS = {
+  rybech = true, zelen = true, novice = true, nachunaushu = true, advanced = true, veteran = true, master = true, legend = true,
+  zelnov = true, novnachun = true, novadvan = true, advanvet = true, vetmas = true, masleg = true
+}
+local MAX_STAGED_SQUADS = 12
+
+local function finite(n)
+  return type(n) == 'number' and n == n and math.abs(n) < math.huge
+end
+
+local function staged_vertex(id)
+  assert(finite(id) and id >= 0 and id < 4294967295 and id % 1 == 0 and level.valid_vertex(id),
+    'invalid_staged_vertex:' .. tostring(id))
+  local p = level.vertex_position(id)
+  assert(p and finite(p.x) and finite(p.y) and finite(p.z), 'staged_vertex_position_unavailable:' .. id)
+  return p, {x = p.x, y = p.y, z = p.z}
+end
+
+local function staged_section(ini, section)
+  local faction, rank
+  if type(section) == 'string' then faction, rank = section:match('^([a-z0-9_]+)_sim_squad_([a-z]+)$') end
+  assert(faction and STAGED_RANKS[rank] and squad_community_by_behaviour[faction] == faction and
+    ini:section_exist(section) and ini:r_string_ex(section, 'class') == 'ON_OFF_S' and
+    ini:r_string_ex(section, 'faction') == faction and not (sim_tables and sim_tables.ignore and sim_tables.ignore[section]),
+    'invalid_staged_squad_section:' .. tostring(section))
+  for _, field in ipairs({'target_smart', 'relationship', 'story_id', 'on_death', 'invulnerability'}) do
+    local value = ini:r_string_ex(section, field)
+    assert(not value or value == '', 'scripted_staged_squad_section:' .. section .. ':' .. field)
+  end
+
+  local fixed = utils.parse_names(ini:r_string_ex(section, 'npc') or '')
+  local random = utils.parse_names(ini:r_string_ex(section, 'npc_random') or '')
+  for _, members in ipairs({fixed, random}) do
+    for _, name in ipairs(members) do
+      assert(ini:section_exist(name) and ini:r_string_ex(name, 'class') == 'AI_STL_S',
+        'invalid_staged_member_section:' .. name)
+    end
+  end
+  assert(#random > 0, 'missing_staged_random_members:' .. section)
+
+  if faction == 'csky' then return faction, math.max(#fixed, 5), math.max(#fixed, 5) end
+  local path = 'misc\\squad_descr\\custom\\' .. faction .. '.ltx'
+  local custom = config_file_exists(path) and ini_file(path)
+  local range = (custom and custom:r_string_ex(section, 'npc_in_squad')) or ini:r_string_ex(section, 'npc_in_squad') or '1,2'
+  local low, high = range:match('^%s*(%d+)%s*,%s*(%d+)%s*$')
+  if not low then low = range:match('^%s*(%d+)%s*$'); high = low end
+  low, high = tonumber(low), tonumber(high)
+  assert(low and high and low > 0 and high >= low, 'invalid_staged_roster_range:' .. section)
+  return faction, math.max(#fixed, low), math.max(#fixed, high)
+end
+
+local function spawn_staged_squad(state, entry, sim, graph)
+  local placement, native = entry.placement, entry.native
+  local lvid, gvid = placement.level_vertex_id, placement.game_vertex_id
+  state.native_spawn_attempts = state.native_spawn_attempts + 1
+  local squad = sim:create(placement.section, native, lvid, gvid)
+  local id = prop(squad, 'id')
+  if id then
+    placement.squad_id = id
+    state.spawned_ids[#state.spawned_ids + 1] = id
+    state.member_ids[id] = {}
+  end
+  assert(id and IsSquad(squad), 'staged_squad_create_failed:' .. placement.section)
+  placement.created_section = call(squad, 'section_name')
+  placement.created_game_vertex_id = prop(squad, 'm_game_vertex_id')
+  squad:create_npc(nil, native, lvid, gvid)
+  if placement.max_members then
+    local trim_ids = {}
+    local keep_cmd = call(squad, 'commander_id')
+    for member in squad:squad_members() do
+      if member and member.id and member.id ~= keep_cmd then
+        trim_ids[#trim_ids + 1] = member.id
+      end
+    end
+    local total = (keep_cmd and 1 or 0) + #trim_ids
+    local idx = #trim_ids
+    while total > placement.max_members and idx >= 1 do
+      squad:remove_npc(trim_ids[idx])
+      idx = idx - 1
+      total = total - 1
+    end
+  end
+  assert(call(squad, 'get_squad_community') == placement.faction, 'staged_squad_faction_changed:' .. id)
+  assert(call(squad, 'section_name') == placement.section, 'staged_squad_section_changed:' .. id)
+  placement.actual_position = pos(squad)
+  assert(placement.actual_position and distance2(placement.actual_position, placement.position) <= 1,
+    'staged_squad_spawn_position_changed')
+  local members = state.member_ids[id]
+  for member in squad:squad_members() do
+    local server = member.object or member.id and sim:object(member.id)
+    assert(server and member.id and IsStalker(server) and call(server, 'alive') == true and
+      on_level(server, graph, state.level_id), 'staged_member_create_failed')
+    members[#members + 1] = member.id
+    SIMBOARD:setup_squad_and_group(server)
+  end
+  assert(#members >= placement.member_min and #members <= placement.member_max, 'staged_squad_roster_size_changed')
+  local name = call(squad, 'name')
+  assert(type(name) == 'string' and name ~= '', 'staged_squad_name_unavailable')
+  return id, name
+end
+
+local isolated_level_id = nil
+local qa_allow_spawn = false
+function with_spawn_allowed(fn)
+  local prev = qa_allow_spawn
+  qa_allow_spawn = true
+  local ok, a, b, c = pcall(fn)
+  qa_allow_spawn = prev
+  if not ok then error(a) end
+  return a, b, c
+end
+local function smart_on_isolated_level(smart)
+  if isolated_level_id == nil or not smart then return false end
+  local v = prop(smart, 'm_game_vertex_id') or call(smart, 'game_vertex_id')
+  local graph = game_graph()
+  return type(v) == 'number' and graph and graph:valid_vertex_id(v) and graph:vertex(v):level_id() == isolated_level_id
+end
+local function disable_ambient_spawns_on_level(level_id)
+  isolated_level_id = level_id
+  if sim_smart then
+    if sim_smart.map_spawn_faction and not sim_smart._qa_orig_map_spawn_faction then
+      sim_smart._qa_orig_map_spawn_faction = sim_smart.map_spawn_faction
+      sim_smart.map_spawn_faction = function(smart, faction, fill)
+        if smart_on_isolated_level(smart) then return 0, 'qa_arena_isolated' end
+        return sim_smart._qa_orig_map_spawn_faction(smart, faction, fill)
+      end
+    end
+    for _, fn_name in ipairs({'spawn_defense_squad', 'spawn_defense_leader_squad', 'spawn_attack_squad',
+        'spawn_mutants', 'try_to_respawn_faction', 'check_npc'}) do
+      local backup = '_qa_orig_' .. fn_name
+      if type(sim_smart[fn_name]) == 'function' and not sim_smart[backup] then
+        local orig = sim_smart[fn_name]
+        sim_smart[backup] = orig
+        sim_smart[fn_name] = function(smart, ...)
+          if not qa_allow_spawn and smart_on_isolated_level(smart) then return end
+          return orig(smart, ...)
+        end
+      end
+    end
+  end
+  if sim_garrison_pack then
+    if type(sim_garrison_pack.unpack_level) == 'function' and not sim_garrison_pack._qa_orig_unpack_level then
+      local orig = sim_garrison_pack.unpack_level
+      sim_garrison_pack._qa_orig_unpack_level = orig
+      sim_garrison_pack.unpack_level = function(lid, ...)
+        if isolated_level_id ~= nil and not qa_allow_spawn and lid == isolated_level_id then return 0, 0 end
+        return orig(lid, ...)
+      end
+    end
+    if type(sim_garrison_pack.restore_meta_squad) == 'function' and not sim_garrison_pack._qa_orig_restore_meta_squad then
+      local orig = sim_garrison_pack.restore_meta_squad
+      sim_garrison_pack._qa_orig_restore_meta_squad = orig
+      sim_garrison_pack.restore_meta_squad = function(smart, ...)
+        if not qa_allow_spawn and smart_on_isolated_level(smart) then return nil end
+        return orig(smart, ...)
+      end
+    end
+  end
+  if sim_squad and type(sim_squad.create_squad) == 'function' and not sim_squad._qa_orig_create_squad then
+    local orig = sim_squad.create_squad
+    sim_squad._qa_orig_create_squad = orig
+    sim_squad.create_squad = function(smart, ...)
+      if isolated_level_id ~= nil and not qa_allow_spawn and smart_on_isolated_level(smart) then return nil end
+      return orig(smart, ...)
+    end
+  end
+  if alun_utils and type(alun_utils.create_squad) == 'function' and not alun_utils._qa_orig_create_squad then
+    local orig = alun_utils.create_squad
+    alun_utils._qa_orig_create_squad = orig
+    alun_utils.create_squad = function(section, smart_name, ...)
+      if isolated_level_id ~= nil and not qa_allow_spawn and type(smart_name) == 'string' and
+          SIMBOARD and SIMBOARD.smarts_by_names and smart_on_isolated_level(SIMBOARD.smarts_by_names[smart_name]) then
+        return nil
+      end
+      return orig(section, smart_name, ...)
+    end
+  end
+end
+local function is_arena_protected(s, id, state)
+  if axr_companions and axr_companions.companion_squads and axr_companions.companion_squads[id] then
+    return true
+  end
+  local preserve = state and state.preserve_story_ids
+  if preserve then
+    local sec = call(s, 'section_name')
+    if type(sec) == 'string' and preserve[sec] then return true end
+    if type(get_object_story_id) == 'function' then
+      local sq_sid = get_object_story_id(id)
+      if type(sq_sid) == 'string' and preserve[sq_sid] then return true end
+    end
+  end
+  for _, member_id in ipairs(live_members(s)) do
+    if preserve and type(get_object_story_id) == 'function' then
+      local m_sid = get_object_story_id(member_id)
+      if type(m_sid) == 'string' and preserve[m_sid] then return true end
+      local mo = alife_object(member_id)
+      local m_sec = mo and call(mo, 'section_name')
+      if type(m_sec) == 'string' and preserve[m_sec] then return true end
+      local m_name = mo and call(mo, 'name')
+      if type(m_name) == 'string' and preserve[m_name] then return true end
+    end
+    local ok, companion = pcall(function() return alife():has_info(member_id, 'npcx_is_companion') end)
+    if not ok or companion then return true end
+  end
+  return false
+end
+
+function isolate_arena(actor, state, radius, centers)
+  local summary = {removed_count = 0, removed_ids = {}, skipped_protected = 0, radius_m = radius, runtime_removed_count = 0}
+  if state and state.level_id ~= nil then
+    disable_ambient_spawns_on_level(state.level_id)
+  end
+  if not (SIMBOARD and SIMBOARD.squads and sim_squad and sim_squad.remove_squad) then
+    return summary
+  end
+  local pts = {}
+  if type(centers) == 'table' then
+    if centers[1] ~= nil then
+      for _, c in ipairs(centers) do
+        if type(c) == 'table' and finite(c.x) and finite(c.y) and finite(c.z) then pts[#pts + 1] = c end
+      end
+    elseif finite(centers.x) and finite(centers.y) and finite(centers.z) then
+      pts[1] = centers
+    end
+  end
+  if state then
+    state.isolation_centers = pts
+    state.isolation_radius = radius
+  end
+  if #pts == 0 then return summary end
+  local keep = {}
+  for _, id in ipairs(state.friendly_ids or {}) do keep[id] = true end
+  for _, id in ipairs(state.defender_ids or {}) do keep[id] = true end
+  local graph = game_graph()
+  local r2 = radius * radius
+  local candidates = {}
+  for id in pairs(SIMBOARD.squads) do
+    candidates[#candidates + 1] = id
+  end
+  table.sort(candidates)
+  for _, id in ipairs(candidates) do
+    if not keep[id] then
+      local s = alife_object(id)
+      if s and IsSquad(s) and not prop(s, '__gw_released') and on_level(s, graph, state.level_id) then
+        local sp = pos(s)
+        local near = false
+        if sp then
+          for _, c in ipairs(pts) do
+            if distance2(sp, c) <= r2 then near = true; break end
+          end
+        end
+        if near then
+          if is_arena_protected(s, id, state) then
+            summary.skipped_protected = summary.skipped_protected + 1
+          else
+            sim_squad.remove_squad(s, 'qa_arena_isolation')
+            summary.removed_count = summary.removed_count + 1
+            summary.removed_ids[#summary.removed_ids + 1] = id
+          end
+        end
+      end
+    end
+  end
+  return summary
+end
+
+function enforce_isolation(state, extra_keep)
+  if not (state and state.isolation_centers and #state.isolation_centers > 0 and state.isolation_radius and
+      SIMBOARD and SIMBOARD.squads and sim_squad and sim_squad.remove_squad) then
+    return 0
+  end
+  local keep = {}
+  for _, id in ipairs(state.friendly_ids or {}) do keep[id] = true end
+  for _, id in ipairs(state.defender_ids or {}) do keep[id] = true end
+  if state.reinforcement and state.reinforcement.squad_id then
+    keep[state.reinforcement.squad_id] = true
+  end
+  if type(extra_keep) == 'table' then
+    for id in pairs(extra_keep) do keep[id] = true end
+  end
+  local graph = game_graph()
+  local r2 = state.isolation_radius * state.isolation_radius
+  local candidates = {}
+  for id in pairs(SIMBOARD.squads) do
+    if not keep[id] then candidates[#candidates + 1] = id end
+  end
+  if #candidates == 0 then return 0 end
+  table.sort(candidates)
+  local removed = 0
+  for _, id in ipairs(candidates) do
+    local s = alife_object(id)
+    if s and IsSquad(s) and not prop(s, '__gw_released') and on_level(s, graph, state.level_id) then
+      local sp = pos(s)
+      local near = false
+      if sp then
+        for _, c in ipairs(state.isolation_centers) do
+          if distance2(sp, c) <= r2 then near = true; break end
+        end
+      end
+      if near and not is_arena_protected(s, id, state) then
+        sim_squad.remove_squad(s, 'qa_arena_isolation_runtime')
+        removed = removed + 1
+        if state.isolation then
+          state.isolation.runtime_removed_count = (state.isolation.runtime_removed_count or 0) + 1
+        end
+      end
+    end
+  end
+  return removed
+end
+
+function prepare(actor, options)
+  local spawned = 0
+  local state = {friendly_ids = {}, defender_ids = {}, spawned_ids = {}, existing_friendly_ids = {}, candidates = {},
+    opposing_min_npcs = options.opposing_min_npcs}
+  local ok, answer = pcall(function()
+    if not (actor and SIMBOARD and SIMBOARD.smarts and sim_brain and sim_brain.actor_faction and
+      sim_smart and sim_smart.map_spawn_capacity and sim_squad and sim_squad.create_squad and game_relations) then
+      return result('inconclusive', 'missing_game_api', state)
+    end
+    local faction = sim_brain.actor_faction
+    local ini, graph = system_ini(), game_graph()
+    local av = call(actor, 'game_vertex_id')
+    local ap = pos(actor)
+    if not (ap and av and graph:valid_vertex_id(av)) then return result('inconclusive', 'actor_position_or_level_unavailable', state) end
+    local lid = graph:vertex(av):level_id()
+    local fsection = faction .. '_sim_squad_advanced'
+    local fsize = section_size(ini, fsection)
+    local points = {}
+    for id in pairs(SIMBOARD.smarts) do
+      local s = alife_object(id)
+      if s and IsSmart(s) and on_level(s, graph, lid) then
+        local p = pos(s)
+        local name = call(s, 'name')
+        if p and (options.target_smart and (name == options.staging_smart or name == options.target_smart) or
+            not options.target_smart and distance2(ap, p) <= 200 * 200) then
+          points[#points + 1] = {id = id, obj = s, pos = p, owner = prop(s, 'owning_faction'), name = name}
+        end
+      end
+    end
+    table.sort(points, function(a, b) return a.id < b.id end)
+    local selected
+    for _, target in ipairs(points) do
+      if (not options.target_smart or target.name == options.target_smart) and target.owner and
+          target.owner ~= faction and game_relations.is_factions_enemies(target.owner, faction) then
+        local dsection = target.owner .. '_sim_squad_advanced'
+        local dsize = section_size(ini, dsection)
+        local ids, count = local_defenders(target.obj, target.owner, graph, lid)
+        local dc = cap(target.obj, target.owner, lid)
+        for _, stage in ipairs(points) do
+          if (not options.staging_smart or stage.name == options.staging_smart) and stage.owner == faction and
+              stage.id ~= target.id and distance2(stage.pos, target.pos) <= 250 * 250 then
+            local fc = cap(stage.obj, faction, lid)
+            local friends, available = existing_friendly(stage.obj, faction, graph, lid, options.friendly_squads)
+            local needed_friendly = options.friendly_squads - #friends
+            local deficit = state.opposing_min_npcs - count
+            local needed_defenders = deficit <= 0 and 0 or (dsize and math.ceil(deficit / dsize))
+            state.candidates[#state.candidates + 1] = {target = target.name, stage = stage.name,
+              target_id = target.id, stage_id = stage.id, fc = fc, dc = dc,
+              existing_friendly = available, existing_defenders = count,
+              friendly_section_available = fsize ~= nil, defender_section_available = dsize ~= nil}
+            if not selected and needed_defenders and needed_defenders <= 4 and dc >= needed_defenders and
+                fc >= needed_friendly and (needed_friendly == 0 or fsize) then
+              selected = {target = target, stage = stage, defenders = ids, needed = needed_defenders, dsection = dsection,
+                friends = friends, needed_friendly = needed_friendly}
+            end
+          end
+        end
+      end
+    end
+    if not selected then
+      local reason = options.target_smart and 'requested_point_pair_unavailable' or 'no_eligible_point_pair'
+      return result('inconclusive', reason, state)
+    end
+    local target, stage = selected.target, selected.stage
+    state.target_id, state.staging_id = target.id, stage.id
+    state.target_name, state.staging_name = target.name, stage.name
+    state.friendly_faction, state.defender_faction = faction, target.owner
+    state.defender_ids = selected.defenders
+    for _, id in ipairs(selected.friends) do
+      state.friendly_ids[#state.friendly_ids + 1] = id
+      state.existing_friendly_ids[#state.existing_friendly_ids + 1] = id
+    end
+    state.level_id = lid
+    local function spawn(point, community, section)
+      if cap(point, community, lid) < 1 then error('capacity_changed_before_spawn') end
+      local bound = axr_main.alife:r_value('alife', 'enable_bound_spawn_squads', 1, true)
+      local reserve = axr_main.alife:r_value('alife', 'bound_spawn_squads_value', 2, 50)
+      if bound and not alife():has_enough_ids(reserve) then error('id_limit_before_spawn') end
+      spawned = spawned + 1
+      qa_allow_spawn = true
+      local ok_sp, s = pcall(sim_squad.create_squad, point, community, nil, section, nil, 1)
+      qa_allow_spawn = false
+      if not ok_sp then error(s) end
+      if not s or not IsSquad(s) or call(s, 'get_squad_community') ~= community or #live_members(s) < 1 then error('spawn_failed_or_empty') end
+      state.spawned_ids[#state.spawned_ids + 1] = s.id
+      return s.id
+    end
+    for _ = 1, selected.needed do state.defender_ids[#state.defender_ids + 1] = spawn(target.obj, target.owner, selected.dsection) end
+    for _ = 1, selected.needed_friendly do state.friendly_ids[#state.friendly_ids + 1] = spawn(stage.obj, faction, fsection) end
+    if options.isolate_arena then
+      state.isolation = isolate_arena(actor, state, options.isolate_radius_m or 220, target.pos)
+    end
+    state.member_ids = {}
+    for _, group in ipairs({state.friendly_ids, state.defender_ids}) do
+      for _, id in ipairs(group) do
+        local s = alife_object(id)
+        if not s or not IsSquad(s) then error('squad_lost_during_prepare') end
+        state.member_ids[id] = live_members(s)
+      end
+    end
+    return result('prepared', 'awaiting_natural_online', state)
+  end)
+  if not ok then return result(spawned > 0 and 'error' or 'inconclusive', tostring(answer), state) end
+  return answer
+end
+
+function prepare_staged(actor, fixture, reinforce, isolate_opt, isolate_radius_m)
+  local state = {staged = true, friendly_ids = {}, defender_ids = {}, spawned_ids = {}, member_ids = {}, candidates = {}, placements = {},
+    opposing_min_npcs = 1, native_spawn_attempts = 0, hold_defenders_at_spawn = fixture and fixture.hold_defenders_at_spawn == true}
+  if type(fixture and fixture.preserve_story_ids) == 'table' then
+    state.preserve_story_ids = {}
+    for _, sid_name in ipairs(fixture.preserve_story_ids) do
+      if type(sid_name) == 'string' and sid_name ~= '' then
+        state.preserve_story_ids[sid_name] = true
+      end
+    end
+  end
+  local ok, answer = pcall(function()
+    assert(type(fixture) == 'table' and type(fixture.level_name) == 'string' and type(fixture.anchor_smart) == 'string',
+      'invalid_staged_fixture')
+    assert(actor and db and actor == db.actor and call(actor, 'alive') == true and SIMBOARD and SIMBOARD.smarts and
+      SIMBOARD.smarts_by_names and type(SIMBOARD.setup_squad_and_group) == 'function' and
+      level and level.name and level.valid_vertex and level.vertex_position and game_relations and
+      squad_community_by_behaviour and utils and utils.parse_names, 'missing_staged_game_api')
+    assert(level.name() == fixture.level_name, 'staged_fixture_wrong_level:' .. tostring(level.name()))
+    local ini, graph, sim = system_ini(), game_graph(), alife()
+    local av = call(actor, 'game_vertex_id')
+    local before = pos(actor)
+    assert(before and finite(before.x) and finite(before.y) and finite(before.z) and
+      av and graph:valid_vertex_id(av), 'staged_actor_position_or_level_unavailable')
+    state.level_id = graph:vertex(av):level_id()
+
+    local smart = SIMBOARD.smarts_by_names[fixture.anchor_smart]
+    assert(smart and IsSmart(smart) and SIMBOARD.smarts[smart.id] and call(smart, 'name') == fixture.anchor_smart and
+      on_level(smart, graph, state.level_id), 'staged_anchor_missing_or_off_level:' .. fixture.anchor_smart)
+    local anchor_gvid = prop(smart, 'm_game_vertex_id')
+    local anchor_pos = pos(smart)
+    assert(anchor_pos and finite(anchor_pos.x) and finite(anchor_pos.y) and finite(anchor_pos.z),
+      'staged_anchor_position_unavailable')
+    state.anchor_pos = anchor_pos
+    state.anchor_smart_id = smart.id
+    state.candidates[1] = {anchor_smart = fixture.anchor_smart, anchor_id = smart.id, level_name = fixture.level_name,
+      game_vertex_id = anchor_gvid, position = anchor_pos, owning_faction = prop(smart, 'owning_faction')}
+
+    if fixture.redirect_smart then
+      local redirect = SIMBOARD.smarts_by_names[fixture.redirect_smart]
+      assert(redirect and IsSmart(redirect) and on_level(redirect, graph, state.level_id),
+        'staged_redirect_smart_missing:' .. tostring(fixture.redirect_smart))
+      state.redirect_smart_id = redirect.id
+      state.redirect_smart_name = fixture.redirect_smart
+      state.redirect_smart_pos = pos(redirect)
+    end
+    if fixture.reserve_smart then
+      local reserve = SIMBOARD.smarts_by_names[fixture.reserve_smart]
+      assert(reserve and IsSmart(reserve) and on_level(reserve, graph, state.level_id),
+        'staged_reserve_smart_missing:' .. tostring(fixture.reserve_smart))
+      state.reserve_smart_id = reserve.id
+      state.reserve_smart_name = fixture.reserve_smart
+      state.reserve_smart_pos = pos(reserve)
+    end
+
+    local observer, observer_pos = nil, before
+    local prepared, seen = {}, {}
+    if fixture.observer_vertex ~= nil then
+      observer, observer_pos = staged_vertex(fixture.observer_vertex)
+    end
+    if fixture.far_observer_vertex ~= nil then
+      local _, far_pos = staged_vertex(fixture.far_observer_vertex)
+      state.far_observer_vertex = fixture.far_observer_vertex
+      state.far_observer_pos = far_pos
+    end
+    local switch = sim:switch_distance()
+    assert(finite(switch) and switch > 0, 'staged_switch_distance_unavailable')
+    local observer_vertex = fixture.observer_vertex or call(actor, 'level_vertex_id')
+    state.placements[1] = {role = 'observer', level_vertex_id = observer_vertex, position = observer_pos, before = before}
+    local required, defenders_min = 0, 0
+    local function validate_side(spawns, role)
+      assert(type(spawns) == 'table', 'missing_staged_spawns:' .. role)
+      local count = 0
+      for index in pairs(spawns) do
+        assert(finite(index) and index >= 1 and index <= MAX_STAGED_SQUADS and index % 1 == 0, 'invalid_staged_spawn_index:' .. role)
+        count = count + 1
+      end
+      assert(count > 0 and #prepared + count <= MAX_STAGED_SQUADS, 'invalid_staged_squad_count:' .. role)
+      local side_faction
+      for index = 1, count do
+        local spawn = spawns[index]
+        assert(type(spawn) == 'table', 'invalid_staged_spawn:' .. role .. ':' .. index)
+        local native, p = staged_vertex(spawn.vertex)
+        local gvid = spawn.game_vertex
+        if gvid == nil then gvid = anchor_gvid end
+        assert(finite(gvid) and gvid >= 0 and gvid < 65535 and gvid % 1 == 0 and graph:valid_vertex_id(gvid) and
+          graph:vertex(gvid):level_id() == state.level_id, 'invalid_staged_game_vertex:' .. tostring(gvid))
+        assert(spawn.vertex ~= observer_vertex and not seen[spawn.vertex], 'duplicate_staged_vertex:' .. spawn.vertex)
+        seen[spawn.vertex] = true
+        assert(distance2(observer_pos, p) < switch ^ 2, 'staged_spawn_outside_switch_distance:' .. spawn.vertex)
+        local faction, low, high = staged_section(ini, spawn.section)
+        if spawn.max_members ~= nil then
+          assert(finite(spawn.max_members) and spawn.max_members >= 1 and spawn.max_members % 1 == 0,
+            'invalid_staged_max_members:' .. tostring(spawn.max_members))
+          low = math.min(low, spawn.max_members)
+          high = math.min(high, spawn.max_members)
+        end
+        assert(not side_faction or faction == side_faction, 'mixed_staged_factions:' .. role)
+        side_faction = faction
+        required = required + high + 1
+        if role == 'defender' then defenders_min = defenders_min + low end
+        local placement = {role = role, section = spawn.section, faction = faction, level_vertex_id = spawn.vertex,
+          game_vertex_id = gvid, position = p, member_min = low, member_max = high, max_members = spawn.max_members}
+        state.placements[#state.placements + 1] = placement
+        prepared[#prepared + 1] = {native = native, placement = placement}
+      end
+      return side_faction
+    end
+    state.friendly_faction = validate_side(fixture.attacker_spawns, 'attacker')
+    if fixture.resident_defender then
+      assert(fixture.defend_anchor and not fixture.defender_spawns, 'invalid_resident_defender_fixture')
+      state.defender_faction = prop(smart, 'owning_faction')
+      local resident_max = fixture.resident_defender_max or 1
+      local ids = existing_friendly(smart, state.defender_faction, graph, state.level_id, resident_max)
+      assert(#ids > 0 and #prepared + #ids <= MAX_STAGED_SQUADS, 'resident_defender_unavailable')
+      state.defender_ids = ids
+      state.target_id = ids[1]
+      state.resident_defender = true
+      for _, id in ipairs(ids) do
+        local squad = alife_object(id)
+        local position = pos(squad)
+        assert(position and distance2(observer_pos, position) < switch ^ 2, 'resident_defender_unavailable_or_out_of_range')
+        local members = live_members(squad)
+        local name = call(squad, 'name')
+        assert(#members > 0 and type(name) == 'string', 'resident_defender_roster_or_name_unavailable')
+        if not state.target_name then state.target_name = name end
+        state.member_ids[id] = members
+        defenders_min = defenders_min + #members
+        state.placements[#state.placements + 1] = {role = 'defender', resident = true, squad_id = id, position = position,
+          faction = state.defender_faction, section = call(squad, 'section_name'), game_vertex_id = prop(squad, 'm_game_vertex_id')}
+      end
+    else
+      state.defender_faction = validate_side(fixture.defender_spawns, 'defender')
+    end
+    local friendly, defender = state.friendly_faction, state.defender_faction
+    assert(friendly ~= defender and game_relations.is_factions_enemies(friendly, defender) and
+      game_relations.is_factions_enemies(defender, friendly), 'staged_factions_are_not_mutually_hostile')
+    if fixture.defend_anchor then
+      if not fixture.resident_defender and prop(smart, 'owning_faction') ~= defender then
+        smart.owning_faction = defender
+      end
+      assert(prop(smart, 'owning_faction') == defender, 'staged_defense_anchor_not_owned_by_defender:' .. tostring(prop(smart, 'owning_faction')))
+      state.defense_smart_id = smart.id
+    end
+    if reinforce then
+      if type(fixture.packed_reinforcement) == 'table' then
+        local delayed = fixture.packed_reinforcement
+        assert(finite(delayed.delay_ms) and delayed.delay_ms >= 0 and
+          state.reserve_smart_id ~= nil and state.reserve_smart_pos ~= nil and
+          #prepared + #state.defender_ids < MAX_STAGED_SQUADS, 'invalid_packed_reinforcement')
+        assert(distance2(observer_pos, state.reserve_smart_pos) < switch ^ 2, 'packed_reinforcement_outside_switch_distance')
+        local rfaction, _, rhigh = staged_section(ini, delayed.section)
+        assert(rfaction == friendly, 'reinforcement_faction_mismatch')
+        required = required + rhigh + 1
+        state.packed_reinforcement = {section = delayed.section, faction = friendly, delay_ms = delayed.delay_ms,
+          smart_id = state.reserve_smart_id, smart_name = state.reserve_smart_name}
+        state.reinforcement = {packed = true, delay_ms = delayed.delay_ms,
+          placement = {role = 'reinforcement', section = delayed.section, faction = friendly,
+            position = state.reserve_smart_pos, member_max = rhigh}}
+      else
+        local delayed = fixture.reinforcement
+        assert(type(delayed) == 'table' and finite(delayed.delay_ms) and delayed.delay_ms >= 0 and
+          #prepared + #state.defender_ids < MAX_STAGED_SQUADS, 'invalid_staged_reinforcement')
+        assert(validate_side({delayed}, 'reinforcement') == friendly, 'reinforcement_faction_mismatch')
+        state.reinforcement = table.remove(prepared)
+        state.reinforcement.delay_ms = delayed.delay_ms
+      end
+    end
+    local min = fixture.opposing_min_npcs or 1
+    assert(finite(min) and min >= 1 and min % 1 == 0 and min <= defenders_min, 'invalid_staged_opposing_minimum')
+    state.opposing_min_npcs = min
+
+    local bound = axr_main.alife:r_value('alife', 'enable_bound_spawn_squads', 1, true)
+    local reserve = bound and axr_main.alife:r_value('alife', 'bound_spawn_squads_value', 2, 50) or 0
+    assert(finite(reserve) and reserve >= 0 and reserve % 1 == 0 and reserve + required < 65535 and
+      sim:has_enough_ids(reserve + required), 'id_limit_before_staged_spawn')
+    state.id_reserve = reserve
+
+    if observer then actor:set_actor_position(observer) end
+    local after = pos(actor)
+    state.placements[1].actual_position = after
+    assert(after and distance2(after, observer_pos) <= 3 ^ 2, 'staged_observer_relocation_failed')
+    for _, entry in ipairs(prepared) do
+      assert(sim:has_enough_ids(reserve + required), 'id_limit_during_staged_spawn')
+      local placement = entry.placement
+      local id, name = spawn_staged_squad(state, entry, sim, graph)
+      if placement.role == 'attacker' then
+        state.friendly_ids[#state.friendly_ids + 1] = id
+        if not state.staging_id then state.staging_id, state.staging_name = id, name end
+      else
+        state.defender_ids[#state.defender_ids + 1] = id
+        local sq = alife_object(id)
+        if sq then
+          if fixture.defend_anchor and not fixture.resident_defender then
+            if SIMBOARD and SIMBOARD.assign_squad_to_smart then
+              SIMBOARD:assign_squad_to_smart(sq, smart.id)
+            end
+            sq.assigned_target_id = smart.id
+            sq.current_target_id = smart.id
+            sq.current_action = 1
+            sq.smart_id = smart.id
+          end
+          if state.hold_defenders_at_spawn then
+            sq.__lock = true
+            state.hold_spawn_by_squad = state.hold_spawn_by_squad or {}
+            state.hold_spawn_by_squad[id] = {vertex = placement.level_vertex_id, pos = placement.position}
+          end
+        end
+        if not state.target_id then state.target_id, state.target_name = id, name end
+      end
+      required = required - placement.member_max - 1
+    end
+    if isolate_opt then
+      local iso_centers = {anchor_pos}
+      if state.redirect_smart_pos then iso_centers[#iso_centers + 1] = state.redirect_smart_pos end
+      if state.reserve_smart_pos then iso_centers[#iso_centers + 1] = state.reserve_smart_pos end
+      for _, list in ipairs({state.friendly_ids, state.defender_ids}) do
+        for _, id in ipairs(list) do
+          local sq = alife_object(id)
+          local sp = sq and pos(sq)
+          if sp then iso_centers[#iso_centers + 1] = sp end
+        end
+      end
+      state.isolation = isolate_arena(actor, state, isolate_radius_m or 220, iso_centers)
+    end
+    return result('prepared', 'awaiting_natural_online', state)
+  end)
+  if not ok then return result(state.native_spawn_attempts > 0 and 'error' or 'inconclusive', tostring(answer), state) end
+  return answer
+end
+
+function spawn_reinforcement(plan, actor)
+  local entry = plan.reinforcement
+  if not entry or entry.placement.squad_id then return result('error', 'invalid_reinforcement_spawn') end
+  local ok, answer = pcall(function()
+    local actor_pos = pos(actor)
+    local sim, graph = alife(), game_graph()
+    local switch = sim:switch_distance()
+    local any_def = false
+    for _, id in ipairs(plan.defender_ids or {}) do
+      local sq = alife_object(id)
+      if sq and IsSquad(sq) and #live_members(sq) > 0 then any_def = true; break end
+    end
+    if plan.defense_smart_id then
+      local home = alife_object(plan.defense_smart_id)
+      local owner = home and prop(home, 'owning_faction')
+      if not home or not IsSmart(home) or (owner ~= plan.defender_faction and not (owner == 'none' and any_def)) then
+        return result('inconclusive', 'reinforcement_objective_changed_owner')
+      end
+    else
+      if not any_def then return result('inconclusive', 'reinforcement_defenders_eliminated') end
+    end
+    if not actor_pos or not on_level(actor, graph, plan.level_id) or not finite(switch) or switch <= 0 or
+        distance2(actor_pos, entry.placement.position) >= switch ^ 2 then
+      return result('inconclusive', 'reinforcement_outside_observer_range')
+    end
+    if not sim:has_enough_ids(plan.id_reserve + entry.placement.member_max + 1) then
+      return result('inconclusive', 'id_limit_before_reinforcement')
+    end
+    local id, name = spawn_staged_squad(plan, entry, sim, graph)
+    return result('spawned', 'native_reinforcement_created', {squad_id = id, name = name, member_ids = plan.member_ids[id]})
+  end)
+  return ok and answer or result('error', tostring(answer))
+end
+
+local function poll_members(plan, squad, id, graph)
+  if not prop(squad, 'online') then return result('waiting', 'squad_offline') end
+  local living = live_members(squad)
+  if #living == 0 then return result('inconclusive', 'squad_has_no_living_members') end
+  local original = {}
+  for _, npcid in ipairs(plan.member_ids[id] or {}) do original[npcid] = true end
+  for _, npcid in ipairs(living) do
+    if not original[npcid] then return result('inconclusive', 'squad_roster_changed') end
+    local o = client(npcid)
+    if not o or call(o, 'alive') ~= true then return result('waiting', 'living_member_offline') end
+    if plan.staged and (call(o, 'id') ~= npcid or not on_level(o, graph, plan.level_id)) then
+      return result('inconclusive', 'client_member_identity_or_level_changed')
+    end
+  end
+  return result('ready', 'all_selected_members_online', {count = #living})
+end
+
+function poll_reinforcement(plan, id)
+  local ok, answer = pcall(function()
+    local squad = alife_object(id)
+    local graph = game_graph()
+    if not squad or not IsSquad(squad) or call(squad, 'get_squad_community') ~= plan.friendly_faction or
+        not on_level(squad, graph, plan.level_id) then
+      return result('inconclusive', 'reinforcement_lost_or_identity_changed')
+    end
+    return poll_members(plan, squad, id, graph)
+  end)
+  return ok and answer or result('error', tostring(answer))
+end
+
+function poll(plan)
+  if not plan or plan.status ~= 'prepared' then return result('error', 'invalid_plan') end
+  local ok, answer = pcall(function()
+    local home
+    if plan.defense_smart_id then
+      home = alife_object(plan.defense_smart_id)
+      if not home or not IsSmart(home) or prop(home, 'owning_faction') ~= plan.defender_faction then
+        return result('inconclusive', 'staged_defense_anchor_lost_or_ownership_changed')
+      end
+    end
+    local target = alife_object(plan.target_id)
+    if plan.staged then
+      if not target or not IsSquad(target) or call(target, 'get_squad_community') ~= plan.defender_faction then
+        return result('inconclusive', 'target_squad_lost_or_identity_changed')
+      end
+    elseif not target or not IsSmart(target) or prop(target, 'owning_faction') ~= plan.defender_faction then
+      return result('inconclusive', 'target_lost_or_ownership_changed')
+    end
+    local counts = {friendly = 0, defender = 0}
+    local graph = game_graph()
+    local objective = home or target
+    local target_pos = pos(objective)
+    if not target_pos or not on_level(objective, graph, plan.level_id) then return result('inconclusive', 'target_level_or_position_changed') end
+    for side, ids in pairs({friendly = plan.friendly_ids, defender = plan.defender_ids}) do
+      for _, id in ipairs(ids) do
+        local s = alife_object(id)
+        local expected = side == 'friendly' and plan.friendly_faction or plan.defender_faction
+        if not s or not IsSquad(s) or call(s, 'get_squad_community') ~= expected then return result('inconclusive', 'squad_lost_or_identity_changed') end
+        if not on_level(s, graph, plan.level_id) then return result('inconclusive', 'squad_changed_level') end
+        local squad_pos = pos(s)
+        if side == 'defender' and not plan.staged and (not squad_pos or distance2(squad_pos, target_pos) > 150 * 150) then
+          return result('inconclusive', 'defender_left_target')
+        end
+        local readiness = poll_members(plan, s, id, graph)
+        if readiness.status ~= 'ready' then return readiness end
+        counts[side] = counts[side] + readiness.count
+      end
+    end
+    if counts.defender < plan.opposing_min_npcs then return result('inconclusive', 'too_few_living_defenders', counts) end
+    return result('ready', 'all_selected_members_online', counts)
+  end)
+  if not ok then return result('error', tostring(answer)) end
+  return answer
+end

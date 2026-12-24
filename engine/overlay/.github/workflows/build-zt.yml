@@ -1,0 +1,131 @@
+name: Build Zone Tactics (ZT) Engine
+
+on:
+  push:
+    tags:
+      - "zt-*"
+  workflow_dispatch:
+
+jobs:
+  windows-x64:
+    name: Windows x64 Release (MSVC)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - uses: actions/cache@v4
+        with:
+          path: .git/modules
+          key: git-modules-${{ runner.os }}-${{ github.sha }}
+
+      - name: Git submodules
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git submodule sync --recursive
+          git submodule update --init --recursive --depth 1 --jobs 4
+
+      - name: Ensure sentry-native
+        shell: bash
+        run: bash misc/ci/ensure_sentry_native.sh
+
+      - name: Write empty xrSentry_embed.h
+        shell: bash
+        run: bash misc/ci/write_xr_sentry_embed.sh
+
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Cache sentry-native MSVC install (sdk/sentry)
+        id: cache-sentry-sdk
+        uses: actions/cache@v4
+        with:
+          path: sdk/sentry
+          key: sentry-msvc-x64-release-${{ hashFiles('Externals/sentry-native/CMakeLists.txt', 'misc/windows/build_sentry_native.ps1') }}
+
+      - name: Build sentry-native for MSBuild
+        if: steps.cache-sentry-sdk.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: '& "${{ github.workspace }}\misc\windows\build_sentry_native.ps1" -Platform x64 -Configuration "Release"'
+
+      - uses: nuget/setup-nuget@v2
+
+      - name: Restore NuGet packages
+        run: nuget restore src\engine.sln
+
+      - name: Build
+        working-directory: src
+        run: msbuild /m /p:Configuration="Release" /p:Platform="x64" /p:UseSentry=true /p:GwBuildPlugins=false engine.sln
+
+      - name: Pack engine game-layout zip
+        shell: cmd
+        run: misc/windows/xr_pack_engine.cmd "Release" "x64"
+
+      - name: Build Start-ZT.exe (GUI launcher stub)
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          call "%VSINSTALL%\Common7\Tools\VsDevCmd.bat" -arch=amd64 -host_arch=amd64
+          rc.exe /nologo /I . /fo misc\windows\Start-ZT.res misc\windows\Start-ZT.rc
+          cl.exe /nologo /utf-8 /O2 /MT /W4 /EHsc /DUNICODE /D_UNICODE misc\windows\Start-ZT.cpp misc\windows\Start-ZT.res /Fe:res\Start-ZT.exe /link /SUBSYSTEM:WINDOWS user32.lib kernel32.lib advapi32.lib
+
+      - name: Upload Windows x64 engine zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-windows-x64-release
+          path: |
+            res/engine-windows-*.zip
+            res/Start-ZT.exe
+
+  macos-arm64:
+    name: macOS arm64 ReleaseMasterGold (Clang)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CFLAGS: "-w"
+      CXXFLAGS: "-w"
+      HOMEBREW_NO_AUTO_UPDATE: 1
+    steps:
+      - name: Install macOS packages
+        run: brew install ccache cmake ninja pkgconf sdl2-compat lzo libogg libvorbis theora openal-soft jpeg-turbo
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Git submodules
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git submodule sync --recursive
+          git submodule update --init --recursive --depth 1 --jobs 4
+
+      - name: Configure CMake
+        run: |
+          BREW_PREFIX="$(brew --prefix)"
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=ReleaseMasterGold \
+            -DCMAKE_UNITY_BUILD=ON \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+            -DCMAKE_PREFIX_PATH="$BREW_PREFIX;$BREW_PREFIX/opt/sdl2-compat;$BREW_PREFIX/opt/openal-soft;$BREW_PREFIX/opt/jpeg-turbo" \
+            -DOPENAL_INCLUDE_DIR="$BREW_PREFIX/opt/openal-soft/include/AL" \
+            -DOPENAL_LIBRARY="$BREW_PREFIX/opt/openal-soft/lib/libopenal.dylib" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DXRAY_ENABLE_TRACY=OFF \
+            -DWITH_SENTRY=OFF
+
+      - name: Build xr_3da
+        run: cmake --build build --target xr_3da --parallel 3
+
+      - name: Pack macOS arm64 engine zip
+        run: |
+          mkdir -p dist/bin
+          cp -p bin/arm64/ReleaseMasterGold/xr_3da dist/bin/xr_3da
+          cd dist && zip -9 -r ../engine-macos-arm64-mastergold.zip bin
+
+      - name: Upload macOS arm64 engine zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-macos-arm64-mastergold
+          path: engine-macos-arm64-mastergold.zip

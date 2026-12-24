@@ -1,0 +1,856 @@
+_preset Minimum
+ai_aim_max_angle 20.
+ai_aim_min_angle 17.
+ai_aim_min_speed 2.
+ai_aim_predict_time 0.28
+ai_aim_use_smooth_aim 1
+ai_die_in_anomaly 0
+ai_evaluator_solve_cache 1
+ai_evaluator_ttl_ms 500
+ai_graph_engine_detect_concurrent 0
+ai_graph_engine_serialize 0
+ai_ignore_actor off
+ai_obstacles_avoiding on
+ai_obstacles_avoiding_static off
+ai_path_build_tls_scratch 0
+ai_smart_factor 1.
+ai_use_old_vision 0
+ai_use_smart_covers on
+ai_use_smart_covers_animation_slots off
+ai_use_torch_dynamic_lights off
+default_controls
+bind left kLEFT
+bind right kRIGHT
+bind up kUP
+bind down kDOWN
+bind forward kW
+bind back kS
+bind lstrafe kA
+bind rstrafe kD
+bind llookout kQ
+bind rlookout kE
+bind jump kSPACE
+bind crouch kLCONTROL
+bind accel kLSHIFT
+bind sprint_toggle kX
+bind cam_zoom_in kADD
+bind cam_zoom_out kSUBTRACT
+bind torch kL
+bind night_vision kN
+bind show_detector kO
+bind wpn_1 k1
+bind wpn_2 k2
+bind wpn_3 k3
+bind wpn_4 k4
+bind wpn_5 k5
+bind wpn_6 k6
+bind artefact k7
+bind wpn_next kY
+bind wpn_fire mouse1
+bind wpn_zoom mouse2
+bind wpn_reload kR
+bind wpn_func kV
+bind wpn_firemode_prev k9
+bind wpn_firemode_next k0
+bind pause kPAUSE
+bind drop kG
+bind use kF
+bind scores kTAB
+bind screenshot kF12
+bind enter kRETURN
+bind quit kESCAPE
+bind console kGRAVE
+bind inventory kI
+bind buy_menu kB
+bind team_menu kU
+bind active_jobs kP
+bind map kM
+bind contacts kH
+bind speech_menu_0 kC
+bind speech_menu_1 kZ
+bind quick_use_1 kF1
+bind quick_use_2 kF2
+bind quick_use_3 kF3
+bind quick_use_4 kF4
+bind quick_save kF5
+bind quick_load kF9
+bind editor kF10
+bind ui_move_left kA
+bind ui_move_right kD
+bind ui_move_up kW
+bind ui_move_down kS
+bind ui_accept kRETURN
+bind ui_back kESCAPE
+bind ui_tab_prev kQ
+bind ui_tab_next kE
+bind ui_button_1 k1
+bind ui_button_2 k2
+bind ui_button_3 k3
+bind ui_button_4 k4
+bind ui_button_5 k5
+bind ui_button_6 k6
+bind ui_button_7 k7
+bind ui_button_8 k8
+bind ui_button_9 k9
+bind ui_button_0 k0
+bind pda_map_zoom_in kZ
+bind pda_map_zoom_out kC
+bind pda_map_zoom_reset kX
+bind pda_map_show_actor kR
+bind pda_map_show_legend kV
+bind pda_filter_toggle kB
+bind talk_switch_to_trade kX
+bind talk_log_scroll_up kQ
+bind talk_log_scroll_down kE
+bind_gpad look_around gpAXIS_RIGHT
+bind_gpad move_around gpAXIS_LEFT
+bind_gpad jump gpA
+bind_gpad crouch_toggle gpB
+bind_gpad torch gpRIGHT_STICK
+bind_gpad wpn_fire gpAXIS_TRIGGER_RIGHT
+bind_gpad wpn_zoom gpAXIS_TRIGGER_LEFT
+bind_gpad wpn_reload gpX
+bind_gpad use gpY
+bind_gpad scores gpLEFT_STICK
+bind_gpad enter gpSTART
+bind_gpad quit gpBACK
+bind_gpad inventory gpRIGHT_SHOULDER
+bind_gpad active_jobs gpLEFT_SHOULDER
+bind_gpad quick_use_1 gpDPAD_UP
+bind_gpad quick_use_2 gpDPAD_LEFT
+bind_gpad quick_use_3 gpDPAD_RIGHT
+bind_gpad quick_use_4 gpDPAD_DOWN
+bind_gpad ui_move gpAXIS_RIGHT
+bind_gpad ui_move_left gpDPAD_LEFT
+bind_gpad ui_move_right gpDPAD_RIGHT
+bind_gpad ui_move_up gpDPAD_UP
+bind_gpad ui_move_down gpDPAD_DOWN
+bind_gpad ui_move_secondary gpAXIS_LEFT
+bind_gpad ui_click_1 gpAXIS_TRIGGER_RIGHT
+bind_gpad ui_click_2 gpAXIS_TRIGGER_LEFT
+bind_gpad ui_accept gpA
+bind_gpad ui_back gpB
+bind_gpad ui_action_1 gpX
+bind_gpad ui_action_2 gpY
+bind_gpad ui_tab_prev gpLEFT_SHOULDER
+bind_gpad ui_tab_next gpRIGHT_SHOULDER
+bind_gpad pda_map_move gpAXIS_RIGHT
+bind_gpad pda_map_zoom_in gpAXIS_TRIGGER_RIGHT
+bind_gpad pda_map_zoom_out gpAXIS_TRIGGER_LEFT
+bind_gpad pda_map_show_actor gpRIGHT_STICK
+bind_gpad pda_filter_toggle gpY
+bind_gpad talk_switch_to_trade gpX
+bind_gpad talk_log_scroll gpAXIS_LEFT
+bind_sec enter kNUMPADENTER
+bind_sec ui_move_left kLEFT
+bind_sec ui_move_right kRIGHT
+bind_sec ui_move_up kUP
+bind_sec ui_move_down kDOWN
+bind_sec ui_accept kF
+bind_sec ui_back kG
+bind_sec ui_action_1 kY
+bind_sec ui_action_2 kN
+bind_sec pda_map_move_left kLEFT
+bind_sec pda_map_move_right kRIGHT
+bind_sec pda_map_move_up kUP
+bind_sec pda_map_move_down kDOWN
+bind_sec pda_map_zoom_in kADD
+bind_sec pda_map_zoom_out kSUBTRACT
+bind_sec pda_map_zoom_reset kNUMPAD0
+bind_sec pda_map_show_actor kNUMPADCOMMA
+bind_sec pda_map_show_legend kMULTIPLY
+bind_sec talk_log_scroll_up kPGUP
+bind_sec talk_log_scroll_down kPGDN
+cam_inert 0.
+cam_slide_inert 0.25
+cl_cod_pickup_mode 1
+cl_dynamiccrosshair on
+cl_mpdemosave 0
+con_sensitive 0.15
+debug_show_attachments_slots 0
+debug_show_second_wpn_model 0
+debug_show_thrid_wpn_model 0
+debug_ui_item_cell 0
+disable_lens_flare 0
+draw_downloads 0
+fov 82.
+g_3d_scopes 2
+g_aim_z_offset_coff -0.04
+g_always_use_attitude_sensors off
+g_autopickup on
+g_backrun on
+g_corpsenum 10
+g_crouch_toggle off
+g_cursor_intensity_max 15.
+g_cursor_intensity_min 5.
+g_cursor_intensity_step 0.5
+g_dynamic_music off
+g_enhancend_anims 0
+g_eventdelay 0
+g_first_person_death 0
+g_game_difficulty gd_stalker
+g_god off
+g_important_save off
+g_inv_cell_size 1
+g_inv_highlight_equipped 0
+g_language rus
+g_language_ltx rus
+g_laser_dot_cam_lerp 0.3
+g_laser_dot_min_hit_range 0.5
+g_loading_stages off
+g_look_intensity_max 60.
+g_look_intensity_min 15.
+g_look_intensity_step 0.7
+g_multi_item_pickup on
+g_normalize_mouse_sens 0
+g_normalize_upgrade_mouse_sens 0
+g_outfit_faction 1
+g_pnv_in_scope off
+g_second_aim_z_offset_coff -0.09
+g_sleep_time 11
+g_unlimitedammo off
+g_unload_ammo_after_pick_up 0
+g_use_tracers on
+g_w_scope_hud_fov wpn_akm_alfa;lsa_7_and_light 0.660000
+g_w_scope_hud_fov wpn_fn2000_nimble;atch_fn_cover_2 0.520000
+g_w_scope_hud_fov wpn_ppsh_bas;trijicon_reap_ir 0.380000
+g_w_scope_hud_fov wpn_akm_alfa;leupold_mark_4_6_5_20x50 0.220000
+g_w_scope_hud_fov wpn_ak12_mono_com;vortex_razor_hd_gen_3 0.480000
+g_w_scope_hud_fov wpn_m4_tac;schmidt_bender_pm_ii_3_12x50 0.760000
+g_w_scope_hud_fov wpn_aug_a1_bas;schmidt_bender_pm_ii_3_12x50 0.380000
+g_w_scope_hud_fov wpn_akm_alfa;eotech_vudu_1_6x24_ffp 0.260000
+g_w_scope_hud_fov wpn_mjolnir_black;vortex_razor_hd_gen_3 0.420000
+g_w_scope_hud_fov wpn_toz34_hunter;wpn_addon_scope 0.420000
+g_w_scope_hud_fov wpn_galil31;schmidt_bender_pm_ii_3_12x50 0.560000
+g_w_scope_hud_fov wpn_aug_a1_bas;atch_aug_upper_1 0.400000
+g_w_scope_hud_fov wpn_mjolnir;leupold_mark_4_6_5_20x50 0.240000
+g_w_scope_hud_fov wpn_lr300;schmidt_bender_10x56 0.360000
+g_w_scope_hud_fov wpn_akm_alfa;schmidt_bender_pm_ii_3_12x50 0.780000
+g_w_scope_hud_fov wpn_ak12_mono_com;vomz_pilad_p_4x32 0.180000
+g_w_scope_hud_fov wpn_fn2000_nimble_sk1;atch_fn_cover_2 0.700000
+g_w_scope_hud_fov wpn_ksvk;schmidt_bender_pm_ii_3_12x50 0.100000
+g_w_scope_hud_fov wpn_ksvk;burris_fullfield_tac_30 0.560000
+g_w_scope_hud_fov wpn_aug_a1_bas;burris_fullfield_tac_30 0.520000
+g_w_scope_hud_fov wpn_sa58;march_shorty_1_10x24 0.480000
+g_w_scope_hud_fov wpn_fn2000_nimble_sk1;march_shorty_1_10x24 0.340000
+g_w_scope_hud_fov wpn_lr300;eotech_vudu_1_6x24_ffp 0.340000
+g_w_scope_hud_fov wpn_akm_alfa;burris_fullfield_tac_30 0.300000
+g_w_scope_hud_fov wpn_karabiner98k;wpn_addon_scope 2.000000
+g_w_scope_hud_fov wpn_ump45;burris_fullfield_tac_30 0.420000
+g_w_scope_hud_fov wpn_scar_siber;schmidt_bender_pm_ii_3_12x50 0.720000
+g_w_scope_hud_fov wpn_fn2000_nimble_sk1;marchf 0.540000
+g_w_scope_hud_fov wpn_ak74u_tac;wpn_addon_scope 0.500000
+g_w_scope_hud_fov wpn_fn2000_nimble;atch_fn_cover_1 0.380000
+g_w_scope_hud_fov wpn_ak74u_tac;schmidt_bender_pm_ii_3_12x50 0.360000
+g_w_scope_hud_fov wpn_mdr;schmidt_bender_pm_ii_3_12x50 0.420000
+g_w_scope_hud_fov wpn_lr300;schmidt_bender_pm_ii_3_12x50 0.620000
+g_w_scope_hud_fov wpn_akm_alfa;march_shorty_1_10x24 0.160000
+g_w_scope_hud_fov wpn_fn2000_nimble_sk1;razorhd 0.420000
+g_w_scope_hud_fov wpn_mcxspear_rwap;march_shorty_1_10x24 0.360000
+g_w_scope_hud_fov wpn_akm_alfa;trijicon_reap_ir 0.300000
+g_w_scope_hud_fov wpn_ksvk;wpn_addon_scope_detector 0.240000
+g_w_scope_hud_fov wpn_akm_alfa;schmidt_bender_10x56 0.300000
+g_w_scope_hud_fov wpn_rem700_aics;vomz_pilad_p_4x32 1.100000
+g_w_scope_hud_fov wpn_rem700_aics;schmidt_bender_10x56 1.439999
+g_w_scope_hud_fov wpn_ak12_mono_com;schmidt_bender_pm_ii_3_12x50 0.500000
+g_w_scope_hud_fov wpn_g3tacdrum_sk1;schmidt_bender_pm_ii_3_12x50 0.300000
+g_w_scope_hud_fov wpn_scar_siber_m1;schmidt_bender_pm_ii_3_12x50 0.680000
+g_w_scope_hud_fov wpn_sig552_siber;schmidt_bender_pm_ii_3_12x50 0.800000
+g_w_scope_hud_fov wpn_sig550_siber;schmidt_bender_pm_ii_3_12x50 0.600000
+g_w_scope_hud_fov wpn_akm_alfa;specter 0.200000
+g_w_scope_hud_fov wpn_fn2000;atch_fn_cover_1 0.480000
+g_w_scope_hud_fov wpn_ks1_rwap;marchf 0.200000
+g_w_scope_hud_fov wpn_ak74_n;1pn93n2_1gs 0.460000
+g_w_scope_hud_fov wpn_g3tacdrum;specter 0.480000
+g_w_scope_hud_fov wpn_ak12_mono_com;specter 0.380000
+g_w_scope_hud_fov wpn_aug_a1_bas;he510 0.500000
+g_w_scope_hud_fov wpn_ak5c_bas;acog 0.340000
+g_w_scope_hud_fov wpn_vihr;1p59 0.600000
+g_w_scope_hud_fov wpn_sr25_pmc;leupold 0.540000
+g_w_scope_hud_fov wpn_ksvk;1p59 0.160000
+g_w_scope_hud_fov wpn_fn2000;wpn_addon_scope 0.880000
+g_w_scope_hud_fov wpn_lr300;pn23 0.820000
+g_w_scope_hud_fov wpn_gauss;wpn_addon_scope 1.979999
+g_w_scope_hud_fov wpn_rpk74;pka 1.279999
+g_w_scope_hud_fov wpn_groza;razorhd 0.540000
+g_w_scope_hud_fov wpn_ak74u_tac;pso2 0.400000
+g_w_scope_hud_fov wpn_ak74_n;1p59 0.420000
+g_w_scope_hud_fov wpn_ak12_bas;acog 0.700000
+g_w_scope_hud_fov wpn_scar_l_tac;bravo4 0.380000
+g_w_scope_hud_fov wpn_ak74_n;1pn93 0.360000
+g_w_scope_hud_fov wpn_mjolnir;marchf 0.360000
+g_w_scope_hud_fov wpn_akm_alfa;eotech_g33 0.440000
+g_w_scope_hud_fov wpn_svu_nimble;razorhd 0.540000
+g_w_scope_hud_fov wpn_m4_ru556;marchf 0.580000
+g_w_scope_hud_fov wpn_lr300;razorhd 0.400000
+g_w_scope_hud_fov wpn_ksvk;razorhd 0.140000
+g_w_scope_hud_fov wpn_rpk74;pso2 1.279999
+g_w_scope_hud_fov wpn_svu_nimble;1p59 0.500000
+g_w_scope_hud_fov wpn_l85_m3;leupold 0.740000
+g_w_scope_hud_fov wpn_ak74m_beard;pso2 1.779999
+g_w_scope_hud_fov wpn_g36;wpn_addon_scope 0.560000
+g_w_scope_hud_fov wpn_usp_tac;specter 0.360000
+g_w_scope_hud_fov wpn_lr300;hamr 0.160000
+g_w_scope_hud_fov wpn_ump45;razorhd 0.240000
+g_w_scope_hud_fov wpn_ump45;trijicon_reap_ir 0.300000
+g_w_scope_hud_fov wpn_g3sg1;wpn_addon_scope 0.400000
+g_w_scope_hud_fov wpn_akm_alfa;hamr 0.180000
+g_w_scope_hud_fov wpn_svds;pso2 0.280000
+g_w_scope_hud_fov wpn_eft_9a91;pso2 0.480000
+g_w_scope_hud_fov wpn_remington700_bas;marchf 0.360000
+g_w_scope_hud_fov wpn_lr300;specter 0.560000
+g_w_scope_hud_fov wpn_akm_alfa;marchf 0.300000
+g_w_scope_hud_fov wpn_ppsh_bas;leupold 0.280000
+g_w_scope_hud_fov wpn_akm_alfa;lco 0.660000
+g_w_scope_hud_fov wpn_fn2000;specter 0.400000
+g_w_scope_hud_fov wpn_lr300;lco 0.520000
+g_w_scope_hud_fov wpn_aug_a1_bas;marchf 0.380000
+g_w_scope_hud_fov wpn_groza;po4x34 0.500000
+g_w_scope_hud_fov wpn_m4_ru556;leupold 0.560000
+g_w_scope_hud_fov wpn_sr25_pmc;acog 0.360000
+g_w_scope_hud_fov wpn_l85_m2_leupold;leupold 1.100000
+g_w_scope_hud_fov wpn_akm_alfa;g28_microt_t1 0.440000
+g_w_scope_hud_fov wpn_fn2000;leupold 0.320000
+g_w_scope_hud_fov wpn_svds;pso1m21 0.380000
+g_w_scope_hud_fov wpn_pl15_tan;marchf 0.380000
+g_w_scope_hud_fov wpn_g36c;leupold 0.540000
+g_w_scope_hud_fov wpn_ksvk;hamr 0.100000
+g_w_scope_hud_fov wpn_akm_alfa;leupold 0.460000
+g_w_scope_hud_fov wpn_xm8;wpn_addon_scope 1.020000
+g_w_scope_hud_fov wpn_ak74_n;pso2 0.180000
+g_w_scope_hud_fov wpn_awm;vomz_pilad_p_4x32 0.560000
+g_w_scope_hud_fov wpn_aug_a1_bas;pn23 0.620000
+g_w_scope_hud_fov wpn_rpk74_16;acog 0.480000
+g_w_scope_hud_fov wpn_fn2000_nimble_sk1;hamr 0.660000
+g_w_scope_hud_fov wpn_fn2000;gauss_sight 0.380000
+g_w_scope_hud_fov wpn_hk416smr_rwap;bravo4 0.480000
+g_w_scope_hud_fov wpn_g3tacdrum_sk1;hamr 0.340000
+g_w_scope_hud_fov wpn_aug_a1_bas;leupold 0.480000
+g_w_scope_hud_fov wpn_a545;acog 0.200000
+g_w_scope_hud_fov wpn_vssk;marchf 0.360000
+g_w_scope_hud_fov wpn_akm_alfa;deltapoint 0.520000
+g_w_scope_hud_fov wpn_akm_alfa;razorhd 0.260000
+g_w_scope_hud_fov wpn_ak74_n;1p78gs 0.440000
+g_w_scope_hud_fov wpn_l85_m2;acog 1.299999
+g_w_scope_hud_fov wpn_rpk74_16;marchf 0.480000
+g_weapons_cam_anims on
+gamepad_cursor_autohide_time 1.5
+gamepad_invert_x off
+gamepad_invert_y off
+gamepad_sensor_deadzone 0.005
+gamepad_sensor_sens 0.5
+gamepad_sensors_enable on
+gamepad_stick_inner_deadzone 0.15
+gamepad_stick_outer_deadzone 0.96
+gamepad_stick_sens_x 0.12
+gamepad_stick_sens_y 0.7
+hud_crosshair on
+hud_crosshair_dist off
+hud_draw on
+hud_fov 0.6
+hud_info on
+hud_left_handed off
+hud_weapon on
+keypress_on_start 1
+load_last_save all
+lua_debug off
+lua_dump_depth 0
+lua_gc_method gc_step
+lua_gc_timeout 1000
+lua_gcstep 1
+map_spot_smooth on
+map_spot_smooth_speed 0.6
+mm_mm_net_srv_dedicated off
+mm_net_con_publicserver off
+mm_net_con_spectator 20
+mm_net_con_spectator_on off
+mm_net_filter_empty on
+mm_net_filter_full on
+mm_net_filter_listen on
+mm_net_filter_pass on
+mm_net_filter_wo_ff on
+mm_net_filter_wo_pass on
+mm_net_srv_gamemode st_deathmatch
+mm_net_srv_maxplayers 32
+mm_net_srv_name Stalker
+mm_net_srv_reinforcement_type reinforcement
+mm_net_weather_rateofchange 1.
+mouse_invert off
+mouse_sens 0.12
+mt_ai_vision on
+mt_alife on
+mt_bullets on
+mt_detail_path on
+mt_level_path on
+mt_level_sounds on
+mt_map on
+mt_object_handler on
+mt_scheduler_physics_overlap 1
+mt_script_gc on
+mt_sound_player on
+net_cl_icurvesize 0
+net_cl_icurvetype 0
+net_cl_interpolation 0.1
+net_cl_log_data off
+net_compressor_enabled 0
+net_compressor_gather_stats 0
+net_dbg_dump_export_obj 0
+net_dbg_dump_import_obj 0
+net_dbg_dump_update_read 0
+net_dbg_dump_update_write 0
+net_dedicated_sleep 5
+net_sv_gpmode 0
+net_sv_log_data off
+net_sv_pending_lim 3
+net_sv_update_rate 30
+npc_anim_lod 1
+npc_anim_lod_far_interval_ms 120
+npc_perf_agent_enemy_fill_squads_trace_members 0
+npc_perf_binder_far_dist 100.
+npc_perf_binder_far_interval_ms 250
+npc_perf_binder_far_phases 6
+npc_perf_binder_far_throttle_ms 449
+npc_perf_binder_near_interval_ms 180
+npc_perf_cover_best_max_accessible 48
+npc_perf_cover_best_max_evaluate 32
+npc_perf_cover_find_eval_budget_total 64
+npc_perf_cover_find_skip_near_10m 1
+npc_perf_cover_nearest_max_points 128
+npc_perf_danger_eval_ttl_ms 150
+npc_perf_disable_ucl_stalker_physics 0
+npc_perf_disable_ucl_stalker_postdeath_grace_ms 60000
+npc_perf_disable_ucl_stalker_step_manager 0
+npc_perf_evaluator_abuse_ttl_ms 120
+npc_perf_evaluator_combat_enemy_cache_ttl_ms 120
+npc_perf_gather_items_eval_ttl_ms 80
+npc_perf_ik_foot_raypick_batch 0
+npc_perf_ik_foot_raypick_batch_min_rays 12
+npc_perf_ik_interval_disabled_ms 8108
+npc_perf_ik_interval_enemy_selected_ms 50000
+npc_perf_ik_interval_far_ms 4000
+npc_perf_ik_interval_medium_ms 800
+npc_perf_ik_interval_near_idle_ms 200
+npc_perf_long_dead_skip_binder_ms 5000
+npc_perf_monster_vis_interval_far_ms 320
+npc_perf_monster_vis_interval_medium_ms 220
+npc_perf_monster_vis_medium_dist 55.
+npc_perf_monster_vis_near_dist 30.
+npc_perf_motivator_callback_far_interval 3500
+npc_perf_motivator_callback_medium_interval 1500
+npc_perf_motivator_callback_near_interval 800
+npc_perf_motivator_dead_interval 3000
+npc_perf_motivator_far_interval 2500
+npc_perf_motivator_medium_interval 800
+npc_perf_motivator_slow_far_interval 6000
+npc_perf_motivator_slow_medium_interval 3500
+npc_perf_motivator_slow_near_interval 1000
+npc_perf_motivator_switch_far_interval 3500
+npc_perf_motivator_switch_medium_interval 1500
+npc_perf_motivator_switch_near_interval 800
+npc_perf_mt_stalker_physics 0
+npc_perf_planner_actuality_interval_combat_ms 90
+npc_perf_planner_actuality_interval_danger_ms 120
+npc_perf_planner_actuality_interval_near_idle_ms 220
+npc_perf_planner_graph_search_max_nodes 500
+npc_perf_planner_graph_search_max_nodes_combat 600
+npc_perf_planner_graph_search_max_nodes_danger 700
+npc_perf_planner_medium_dist 60.
+npc_perf_planner_near_dist 35.
+npc_perf_planner_nested_graph_search_max_nodes 500
+npc_perf_planner_solve_interval_combat_near_ms 280
+npc_perf_planner_solve_interval_danger_only_ms 2000
+npc_perf_planner_solve_interval_far_ms 755
+npc_perf_planner_solve_interval_medium_ms 300
+npc_perf_planner_solve_interval_near_idle_ms 110
+npc_perf_planner_update_min_interval_far_ms 50
+npc_perf_planner_update_min_interval_ms 35
+npc_perf_script_combat_ttl_ms 100
+npc_perf_script_danger_eval_ttl_ms 150
+npc_perf_sim_brain_actor_update_interval 10000
+npc_perf_skip_script_net_relcase 1
+npc_perf_stalker_vis_interval_far_ms 900
+npc_perf_stalker_vis_interval_medium_ms 350
+npc_perf_stalker_vis_interval_near_ms 200
+npc_perf_state_mgr_animstate_ttl_ms 120
+npc_perf_state_mgr_end_ttl_ms 120
+npc_perf_state_mgr_idle_combat_ttl_ms 80
+npc_perf_state_mgr_movement_ttl_ms 80
+npc_perf_vision_cache_pos_slack_m 0.75
+npc_perf_vision_dynamic_cache 1
+npc_perf_vision_parallel_batch 1
+npc_perf_vision_parallel_batch_min_rays 32
+npc_perf_vision_rays_per_npc 16
+npc_perf_vision_skip_dynamic_ray 1
+npc_perf_vision_small_physics_radius 0.25
+npc_perf_vision_static_only 0
+npc_preview_scene_budget_per_frame 1
+obj_nearest_cache_max_entries 4096
+obj_nearest_cache_quant 0.5
+obj_nearest_cache_ttl 6
+obj_postupdate_mt 1
+obj_preupdate_mt 1
+ph_frequency 50.
+ph_iterations 18
+ph_max_substeps 0
+ph_mt_island_min 16
+ph_mt_island_solve 1
+psp_cam_offset (0.000000, 0.000000, 0.000000)
+r1_detail_textures off
+r1_dlights on
+r1_dlights_clip 20.
+r1_ffp off
+r1_ffp_lightmaps off
+r1_fog_luminance 1.1
+r1_force_geomx 0
+r1_glows_per_frame 16
+r1_lmodel_lerp 0.1
+r1_pps_u 0.
+r1_pps_v 0.
+r1_software_skinning 0
+r1_ssa_lod_a 64.
+r1_ssa_lod_b 48.
+r1_tf_mipbias 0.
+r2_aa off
+r2_aa_break (0.800000, 0.100000, 0.000000)
+r2_aa_kernel 0.5
+r2_aa_weight (0.250000, 0.250000, 0.000000)
+r2_allow_r1_lights off
+r2_detail_bump off
+r2_dhemi_count 5
+r2_dhemi_light_flow 0.1
+r2_dhemi_light_scale 0.2
+r2_dhemi_sky_scale 0.08
+r2_dhemi_smooth 1.
+r2_dof -0.400000,1.400000,800.000000
+r2_dof_enable off
+r2_dof_kernel 2.
+r2_dof_sky 0.
+r2_exp_donttest_shad off
+r2_exp_splitscene off
+r2_gi off
+r2_gi_clip 0.001
+r2_gi_depth 1
+r2_gi_photons 16
+r2_gi_refl 0.9
+r2_gloss_factor 4.
+r2_ls_bloom_fast off
+r2_ls_bloom_kernel_b 0.7
+r2_ls_bloom_kernel_g 3.
+r2_ls_bloom_kernel_scale 0.7
+r2_ls_bloom_speed 100.
+r2_ls_bloom_threshold 1.
+r2_ls_depth_bias -0.0003
+r2_ls_depth_scale 1.00001
+r2_ls_dsm_kernel 0.7
+r2_ls_psm_kernel 0.7
+r2_ls_squality 0.5
+r2_ls_ssm_kernel 0.7
+r2_mblur 0.
+r2_mt_calculate 1
+r2_mt_render 1
+r2_parallax_h 0.02
+r2_shadow_cascede_old off
+r2_shadow_cascede_zcul off
+r2_slight_fade 0.8
+r2_smap_size 1024
+r2_soft_particles off
+r2_soft_water off
+r2_ssa_lod_a 64.
+r2_ssa_lod_b 48.
+r2_ssa_lod_char_a 512.
+r2_ssa_lod_char_b 48.
+r2_ssao st_opt_off
+r2_ssao_blur off
+r2_ssao_half_data off
+r2_ssao_hbao off
+r2_ssao_hdao off
+r2_ssao_mode disabled
+r2_ssao_opt_data on
+r2_steep_parallax off
+r2_sun off
+r2_sun_depth_far_bias -0.00002
+r2_sun_depth_far_scale 1.
+r2_sun_depth_near_bias 0.00007
+r2_sun_depth_near_scale 1.
+r2_sun_details off
+r2_sun_far 180.
+r2_sun_focus on
+r2_sun_lumscale 1.
+r2_sun_lumscale_amb 0.5
+r2_sun_lumscale_hemi 0.6
+r2_sun_near 30.
+r2_sun_near_border 0.75
+r2_sun_quality st_opt_low
+r2_sun_shafts st_opt_off
+r2_sun_tsm on
+r2_sun_tsm_bias -0.01
+r2_sun_tsm_proj 0.3
+r2_tf_mipbias 0.
+r2_tonemap on
+r2_tonemap_adaptation 0.2
+r2_tonemap_amount 1.
+r2_tonemap_lowlum 0.4
+r2_tonemap_middlegray 1.1
+r2_volumetric_lights off
+r2_wait_sleep 0
+r2_wait_timeout 500
+r2_zfill off
+r2_zfill_depth 0.25
+r2em 0.
+r3_dynamic_wet_surfaces off
+r3_dynamic_wet_surfaces_far 20.
+r3_dynamic_wet_surfaces_near 5.
+r3_dynamic_wet_surfaces_sm_res 256
+r3_gbuffer_opt on
+r3_msaa st_opt_off
+r3_msaa_alphatest st_opt_off
+r3_use_dx10_1 off
+r3_volumetric_smoke off
+r3_water_refl st_opt_high
+r3_water_refl_half_depth on
+r3_water_refl_jitter on
+r4_enable_tessellation off
+r4_wireframe off
+r__actor_shadow off
+r__clear_models_on_unload 0
+r__dedicated_second_vp 1
+r__detail_density 0.6
+r__detail_height 1.
+r__detail_radius 50
+r__dtex_range 175.
+r__geometry_lod 0.5
+r__hud_overlay_brightness 1.
+r__hud_overlay_crossfade 1
+r__hud_overlay_debug 0
+r__hud_overlay_fov_scale 0.4
+r__mt_ai_vision_parallel 1
+r__parallel_skeleton_visbox 1
+r__parallel_skeleton_visbox_min_bones 64
+r__particle_render_parallel 1
+r__particle_render_parallel_min_count 256
+r__phase_mt 3
+r__second_vp_render_scale 1.
+r__supersample 1
+r__svp_frame_delay 1
+r__svp_skip_details 0
+r__svp_skip_rain_sync 1
+r__svp_skip_sun_csm 0
+r__svp_skip_wallmarks 1
+r__svp_skip_zfill 0
+r__tf_aniso 1
+r__wallmark_ttl 20.
+r__wallmarks_on_skeleton 0
+r_disable_character_lod 1
+r_font_legacy 0
+r_force_character_lod 0
+renderer renderer_r3
+rs_always_active off
+rs_c_brightness 1.
+rs_c_contrast 1.
+rs_c_gamma 1.
+rs_cam_pos off
+rs_detail on
+rs_fps on
+rs_fps_graph off
+rs_fps_limit 501
+rs_fps_limit_in_menu 60
+rs_fullscreen off
+rs_hom_depth_draw off
+rs_ids off
+rs_refresh_60hz off
+rs_render_dynamics on
+rs_render_particles on
+rs_render_statics on
+rs_skeleton_update 32
+rs_stats off
+rs_v_sync off
+rs_vis_distance 0.5
+rs_wireframe off
+scheduler_max_steps_per_frame 128
+slot_0 medkit
+slot_1 bandage
+slot_2 antirad
+slot_3 conserva
+snd_acceleration on
+snd_ai_budget_enable 1
+snd_ai_budget_per_frame 25
+snd_ai_burst_coalesce_dist 5.
+snd_ai_burst_coalesce_enable 1
+snd_ai_burst_coalesce_time_ms 50
+snd_ai_coalesce_ms 400
+snd_ai_occlusion_skip_default 0.3
+snd_ai_occlusion_skip_threshold 0.15
+snd_ai_priority_only_beyond_budget 1
+snd_cache_short_sec 12.
+snd_cache_size 32
+snd_efx off
+snd_targets 256
+snd_use_float32 on
+snd_volume_eff 0.3
+snd_volume_music 0.
+start_time_single 1.1.1 12:0:0.0
+sv_activated_return 0
+sv_adm_menu_ban_time ?
+sv_adm_menu_ping_limit 25
+sv_anomalies_enabled 1
+sv_anomalies_length 3
+sv_artefact_respawn_delta 30
+sv_artefact_returning_time 45
+sv_artefact_spawn_force 0
+sv_artefact_stay_time 3
+sv_artefacts_count 10
+sv_auto_team_balance 0
+sv_auto_team_swap 1
+sv_bearercantsprint 0
+sv_client_reconnect_time 3
+sv_console_update_rate 1
+sv_cta_runkup_to_arts_div 1
+sv_dedicated_server_update_rate 100
+sv_dmgblockindicator 1
+sv_dmgblocktime 0
+sv_dump_online_statistics_period 0
+sv_forcerespawn 0
+sv_fraglimit 10
+sv_friendly_indicators 0
+sv_friendly_names 0
+sv_friendlyfire 1.
+sv_hail_to_winner_time 7
+sv_invincible_time 5
+sv_max_ping_limit 2000
+sv_max_suspicious_actions 5
+sv_pda_hunt 1
+sv_reinforcement_time 15
+sv_remove_corpse 1
+sv_remove_weapon 1
+sv_returnplayers 1
+sv_rpoint_freeze_time 0
+sv_saveconfigs 0
+sv_savescreenshots 0
+sv_shieldedbases 1
+sv_show_player_scores_time 3
+sv_spectr_firsteye 1
+sv_spectr_freefly 0
+sv_spectr_freelook 1
+sv_spectr_lookat 1
+sv_spectr_teamcamera 1
+sv_statistic_collect 1
+sv_suspicious_actions_ban_time ?
+sv_teamkill_limit 3
+sv_teamkill_punish 1
+sv_timelimit 0
+sv_traffic_optimization_level 0
+sv_vote_enabled 255
+sv_vote_participants 0
+sv_vote_quota 0.51
+sv_vote_time 1.
+sv_warm_up 0
+sv_write_update_bin 0
+texture_lod 3
+time_dilation_inventory off
+time_dilation_pda off
+time_factor 1.000000
+time_factor_single 10.
+ui_style ui_style_default
+ui_text_scale 0.9
+ui_time_factor 1.000000
+vid_mode 1728x1117 (60Hz)
+vid_window_mode st_opt_windowed
+weapon_hud wpn_fal_aus 0.860000
+weapon_hud wpn_akm_bas 0.600000
+weapon_hud wpn_ak74m_n 0.800000
+weapon_hud wpn_fn2000 0.800000
+weapon_hud wpn_galil31 0.800000
+weapon_hud wpn_howa20 0.780000
+weapon_hud wpn_l85_m2 1.000000
+weapon_hud wpn_l85_m3 0.720000
+weapon_hud wpn_lr300 0.800000
+weapon_hud wpn_m4_tac 0.800000
+weapon_hud wpn_rpk16 0.700000
+weapon_hud wpn_rpk74 1.000000
+weapon_hud wpn_val 0.820000
+weapon_hud wpn_val_tac 0.640000
+weapon_hud wpn_pm 0.600000
+weapon_hud wpn_gauss 1.000000
+weapon_hud wpn_ksvk 0.800000
+weapon_hud wpn_sks_b 0.740000
+weapon_hud wpn_m60 0.860000
+weapon_hud wpn_remington700_bas_lapua700 0.720000
+weapon_hud wpn_ak12_bas 1.000000
+weapon_hud wpn_ak12_mono_com 0.700000
+weapon_hud wpn_ak74m_beard 1.000000
+weapon_hud wpn_ak74u_n1 0.640000
+weapon_hud wpn_ak74u_tac 0.820000
+weapon_hud wpn_akm_alfa 0.820000
+weapon_hud wpn_aug_a1_bas 0.680000
+weapon_hud wpn_fn2000_nimble 0.860000
+weapon_hud wpn_m4_butcher 0.680000
+weapon_hud wpn_m4_ru556 0.640000
+weapon_hud wpn_m4_skryaga 0.720000
+weapon_hud wpn_rpk74_16 0.860000
+weapon_hud wpn_scar_siber 0.740000
+weapon_hud wpn_scar_siber_m1 0.580000
+weapon_hud wpn_sig552_siber 0.740000
+weapon_hud wpn_pl15_tan 0.600000
+weapon_hud wpn_rem700_aics 0.940000
+weapon_hud wpn_fn2000_nimble_sk1 0.800000
+weapon_hud wpn_svu_nimble 0.740000
+weapon_hud wpn_sr25_pmc 0.740000
+weapon_hud wpn_xm8 1.000000
+weapon_hud wpn_g36c 0.760000
+weapon_hud wpn_type63 0.820000
+weapon_hud wpn_rpd 0.800000
+weapon_hud wpn_g3tacdrum 0.720000
+weapon_hud wpn_amb17_rwap 0.800000
+weapon_hud wpn_g3tacdrum_sk1 0.620000
+weapon_hud wpn_fn2000_nimble_specter 0.900000
+weapon_hud wpn_l85_m2_leupold 0.960000
+wpn_aim_toggle 0
+wpn_quick_unload_gl 1
+wpn_quick_unload_new 0
+wpn_quick_unload_scopes 1
+wpn_quick_unload_silencers 1
+wpn_quick_unload_upgraded 0
+npc_visual_thumb_budget_per_frame 10
+ph_parallel_broadphase_prepass_min_objects 0
+npc_preview_disk_cache_warm_per_frame 16
+npc_perf_vision_trace_budget 24
+r__hud_overlay_skip_ui_composite 0
+ph_parallel_broadphase_prepass 0
+gw_test_cmd 0
+fe_map_log 1
+r__hud_overlay_depth_mult 1.
+r__dbg_world_lights 1
+r__fakescope 0
+r2_sun_far_cascade_interval 1
+r2_smap_hull_cull 1
+r__dbg_world_lights_radius 35.
+r2_static_light_mode 1
+r2_light_shadow_dist 100.
+r__hud_overlay_flip_test 0
+r2_static_light_range 0.
+r2_light_editor_spot 0
+r_corpse_pose_freeze_ms 5000
+r2_smap_npc_blob 3
+r_corpse_cheap_age_ms 120
+r2_light_shadow_budget 48
+r2_mt_light_render 0
+r__hud_overlay_skip_blends 0
+r__svp_smap_pages 8
+r_corpse_cheap_dist 1.
+r2_light_budget_hysteresis 0.5
+r2_light_vis_refresh 4
+r2_lamp_light_mode 1
+ssfx_shadow_cascades (20,60,160)
+r2_light_degrade_lod 0.35
+ssfx_int_grass_params_1 (1,1,1,25)
+ssfx_grass_shadows (0,0.35,30,0)
+r__hud_overlay_blur 5.
+ssfx_grass_interactive (1,8,2000,1)
+r2_light_occq_async 1
+ssfx_int_grass_params_2 (1,5,0.3,2)
+r2_light_common_dynamic 0
+r2_static_light_cone 110.
+r_corpse_cheap_path 1
+ph_mt_frame_write_barrier 0
+ssfx_wpn_dof_2 0.15
+ssfx_wpn_dof_1 (0.15,0.4,0,1.1)

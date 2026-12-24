@@ -3,3 +3,5 @@ dist/
 win64-bin/
 *.pyc
 __pycache__/
+.venv/
+*.tmp

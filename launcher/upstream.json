@@ -1,0 +1,19 @@
+{
+  "repository": "https://github.com/ChugunovRoman/launcher-gw.git",
+  "branch": "master",
+  "base_commit": "cc3bbf9050e7b862d7e9bd2daf06470479d04a53",
+  "patch_file": "launcher-gw-zt.patch",
+  "overlay_binary_files": [
+    "src-tauri/icons/icon.png"
+  ],
+  "overlay_added_files": [
+    "LICENSE",
+    "THIRD-PARTY-LICENSES.txt",
+    "src-tauri/native/prepare-runtime.sh",
+    "src-tauri/src/handlers/addon.rs",
+    "src-tauri/src/utils/engine_binary.rs",
+    "src-tauri/src/utils/native_macos.rs",
+    "src-tauri/tauri.macos.conf.json",
+    "src/Components/AddonCard.svelte"
+  ]
+}

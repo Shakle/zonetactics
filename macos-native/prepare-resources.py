@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Synchronize Mac-writable resources, preserving local edits across updates."""
+import hashlib
+from datetime import datetime
+import json
+from pathlib import Path
+import re
+import sys
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def native_content(key, data):
+    if key == "configs/fonts.ltx":
+        # The current engine requires a separate menu font. Arial contains
+        # Cyrillic glyphs missing from the fallback face used by this build.
+        data = re.sub(rb"(name\s*=\s*)(Graffiti1CTT|RobotoCondensed)\b", rb"\1Arial", data)
+        if not re.search(rb"^\[hud_font_menu\]", data, re.M):
+            data += b"\n; Native macOS menu font\n[hud_font_menu]:hud_font_di\n"
+    elif key.startswith("configs/text/") and key.endswith("/ui_st_mm.xml"):
+        data = re.sub(rb'(<string id="renderer_r3">\s*<text>)[^<]*(</text>)', rb'\1OpenGL (Apple)\2', data)
+    elif key == "shaders/gl/common.h":
+        data = (b"// Apple GLSL needs defined integer identifiers in #if.\n"
+                b"#ifndef SUN_QUALITY\n#define SUN_QUALITY 0\n#endif\n"
+                b"#ifndef SSAO_QUALITY\n#define SSAO_QUALITY 0\n#endif\n") + data
+    elif key == "shaders/gl/models_lfo_light_dot_weapons.ps":
+        # `input` is a reserved identifier in GLSL 4.10.
+        data = re.sub(rb"\binput\b", b"input_value", data)
+    elif key == "scripts/_g.script":
+        data = (b"-- Native macOS Lua module search paths.\n"
+                b'package.path = package.path .. ";./gamedata/?.script;./gamedata/?.lua"\n') + data
+    return data
+
+
+def apply_graphics_profile(game, runtime):
+    profile = game / "macos-native/graphics-m2pro-v1.ltx"
+    if not profile.is_file():
+        return
+    raw = profile.read_bytes()
+    marker = runtime / ".graphics-m2pro-v1-applied.json"
+    if marker.exists() and json.loads(marker.read_text()).get("sha256") == digest(raw):
+        return
+    options = {}
+    for line in raw.splitlines():
+        line = line.strip()
+        if line and not line.startswith(b";"):
+            key, value = line.split(None, 1)
+            options[key] = value
+    backup = runtime / ".native-backups" / ("graphics-" + datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
+    backup.mkdir(parents=True)
+    written = []
+    for name in ("user.ltx", "tmp.ltx"):
+        path = runtime / "appdata" / name
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        (backup / name).write_bytes(data)
+        newline = b"\r\n" if b"\r\n" in data else b"\n"
+        pending = dict(options)
+        lines = []
+        for line in data.splitlines(keepends=True):
+            tokens = line.strip().split(None, 1)
+            if tokens and tokens[0] in options:
+                key = tokens[0]
+                lines.append(key + b" " + options[key] + newline)
+                pending.pop(key, None)
+            else:
+                lines.append(line)
+        output = b"".join(lines)
+        if pending:
+            if output and not output.endswith(b"\n"):
+                output += newline
+            output += b"".join(key + b" " + value + newline for key, value in pending.items())
+        temp = path.with_suffix(".graphics.tmp")
+        temp.write_bytes(output)
+        temp.replace(path)
+        written.append(name)
+    if "user.ltx" not in written:
+        raise RuntimeError("Cannot apply graphics profile: user.ltx is missing")
+    marker.write_text(json.dumps({"sha256": digest(raw), "backup": str(backup), "files": written}, indent=2) + "\n")
+    print(f"Applied M2 Pro graphics at 1280x800. Previous settings: {backup}")
+
+
+def prepare(game, runtime):
+    state_path = runtime / ".native-resource-state.json"
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    next_state = {}
+    conflicts = []
+    managed = ("configs", "shaders", "scripts", "fonts")
+    for folder in managed:
+        source = game / "gamedata" / folder
+        target = runtime / "gamedata" / folder
+        if target.is_symlink():
+            if target.resolve() != source.resolve():
+                raise RuntimeError(f"Unexpected resource link: {target}")
+            target.unlink()
+        target.mkdir(parents=True, exist_ok=True)
+        for src in sorted(source.rglob("*")):
+            if not src.is_file() or src.name == ".DS_Store":
+                continue
+            relative = src.relative_to(source)
+            # Engine lookups lowercase font names on POSIX.
+            if folder == "fonts":
+                relative = Path(str(relative).lower())
+            key = f"{folder}/{relative.as_posix()}"
+            dest = runtime / "gamedata" / key
+            raw = src.read_bytes()
+            output = native_content(key, raw)
+            previous = state.get(key)
+            current = dest.read_bytes() if dest.exists() else None
+            legacy = []
+            if key == "configs/fonts.ltx":
+                legacy.append(output.replace(b"; Native macOS menu font", b"; Native engine menu font compatibility"))
+            elif key == "shaders/gl/common.h":
+                legacy.append(output.replace(b"// Apple GLSL needs defined integer identifiers in #if.",
+                    b"// Apple GLSL requires defined integer identifiers in #if expressions.").replace(b"\r\n", b"\n"))
+            elif key == "scripts/_g.script":
+                legacy.append(output.replace(b"-- Native macOS Lua module search paths.",
+                    b"-- Native macOS: LuaJIT needs POSIX module paths."))
+            safe = current is None or current in (raw, output, *legacy)
+            if previous and current is not None:
+                safe = safe or digest(current) == previous["output"]
+            if safe:
+                if current != output:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(output)
+                next_state[key] = {"source": digest(raw), "output": digest(output)}
+                incoming = runtime / ".native-updates" / key
+                if incoming.exists():
+                    incoming.unlink()
+            elif previous and previous["source"] == digest(raw):
+                next_state[key] = previous
+                if (runtime / ".native-updates" / key).exists():
+                    conflicts.append(key)
+            else:
+                # Preserve the player's file and make the incoming update
+                # reviewable instead of overwriting local settings.
+                incoming = runtime / ".native-updates" / key
+                incoming.parent.mkdir(parents=True, exist_ok=True)
+                incoming.write_bytes(output)
+                conflicts.append(key)
+                next_state[key] = previous or {"source": digest(raw), "output": digest(output)}
+    for key, previous in state.items():
+        if key in next_state:
+            continue
+        dest = runtime / "gamedata" / key
+        if dest.is_file() and digest(dest.read_bytes()) == previous["output"]:
+            dest.unlink()
+        elif dest.exists():
+            conflicts.append(key + " (removed upstream; local edit preserved)")
+    tmp = state_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(next_state, sort_keys=True))
+    tmp.replace(state_path)
+    report = runtime / "resource-update-conflicts.txt"
+    report.write_text("\n".join(conflicts) + ("\n" if conflicts else ""))
+    if conflicts:
+        print(f"Preserved {len(conflicts)} local resource edit(s); see {report}")
+    for name in ("user.ltx", "tmp.ltx"):
+        profile = runtime / "appdata" / name
+        if profile.exists():
+            data = profile.read_bytes()
+            updated = re.sub(rb"(?m)^renderer\s+renderer_rgl\s*$", b"renderer renderer_r3", data)
+            if updated != data:
+                profile.write_bytes(updated)
+
+    apply_graphics_profile(game, runtime)
+
+
+if __name__ == "__main__":
+    prepare(Path(sys.argv[1]), Path(sys.argv[2]))

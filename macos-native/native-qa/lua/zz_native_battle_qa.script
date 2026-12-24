@@ -1,0 +1,3805 @@
+-- Isolated, opt-in QA observer. The launcher supplies zz_native_battle_qa_config.script.
+-- No game code, vision, damage or movement is replaced. Never enable in a normal save.
+local NULL = {}
+local cfg, out, started, finished, armed, god_before
+local tracked, squads, histories = {}, {}, {}
+local base_ms, next_sample, ready_at, battle_at, deadline
+local sample_period_ms = 500
+local rounds, hit_events, health_loss, online_count = 0, 0, 0, 0
+local selected_opponent_hits, external_hits, same_side_hits, unknown_hits = 0, 0, 0, 0
+local synthetic_death_callbacks, next_selection = 0, 0
+local setup_plan, setup_last_status, next_setup_status = nil, nil, 0
+local objective_id, next_objective = nil, 0
+local ignore_actor_before, ignore_actor_armed, ignore_actor_enabled
+local filter_module, filter_debug_before, filter_invis_before
+local observer_configured, observer_camera, camera_observed, next_pose = false, nil, false, 0
+local actor_target_samples, actor_hit_events, stray_hits_blocked = 0, 0, 0
+local actor_hit_available = false
+local online_seen, online_side, observer_interventions = {}, {}, 0
+local paths
+local call_errors, next_wait, previous_clock = {}, 0, nil
+local frame_subscription, callback_driver, dead_since
+local orders_state = nil
+local pda_ops = {}
+local orig_reach_fake_target = nil
+local result_path, event_path = 'native-battle-summary.json', 'native-battle.jsonl'
+
+local darkvalley_stair_regions = {
+  stairwell = {min = {x = 39.7, y = 1.3, z = -42.4}, max = {x = 44.3, y = 11.4, z = -39.6}},
+  upper_landing = {min = {x = 42.6, y = 11.4, z = -44.5}, max = {x = 46.5, y = 12.3, z = -39.5}},
+}
+local darkvalley_upper_regions = {
+  stairwell = darkvalley_stair_regions.stairwell,
+  upper_landing = darkvalley_stair_regions.upper_landing,
+  upper_floor = {min = {x = 39.5, y = 11.4, z = -46}, max = {x = 51, y = 13, z = -31}},
+}
+local forest_regions = {forest_contact = {min = {x = -49, y = -4, z = -350}, max = {x = -19, y = 3, z = -301}}}
+local staged_scenes = {
+  ['darkvalley-stairs'] = {level_name = 'l04_darkvalley', anchor_smart = 'val_base_zavod', observer_vertex = 174786,
+    attacker_spawns = {{vertex = 219571, game_vertex = 1636, section = 'csky_sim_squad_advanced'}},
+    defender_spawns = {{vertex = 218736, game_vertex = 1650, section = 'varyag_sim_squad_zelen'}},
+    regions = darkvalley_stair_regions},
+  ['darkvalley-stairs-csky-hold'] = {level_name = 'l04_darkvalley', anchor_smart = 'val_base_zavod', observer_vertex = 174786,
+    attacker_spawns = {{vertex = 219571, game_vertex = 1636, section = 'varyag_sim_squad_advanced'}},
+    defender_spawns = {{vertex = 218736, game_vertex = 1650, section = 'csky_sim_squad_advanced'}},
+    regions = darkvalley_stair_regions},
+  ['darkvalley-stairs-upper-contact'] = {level_name = 'l04_darkvalley', anchor_smart = 'val_base_zavod', observer_vertex = 174786,
+    sample_period_ms = 200,
+    attacker_spawns = {{vertex = 216110, game_vertex = 1636, section = 'csky_sim_squad_advanced'}},
+    defender_spawns = {{vertex = 222047, game_vertex = 1650, section = 'varyag_sim_squad_advanced'}},
+    regions = darkvalley_upper_regions},
+  ['darkvalley-stairs-upper-reverse'] = {level_name = 'l04_darkvalley', anchor_smart = 'val_base_zavod', observer_vertex = 174786,
+    sample_period_ms = 200,
+    attacker_spawns = {{vertex = 216110, game_vertex = 1636, section = 'varyag_sim_squad_advanced'}},
+    defender_spawns = {{vertex = 222047, game_vertex = 1650, section = 'csky_sim_squad_advanced'}},
+    regions = darkvalley_upper_regions},
+  ['pole-outpost-close-defense'] = {level_name = 'y04_pole', anchor_smart = 'pol_smart_terrain_1_2',
+    defend_anchor = true,
+    attacker_spawns = {{vertex = 177265, section = 'varyag_sim_squad_advanced'}},
+    defender_spawns = {{vertex = 162108, section = 'csky_sim_squad_advanced'}}},
+  ['workshop-ground-floor'] = {level_name = 'y04_pole', anchor_smart = 'pol_smart_terrain_1_3', observer_vertex = 120170,
+    attacker_spawns = {{vertex = 122172, game_vertex = 5573, section = 'csky_sim_squad_advanced'}},
+    defender_spawns = {{vertex = 104410, game_vertex = 5574, section = 'varyag_sim_squad_zelen'}},
+    regions = {doorway = {min = {x = -163.3, y = -0.2, z = 185.9}, max = {x = -162.2, y = 0.35, z = 187.3}},
+      interior = {min = {x = -166.9, y = -0.2, z = 186.1}, max = {x = -162.9, y = 0.35, z = 188.3}}}},
+  ['darkscape-forest'] = {level_name = 'k01_darkscape', anchor_smart = 'ds_forest_lair', observer_vertex = 314110,
+    attacker_spawns = {{vertex = 334076, game_vertex = 1204, section = 'csky_sim_squad_advanced'},
+      {vertex = 330041, game_vertex = 1424, section = 'csky_sim_squad_advanced'}},
+    defender_spawns = {{vertex = 335609, game_vertex = 1424, section = 'varyag_sim_squad_zelen'}},
+    regions = forest_regions},
+  ['darkscape-forest-defense'] = {level_name = 'k01_darkscape', anchor_smart = 'ds_forest_lair', observer_vertex = 314110,
+    defend_anchor = true, resident_defender = true,
+    attacker_spawns = {{vertex = 330041, game_vertex = 1424, section = 'varyag_sim_squad_advanced'}},
+    reinforcement = {vertex = 334076, game_vertex = 1204, section = 'varyag_sim_squad_advanced', delay_ms = 1000},
+    regions = forest_regions},
+  ['lugashi-resident-defense'] = {level_name = 'y04_pole', anchor_smart = 'pol_smart_terrain_1_1',
+    defend_anchor = true, resident_defender = true,
+    attacker_spawns = {{vertex = 134081, game_vertex = 5704, section = 'varyag_sim_squad_advanced'}},
+    reinforcement = {vertex = 152980, game_vertex = 5589, section = 'varyag_sim_squad_advanced', delay_ms = 1000},
+    regions = {lugashi_contact = {min = {x = -145, y = -24, z = -54}, max = {x = -101, y = -14, z = -15}}}},
+}
+
+local function json(value)
+  if value == nil or rawequal(value, NULL) then return 'null' end
+  local kind = type(value)
+  if kind == 'boolean' then return value and 'true' or 'false' end
+  if kind == 'number' then
+    if value ~= value or value == math.huge or value == -math.huge then return 'null' end
+    return tostring(value)
+  end
+  if kind == 'string' then
+    return '"' .. value:gsub('[%c\\"]', function(c)
+      if c == '"' then return '\\"' elseif c == '\\' then return '\\\\' end
+      return string.format('\\u%04x', string.byte(c))
+    end) .. '"'
+  end
+  if kind ~= 'table' then return 'null' end
+  local parts = {}
+  if #value > 0 then
+    for i, v in ipairs(value) do parts[i] = json(v) end
+    return '[' .. table.concat(parts, ',') .. ']'
+  end
+  for key, v in pairs(value) do
+    if type(key) == 'string' then parts[#parts + 1] = json(key) .. ':' .. json(v) end
+  end
+  return '{' .. table.concat(parts, ',') .. '}'
+end
+local function field(v) if v == nil then return NULL end return v end
+local function call(obj, method, ...)
+  if not obj then return nil end
+  local args = {...}
+  local ok, result = pcall(function()
+    local f = obj[method]
+    if f == nil then return nil end
+    return f(obj, unpack(args))
+  end)
+  if ok then return result end
+  call_errors[method] = tostring(result)
+  return nil
+end
+local function property(obj, key)
+  if not obj then return nil end
+  local ok, value = pcall(function() return obj[key] end)
+  if ok then return value end
+  return nil
+end
+local function object_id(obj)
+  if not obj then return nil end
+  local id = call(obj, 'id')
+  if type(id) == 'number' then return id end
+  id = property(obj, 'id')
+  return type(id) == 'number' and id or nil
+end
+local function pos(obj)
+  local p = call(obj, 'position') or property(obj, 'position')
+  if not p then return nil end
+  local ok, x, y, z = pcall(function() return p.x, p.y, p.z end)
+  if ok and type(x) == 'number' and type(y) == 'number' and type(z) == 'number' then return {x = x, y = y, z = z} end
+end
+local function dist2(a, b)
+  local x, y, z = a.x - b.x, a.y - b.y, a.z - b.z
+  return x * x + y * y + z * z
+end
+local function now() return time_global() end
+local function elapsed() return math.max(0, now() - (base_ms or now())) end
+local function emit(event, data)
+  if not out then return end
+  data = data or {}; data.event, data.t_ms = event, elapsed()
+  local written, err = out:write(json(data), '\n')
+  if not written then error('telemetry write: ' .. tostring(err)) end
+  if event ~= 'sample' and event ~= 'hear' then
+    local flushed, ferr = out:flush(); if not flushed then error('telemetry flush: ' .. tostring(ferr)) end
+  end
+end
+local function lookup(id)
+  local st = db and db.storage and db.storage[id]
+  local npc = st and st.object
+  if npc then return npc end
+  if level and type(level.object_by_id) == 'function' then
+    local ok, obj = pcall(level.object_by_id, id)
+    if ok then return obj end
+  end
+end
+local function name_of(obj)
+  local n = call(obj, 'name')
+  return type(n) == 'string' and n or nil
+end
+local function active_fixture()
+  if not cfg then return nil end
+  if type(cfg.fixture) == 'table' then return cfg.fixture end
+  return staged_scenes[cfg.scene]
+end
+local function finalize(verdict, reason)
+  if finished then return end
+  finished = true
+  if pda_ops and pda_ops._video_recording then
+    pcall(function() get_console():execute('demo_video_fps 0') end)
+    pda_ops._video_recording = false
+  end
+  if cfg and cfg.cinematic then
+    pcall(function()
+      local c = get_console()
+      c:execute('hud_draw on'); c:execute('hud_weapon on'); c:execute('hud_info on'); c:execute('hud_crosshair on')
+    end)
+  end
+  if pda_ops and type(pda_ops.cleanup) == 'function' then
+    pcall(pda_ops.cleanup)
+  end
+  if filter_module then
+    rawset(filter_module, 'DEV_DEBUG', filter_debug_before)
+    rawset(xrs_debug_tools, 'debug_invis', filter_invis_before)
+    filter_module = nil
+  end
+  if ignore_actor_armed then
+    local ok, err = pcall(function() get_console():execute(ignore_actor_before and 'ai_ignore_actor on' or 'ai_ignore_actor off') end)
+    ignore_actor_armed = false
+    if not ok then verdict, reason = 'ERROR', 'ignore_actor_restore: ' .. tostring(err) end
+  end
+  if armed then
+    local ok, err = pcall(function() get_console():execute(god_before and 'g_god on' or 'g_god off') end)
+    armed = false
+    if not ok then verdict, reason = 'ERROR', 'god_restore: ' .. tostring(err) end
+  end
+  if gw_squad_combat and type(gw_squad_combat.set_debug) == 'function' then
+    pcall(gw_squad_combat.set_debug, false)
+  end
+  if orig_reach_fake_target and xr_reach_task and xr_reach_task.action_reach_task_location then
+    xr_reach_task.action_reach_task_location.fake_target = orig_reach_fake_target
+    orig_reach_fake_target = nil
+  end
+  local isolated = setup_plan and type(setup_plan.isolation) == 'table'
+  local summary = {
+    run_id = cfg and cfg.run_id or NULL,
+    mode = cfg and cfg.mode or NULL,
+    telemetry_version = 6,
+    verdict = verdict,
+    reason = tostring(reason),
+    rounds = rounds,
+    hit_events = hit_events,
+    health_loss = health_loss,
+    online_count = online_count,
+    duration_ms = elapsed(),
+    selected_opponent_hits = selected_opponent_hits,
+    external_hits = external_hits,
+    same_side_hits = same_side_hits,
+    unknown_hits = unknown_hits,
+    synthetic_death_callbacks = synthetic_death_callbacks,
+    native_ignore_actor = ignore_actor_enabled == true,
+    observer_mode = cfg and cfg.observer_mode,
+    actor_target_samples = actor_target_samples,
+    actor_hit_events = actor_hit_available and actor_hit_events or NULL,
+    actor_hit_available = actor_hit_available,
+    free_camera_observed = camera_observed,
+    observer_contaminated = actor_target_samples > 0 or actor_hit_events > 0 or observer_interventions > 0,
+    scenario_spawned = setup_plan and #setup_plan.spawned_ids > 0 or false,
+    environment = isolated and 'isolated_arena' or 'existing_world_not_cleared',
+    arena_isolated = isolated == true,
+    isolation = field(setup_plan and setup_plan.isolation or nil),
+    order_checks_passed = field(orders_state and orders_state.passed or nil),
+    order_checks_total = field(orders_state and orders_state.total or nil),
+    observer_interventions = observer_interventions,
+    observer_stray_hits_blocked = stray_hits_blocked,
+    frame_dt_count = pda_ops and pda_ops.frame_stats and pda_ops.frame_stats.count or 0,
+    max_frame_dt_ms = pda_ops and pda_ops.frame_stats and pda_ops.frame_stats.max_dt or 0,
+    frame_dt_over_50ms = pda_ops and pda_ops.frame_stats and pda_ops.frame_stats.over_50 or 0,
+    paths = field(paths),
+    callback_driver = callback_driver,
+  }
+  pcall(emit, 'summary', summary)
+  if out then pcall(function() out:flush(); out:close() end); out = nil end
+  local ok, f = pcall(io.open, result_path, 'w')
+  if ok and f then pcall(function() f:write(json(summary), '\n'); f:flush(); f:close() end)
+  else printf('[native_battle_qa] summary write failed: %s', tostring(f)) end
+  printf('[native_battle_qa] %s %s rounds=%s hits=%s hp_loss=%s', verdict, tostring(reason), rounds, hit_events, health_loss)
+  pcall(function() get_console():execute('quit') end)
+end
+local function guarded(fn, ...)
+  if finished then return end
+  local ok, err = pcall(fn, ...)
+  if not ok then finalize('ERROR', tostring(err)) end
+end
+local function squad_members(s)
+  local result = {}
+  local sid = s and property(s, 'id')
+  local live_s = sid and alife_object(sid) or nil
+  if not (live_s and not property(live_s, '__gw_released')) then return result end
+  for m in live_s:squad_members() do
+    local id = m and m.id
+    local npc = type(id) == 'number' and lookup(id)
+    if npc and call(npc, 'alive') and IsStalker(npc) then
+      local p = pos(npc)
+      if p then result[#result + 1] = {id = id, pos = p} end
+    end
+  end
+  return result
+end
+local function protected_squad(s, members)
+  if type(get_object_story_id) == 'function' and get_object_story_id(s.id) then return true end
+  if axr_companions and axr_companions.companion_squads and axr_companions.companion_squads[s.id] then return true end
+  for _, m in ipairs(members) do
+    if type(get_object_story_id) == 'function' and get_object_story_id(m.id) then return true end
+    local npc = lookup(m.id)
+    if npc and type(is_companion) == 'function' and is_companion(npc) then return true end
+  end
+  return false
+end
+local function safe_to_order(entry)
+  local s = entry.obj; local section = call(s, 'section_name') or ''
+  if protected_squad(s, entry.members) or IsUniqSquad(s) or IsLeaderSquad(s) or
+      (sim_tables and sim_tables.ignore and sim_tables.ignore[section]) then return false end
+  for _, part in ipairs({'_trader', '_medik', '_medic', '_mechanic', '_barmen', '_explorer', '_leader', '_unik'}) do
+    if section:find(part, 1, true) then return false end
+  end
+  local scripted = property(s, 'scripted_target')
+  return not scripted or scripted == ''
+end
+local function configure_observer(actor, plan)
+  if observer_configured then return true end
+  local mode = cfg.observer_mode
+  if mode == 'invisible-freecam' or mode == 'freecam-cover' then
+    local helper = _G.zz_native_battle_qa_observer
+    local result = mode == 'freecam-cover' and helper.prepare(actor, plan, cfg.run_id) or helper.start_camera(actor, plan, cfg.run_id)
+    emit('observer', result)
+    if result.status ~= 'ready' then
+      finalize(result.status == 'error' and 'ERROR' or 'INCONCLUSIVE', 'observer: ' .. tostring(result.reason)); return false
+    end
+    observer_camera = result.camera
+    if mode == 'freecam-cover' then get_console():execute('g_god off'); actor_hit_available = not get_console():get_bool('g_god') end
+    if cfg.cinematic then
+      local c = get_console()
+      c:execute('hud_draw off'); c:execute('hud_weapon off'); c:execute('hud_info off')
+      c:execute('hud_crosshair off'); c:execute('hud_crosshair_dist off'); c:execute('fov 68')
+    end
+  end
+  observer_configured = true
+  return true
+end
+local function scene_catalog(actor)
+  local graph = game_graph(); local vertex = call(actor, 'game_vertex_id'); local ap = pos(actor)
+  if not ap or not vertex or not graph:valid_vertex_id(vertex) then return end
+  local actor_level = graph:vertex(vertex):level_id()
+  for id in pairs(SIMBOARD and SIMBOARD.smarts or {}) do
+    local point = alife_object(id); local p = point and pos(point); local v = point and property(point, 'm_game_vertex_id')
+    if p and v and graph:valid_vertex_id(v) and graph:vertex(v):level_id() == actor_level then
+      emit('point', {id = id, name = field(name_of(point)), pos = p, distance_to_observer = math.sqrt(dist2(p, ap)),
+        owning_faction = field(property(point, 'owning_faction'))})
+    end
+  end
+end
+local function choose_squads(actor)
+  if not (SIMBOARD and SIMBOARD.squads and sim_brain and sim_brain.actor_faction and game_relations) then return nil end
+  local actor_pos = pos(actor); if not actor_pos then return nil end
+  local graph = game_graph()
+  local actor_vertex = call(actor, 'game_vertex_id')
+  if not (actor_vertex and graph:valid_vertex_id(actor_vertex)) then return nil end
+  local actor_level = graph:vertex(actor_vertex):level_id()
+  local friendly, hostile = {}, {}
+  for id in pairs(SIMBOARD.squads) do
+    local s = alife_object(id)
+    if s and IsSquad(s) and property(s, 'online') and not property(s, '__gw_released') then
+      local faction = call(s, 'get_squad_community')
+      local p = pos(s)
+      local sec = call(s, 'section_name') or ''
+      local special = (type(IsUniqSquad) == 'function' and IsUniqSquad(s)) or
+        (type(IsLeaderSquad) == 'function' and IsLeaderSquad(s)) or sec:find('_trader', 1, true) or
+        sec:find('_medik', 1, true) or sec:find('_medic', 1, true) or sec:find('_mechanic', 1, true) or
+        sec:find('_barmen', 1, true) or sec:find('_explorer', 1, true)
+      local target = property(s, 'scripted_target')
+      local vertex = property(s, 'm_game_vertex_id')
+      local same_level = vertex and graph:valid_vertex_id(vertex) and graph:vertex(vertex):level_id() == actor_level
+      if same_level and faction and p and dist2(p, actor_pos) <= 200 * 200 and not special and (not target or target == '') then
+        local allies = faction == sim_brain.actor_faction
+        local enemies = not allies and game_relations.is_factions_enemies(faction, sim_brain.actor_faction)
+        if allies or enemies then
+          local members = squad_members(s)
+          if #members > 0 and not protected_squad(s, members) then
+            local entry = {id = id, obj = s, pos = p, members = members, faction = faction}
+            local list = allies and friendly or hostile; list[#list + 1] = entry
+          end
+        end
+      end
+    end
+  end
+  local chosen_a, chosen_b, second, nearest, cluster
+  for _, a in ipairs(friendly) do for _, b in ipairs(hostile) do
+    local d = dist2(a.pos, b.pos)
+    if d <= 200 * 200 and (cfg.mode ~= 'new-order-skirmish' or property(a.obj, 'assigned_target_id') ~= b.id) then
+      local group, total = {}, 0
+      for _, e in ipairs(hostile) do
+        if dist2(e.pos, b.pos) <= 60 * 60 then group[#group + 1] = e; total = total + #e.members end
+      end
+      local c, objective
+      if cfg.mode == 'group-assault' then
+        for _, key in ipairs({'smart_id', 'current_target_id', 'assigned_target_id'}) do
+          local id = property(b.obj, key); local point = id and alife_object(id); local p = point and IsSmart(point) and pos(point)
+          local vertex = point and property(point, 'm_game_vertex_id')
+          if p and vertex and graph:valid_vertex_id(vertex) and graph:vertex(vertex):level_id() == actor_level and
+              property(point, 'owning_faction') and game_relations.is_factions_enemies(property(point, 'owning_faction'), a.faction) and
+              dist2(p, b.pos) <= 150 * 150 then objective = {id = id, obj = point, pos = p}; break end
+        end
+        group, total = {}, 0
+        if objective then
+          for _, e in ipairs(hostile) do
+            if dist2(e.pos, objective.pos) <= 150 * 150 and (property(e.obj, 'smart_id') == objective.id or
+                property(e.obj, 'assigned_target_id') == objective.id) then group[#group + 1] = e; total = total + #e.members end
+          end
+        end
+      end
+      if cfg.mode == 'group-assault' and objective and total >= 10 then
+        for _, f in ipairs(friendly) do
+          if f.id ~= a.id and dist2(f.pos, a.pos) <= 150 * 150 and (not c or dist2(f.pos, a.pos) < dist2(c.pos, a.pos)) then c = f end
+        end
+      end
+      if (cfg.mode ~= 'group-assault' or c) and (not nearest or d < nearest) then
+        chosen_a, chosen_b, second, nearest, cluster = a, b, c, d, group
+        chosen_b.objective = objective
+      end
+    end
+  end end
+  if not chosen_a then return nil end
+  return chosen_a, chosen_b, second, cluster
+end
+local function add_squad(entry, side)
+  squads[entry.id] = {side = side, name = name_of(entry.obj)}
+  for _, m in ipairs(entry.members) do
+    tracked[m.id] = {id = m.id, squad_id = entry.id, side = side, name = name_of(lookup(m.id) or alife_object(m.id))}
+  end
+end
+local function prepared_entries(actor)
+  local setup = _G.zz_native_battle_qa_setup
+  if not setup_plan then
+    local staged_mode = (cfg.mode == 'staged-skirmish' or cfg.mode == 'orders-lifecycle' or
+      cfg.mode == 'pda-ops' or cfg.mode == 'pda-combat-ops' or
+      cfg.mode == 'pda-saveload-ops' or cfg.mode == 'alife-transition-ops' or
+      cfg.mode == 'micro-episodes')
+    local fixture = active_fixture()
+    if staged_mode and not fixture then finalize('ERROR', 'unknown_staged_scene'); return end
+    setup_plan = staged_mode and
+      setup.prepare_staged(actor, fixture, cfg.reinforce, cfg.isolate_arena, cfg.isolate_radius_m) or
+      setup.prepare(actor, cfg)
+    setup_plan.spawned_ids = setup_plan.spawned_ids or {}
+    emit('setup', {status = setup_plan.status, reason = setup_plan.reason, target_id = field(setup_plan.target_id),
+      defense_smart_id = field(setup_plan.defense_smart_id),
+      anchor_smart_id = field(setup_plan.anchor_smart_id),
+      redirect_smart_id = field(setup_plan.redirect_smart_id),
+      reserve_smart_id = field(setup_plan.reserve_smart_id),
+      staging_id = field(setup_plan.staging_id), target_name = field(setup_plan.target_name), staging_name = field(setup_plan.staging_name),
+      friendly_ids = setup_plan.friendly_ids, defender_ids = setup_plan.defender_ids, staged = field(setup_plan.staged),
+      placements = field(setup_plan.placements),
+      friendly_squads_requested = setup_plan.staged and #(fixture.attacker_spawns) or cfg.friendly_squads,
+      opposing_min_npcs = setup_plan.opposing_min_npcs,
+      defender_capacity = field(setup_plan.defender_capacity), friendly_capacity = field(setup_plan.friendly_capacity),
+      existing_defenders = field(setup_plan.existing_defenders), spawned_squads = #setup_plan.spawned_ids})
+    if setup_plan.isolation then
+      emit('arena_isolated', {
+        removed_count = setup_plan.isolation.removed_count,
+        removed_ids = setup_plan.isolation.removed_ids,
+        skipped_protected = setup_plan.isolation.skipped_protected,
+        radius_m = setup_plan.isolation.radius_m,
+      })
+    end
+    for _, candidate in ipairs(setup_plan.candidates or {}) do emit('setup_candidate', candidate) end
+    for _, id in ipairs(setup_plan.spawned_ids) do
+      local squad = alife_object(id)
+      emit('spawn', {squad_id = id, name = field(squad and name_of(squad)), faction = field(call(squad, 'get_squad_community'))})
+    end
+    if setup_plan.status ~= 'prepared' then
+      finalize(setup_plan.status == 'error' and 'ERROR' or 'INCONCLUSIVE', 'setup: ' .. tostring(setup_plan.reason)); return
+    end
+    local target = alife_object(setup_plan.target_id); local stage = alife_object(setup_plan.staging_id)
+    local tp, sp, ap = pos(target), pos(stage), pos(actor)
+    if not setup_plan.staged and cfg.observer_mode ~= 'freecam-cover' and tp and sp and ap and math.max(dist2(ap, tp), dist2(ap, sp)) > 130 * 130 then
+      local graph, best, best_score = game_graph(), nil, nil
+      for id in pairs(SIMBOARD.smarts) do
+        local point = alife_object(id); local p = point and pos(point); local vertex = point and property(point, 'm_game_vertex_id')
+        if p and vertex and graph:valid_vertex_id(vertex) and graph:vertex(vertex):level_id() == setup_plan.level_id then
+          local score = math.max(dist2(p, tp), dist2(p, sp))
+          if score <= 140 * 140 and (not best_score or score < best_score) then best, best_score = point, score end
+        end
+      end
+      local anchor = best and pos(best)
+      local anchor_vertex
+      if not anchor and level.vertex_id and utils and utils.level_vertex_position then
+        local mid = {x = (tp.x + sp.x) / 2, y = (tp.y + sp.y) / 2, z = (tp.z + sp.z) / 2}
+        local vertex = level.vertex_id(vector():set(mid.x, mid.y, mid.z))
+        if vertex and vertex >= 0 and vertex < 4294967295 then
+          local floor = utils.level_vertex_position(vertex)
+          if floor and math.abs(mid.y - floor.y) <= 8 and dist2(mid, floor) <= 20 * 20 and
+              math.max(dist2(floor, tp), dist2(floor, sp)) <= 140 * 140 then
+            anchor, anchor_vertex = floor, vertex
+          end
+        end
+      end
+      if anchor then
+        actor:set_actor_position(vector():set(anchor.x, anchor.y, anchor.z))
+        local after = pos(actor)
+        if not after or dist2(after, anchor) > 3 * 3 then error('observer_relocation_failed') end
+        emit('observer', {phase = 'setup_relocation', teleported = true, spawned = false, point_id = field(best and best.id),
+          level_vertex_id = field(anchor_vertex),
+          before = ap, after = after, npc_teleported = false, online_forced = false})
+      end
+    end
+    if fixture and fixture.pda_scenario == 'capture_neutral' then
+      setup_plan.min_observer_point_dist = 45
+    end
+    if not configure_observer(actor, setup_plan) then return end
+    deadline = now() + 90000
+  end
+  local ready = setup.poll(setup_plan)
+  local status = ready.status .. ':' .. ready.reason
+  if status ~= setup_last_status or now() >= next_setup_status then
+    setup_last_status = status
+    next_setup_status = now() + 10000
+    emit('setup_ready', {status = ready.status, reason = ready.reason, friendly_count = field(ready.friendly), defender_count = field(ready.defender)})
+  end
+  if ready.status ~= 'ready' then
+    if ready.status == 'error' then finalize('ERROR', 'setup: ' .. ready.reason)
+    elseif ready.status == 'inconclusive' or now() >= deadline then finalize('INCONCLUSIVE', 'setup: ' .. ready.reason) end
+    return
+  end
+  local function entry(id)
+    local s = alife_object(id)
+    if not s or not IsSquad(s) then error('prepared_squad_unavailable') end
+    local members = squad_members(s)
+    if #members == 0 then error('prepared_members_unavailable') end
+    return {id = id, obj = s, pos = pos(s), members = members, faction = call(s, 'get_squad_community')}
+  end
+  local defending = cfg.mode == 'prepared-defense'
+  local attackers = defending and setup_plan.defender_ids or setup_plan.friendly_ids
+  local defending_ids = defending and setup_plan.friendly_ids or setup_plan.defender_ids
+  local target_id = setup_plan.defense_smart_id or setup_plan.anchor_smart_id or (defending and setup_plan.staging_id or setup_plan.target_id)
+  if cfg.mode == 'staged-skirmish' and not setup_plan.defense_smart_id then
+    target_id = setup_plan.target_id
+  end
+  local target = alife_object(target_id)
+  local b = {id = target_id, obj = target, pos = pos(target)}
+  local defenders, orders = {}, {}
+  for _, id in ipairs(defending_ids) do defenders[#defenders + 1] = entry(id) end
+  local attack_count = 0
+  for _, id in ipairs(attackers) do
+    local e = entry(id)
+    if not defending or safe_to_order(e) then orders[#orders + 1] = e; attack_count = attack_count + #e.members
+    else emit('setup_excluded', {squad_id = id, reason = 'protected_or_scripted_squad'}) end
+  end
+  if defending and attack_count < cfg.opposing_min_npcs then finalize('INCONCLUSIVE', 'too_few_safe_attackers'); return end
+  local a, c = orders[1], orders[2]
+  return a, b, c, defenders, orders
+end
+local function static_enemy_probe(npc, enemy)
+  if not level.ray_pick_cover or not level.ray_vision_transparency then return end
+  local origin = call(npc, 'bone_position', 'bip01_r_finger02')
+  local target = call(enemy, 'bone_position', 'bip01_spine')
+  if not origin or not target then return end
+  local direction = vector():sub(target, origin)
+  local distance = direction:magnitude()
+  if not (distance > 1 and distance < 1000) then return end
+  direction:normalize()
+  local cover = level.ray_pick_cover(origin, direction, distance - 0.5)
+  local transparency = level.ray_vision_transparency(origin, direction, distance - 0.5)
+  if type(transparency) ~= 'number' or transparency < 0 or transparency > 1 then transparency = nil end
+  if type(cover) ~= 'number' or cover ~= cover then cover = nil end
+  return cover, transparency
+end
+local function patrol_snapshot(npc, storage)
+  if not storage or storage.active_scheme ~= 'patrol' then return end
+  local scheme, move_mgr = storage.patrol, storage.move_mgr
+  local manager = call(npc, 'motivation_action_manager')
+  local action = call(manager, 'initialized') and call(manager, 'current_action_id')
+  local path_type = call(npc, 'path_type')
+  local native_patrol = path_type == game_object.patrol_path and scheme and scheme.path_walk
+  local forward = vector():set(0, 0, 0)
+  local forward_vertex = call(npc, 'location_on_path', 0.5, forward)
+  return {active_section = field(storage.active_section),
+    configured_path = field(scheme and scheme.path_walk), native_path = field(native_patrol and call(npc, 'patrol') or nil),
+    path_type = field(path_type), path_completed = field(call(npc, 'path_completed')),
+    point_index = field(native_patrol and call(npc, 'get_current_point_index') or nil), last_callback_index = field(move_mgr and move_mgr.last_index),
+    move_state = field(move_mgr and move_mgr.state), movement_enabled = field(call(npc, 'movement_enabled')),
+    action_id = field(action), forward_vertex_id = field(forward_vertex),
+    forward_pos = field(forward_vertex and {x = forward.x, y = forward.y, z = forward.z})}
+end
+local function opt(ok, val)
+  if ok then return val end
+  return nil
+end
+local function eval_prop(planner, prop_id)
+  if not (planner and prop_id) then return nil end
+  local ok, ev = pcall(function() return planner:evaluator(prop_id) end)
+  if not ok or not ev then return nil end
+  local ok2, v = pcall(function() return ev:evaluate() end)
+  if ok2 and type(v) == 'boolean' then return v end
+  return nil
+end
+local function sm_snapshot(sm)
+  if not sm then return {} end
+  local target_state = property(sm, 'target_state')
+  local planner = property(sm, 'planner')
+  local init = planner and call(planner, 'initialized') == true
+  local action_id
+  if init then action_id = call(planner, 'current_action_id') end
+  local props = state_mgr_goap and state_mgr_goap.properties
+  local ops = state_mgr_goap and state_mgr_goap.operators
+  local dir_ok, wpn_ok, move_ok, body_ok, locked
+  if init and props then
+    dir_ok = eval_prop(planner, props['direction'])
+    wpn_ok = eval_prop(planner, props['weapon'])
+    move_ok = eval_prop(planner, props['movement'])
+    body_ok = eval_prop(planner, props['bodystate'])
+    locked = eval_prop(planner, props['locked'])
+  end
+  local fire1_ready = nil
+  if type(target_state) == 'string' and state_lib and state_lib.states and ops and action_id ~= nil then
+    local st_def = state_lib.states[target_state]
+    local w_mode = st_def and st_def.weapon
+    fire1_ready = (action_id == ops['end'] and dir_ok == true and (w_mode == 'fire' or w_mode == 'sniper_fire'))
+  end
+  local ok_lp, has_lp = pcall(function() return sm.look_position ~= nil end)
+  local look_obj = property(sm, 'look_object')
+  return {
+    target_state = target_state,
+    action_id = action_id,
+    combat = property(sm, 'combat'),
+    alife = property(sm, 'alife'),
+    dir_ok = dir_ok,
+    wpn_ok = wpn_ok,
+    move_ok = move_ok,
+    body_ok = body_ok,
+    locked = locked,
+    look_obj = look_obj and object_id(look_obj) or nil,
+    has_look_pos = opt(ok_lp, has_lp == true),
+    fire1_ready = fire1_ready,
+    gw_fire_target_id = property(sm, 'gw_fire_target_id'),
+  }
+end
+local function gw_snapshot(id, npc, npc_storage, enemy, alive, enemy_alive, t)
+  local sc = npc_storage and type(npc_storage.squad_combat) == 'table' and npc_storage.squad_combat or nil
+  local fw = sc and type(sc.fire_watch) == 'table' and sc.fire_watch or nil
+  local fr = sc and type(sc.fire_recovery) == 'table' and sc.fire_recovery or nil
+  local ok_owns, owns = pcall(function() return gw_smart_cover and gw_smart_cover.owns and gw_smart_cover.owns(id) end)
+  local ok_pin, pinned = pcall(function() return gw_squad_tactics and gw_squad_tactics.under_fire and gw_squad_tactics.under_fire(id, t) end)
+  local ok_lane, safe_lane = false, nil
+  if alive == true and enemy_alive == true and enemy then
+    local ep = call(enemy, 'position')
+    if ep then
+      ok_lane, safe_lane = pcall(function()
+        return gw_squad_tactics and gw_squad_tactics.safe_lane and gw_squad_tactics.safe_lane(npc, ep, t)
+      end)
+    end
+  end
+  return {
+    pos_kind = sc and sc.kind or nil,
+    at_cover = sc and sc.at_cover,
+    phase = sc and sc.phase or nil,
+    vid = sc and sc.vid or nil,
+    anchor = sc and sc.anchor or nil,
+    fire_idle_ms = fw and fw.idle_ms or nil,
+    fire_retries = fw and fw.retries or nil,
+    fire_recovery_attempts = fr and fr.attempts or nil,
+    smart_cover_owns = opt(ok_owns, owns),
+    pinned = opt(ok_pin, pinned),
+    safe_lane = opt(ok_lane, safe_lane),
+  }
+end
+local function living_initial_sides(wave)
+  local alive = {attacker = 0, defender = 0}
+  for id, record in pairs(tracked) do
+    if not record.retired and record.squad_id ~= wave.squad_id and call(lookup(id), 'alive') == true then
+      alive[record.side] = alive[record.side] + 1
+    end
+  end
+  return alive
+end
+local function sample_one(id, record, actor)
+  local npc = not record.retired and lookup(id)
+  if npc and record.name and name_of(npc) ~= record.name then
+    record.retired = true; emit('net_destroy', {id = id, reason = 'identity_reused'}); npc = nil
+  end
+  if not npc then emit('sample', {id = id, squad_id = record.squad_id, side = record.side, online = false}); return end
+  if not online_seen[id] then online_seen[id] = true; online_count = online_count + 1 end
+  online_side[record.side] = true
+  local alive = call(npc, 'alive'); local h = property(npc, 'health')
+  local weapon = call(npc, 'active_item'); local wid = object_id(weapon)
+  local ammo = call(weapon, 'get_ammo_in_magazine'); local ws = call(weapon, 'get_state')
+  local prev = histories[id]
+  if prev and prev.weapon_id and wid == prev.weapon_id and type(ammo) == 'number' and type(prev.ammo) == 'number' and
+      ammo < prev.ammo and ws ~= 14 then rounds = rounds + (prev.ammo - ammo) end
+  if record.side == 'defender' and prev and type(h) == 'number' and type(prev.health) == 'number' and h < prev.health then
+    health_loss = health_loss + math.max(0, math.min(1, prev.health)) - math.max(0, math.min(1, h))
+  end
+  histories[id] = {weapon_id = wid, ammo = ammo, health = h}
+  local enemy = call(npc, 'best_enemy'); local eid = object_id(enemy)
+  if alive == true and eid == 0 then actor_target_samples = actor_target_samples + 1 end
+  local enemy_alive = call(enemy, 'alive')
+  local sees, sees_actor
+  if alive == true and enemy_alive == true then sees = call(npc, 'see', enemy) end
+  if alive == true and actor then sees_actor = call(npc, 'see', actor) end
+  local static_block, static_transparency
+  if sees == true and IsStalker(enemy) then
+    local ok, block, transparency = pcall(static_enemy_probe, npc, enemy)
+    if ok then static_block, static_transparency = block, transparency end
+  end
+  local role = gw_squad_combat and gw_squad_combat.get_role and gw_squad_combat.get_role(id)
+  local squad = alife_object(record.squad_id)
+  local gathering
+  if squad and gw_squad_combat and gw_squad_combat.gathering then gathering = gw_squad_combat.gathering(squad) end
+  local wounded
+  if type(IsWounded) == 'function' then
+    local ok_w, wv = pcall(IsWounded, npc)
+    if ok_w then wounded = wv end
+  end
+  local npc_storage = db and db.storage and db.storage[id]
+  local objective = objective_id and alife_object(objective_id)
+  local objective_pos = objective and pos(objective); local npc_pos = pos(npc)
+  local npc_mgr = call(npc, 'motivation_action_manager')
+  local npc_action_id
+  if npc_mgr and call(npc_mgr, 'initialized') == true then npc_action_id = call(npc_mgr, 'current_action_id') end
+  local sm = sm_snapshot(npc_storage and npc_storage.state_mgr)
+  local gw = gw_snapshot(id, npc, npc_storage, enemy, alive, enemy_alive, now())
+  local ok_wl, weapon_locked = pcall(function() return state_mgr_weapon and state_mgr_weapon.weapon_locked and state_mgr_weapon.weapon_locked(npc) end)
+  local ok_st, state_name = pcall(function() return state_mgr and state_mgr.get_state and state_mgr.get_state(npc) end)
+  local pat
+  if alive == true then pat = patrol_snapshot(npc, npc_storage) end
+  emit('sample', {
+    id = id, squad_id = record.squad_id, side = record.side, name = field(name_of(npc)), online = true,
+    pos = field(npc_pos), alive = field(alive), health = field(h), state = field(opt(ok_st, state_name)),
+    level_vertex_id = field(call(npc, 'level_vertex_id')), enemy_level_vertex_id = field(call(enemy, 'level_vertex_id')),
+    objective_level_vertex_id = field(property(objective, 'm_level_vertex_id')),
+    enemy_static_bullet_block_m = field(static_block), enemy_vision_transparency = field(static_transparency),
+    objective_id = field(objective_id), objective_owner = field(property(objective, 'owning_faction')),
+    distance_to_objective = field(npc_pos and objective_pos and math.sqrt(dist2(npc_pos, objective_pos))),
+    role = field(role), enemy_id = field(eid), see_enemy = field(sees), see_actor = field(sees_actor),
+    active_scheme = field(npc_storage and npc_storage.active_scheme), patrol = field(pat),
+    gw_fire_target_id = field(sm.gw_fire_target_id),
+    critically_wounded = field(call(npc, 'critically_wounded')), talking = field(call(npc, 'is_talking')),
+    enemy_alive = field(enemy_alive), enemy_health = field(property(enemy, 'health')), enemy_relation = field(enemy and call(npc, 'relation', enemy)),
+    weapon_id = field(wid), weapon_section = field(weapon and call(weapon, 'section')), ammo = field(ammo), weapon_state = field(ws), wounded = field(wounded),
+    gathering = field(gathering), in_smart_cover = field(call(npc, 'in_smart_cover')),
+    movement_type = field(call(npc, 'movement_type')), target_movement_type = field(call(npc, 'target_movement_type')),
+    assigned_target_id = field(property(squad, 'assigned_target_id')), current_target_id = field(property(squad, 'current_target_id')),
+    npc_action_id = field(npc_action_id),
+    sm_target_state = field(sm.target_state), sm_action_id = field(sm.action_id),
+    sm_combat = field(sm.combat), sm_alife = field(sm.alife),
+    sm_dir_ok = field(sm.dir_ok), sm_wpn_ok = field(sm.wpn_ok),
+    sm_move_ok = field(sm.move_ok), sm_body_ok = field(sm.body_ok),
+    sm_locked = field(sm.locked), sm_look_obj = field(sm.look_obj),
+    sm_has_look_pos = field(sm.has_look_pos), sm_fire1_ready = field(sm.fire1_ready),
+    is_body_turning = field(call(npc, 'is_body_turning')),
+    weapon_unstrapped = field(call(npc, 'weapon_unstrapped')),
+    weapon_locked = field(opt(ok_wl, weapon_locked)),
+    body_state = field(call(npc, 'body_state')),
+    gw_pos_kind = field(gw.pos_kind), gw_at_cover = field(gw.at_cover), gw_phase = field(gw.phase),
+    gw_vid = field(gw.vid), gw_anchor = field(gw.anchor),
+    gw_fire_idle_ms = field(gw.fire_idle_ms), gw_fire_retries = field(gw.fire_retries),
+    gw_fire_recovery_attempts = field(gw.fire_recovery_attempts),
+    gw_smart_cover_owns = field(gw.smart_cover_owns),
+    gw_pinned = field(gw.pinned), gw_safe_lane = field(gw.safe_lane),
+  })
+end
+local function execute_order(a, b, player_order)
+  if not safe_to_order(a) then emit('order', {squad_id = a.id, target_id = b.id, accepted = false, reason = 'protected_or_scripted_squad'}); return false end
+  if player_order == nil then player_order = true end
+  local before = property(a.obj, 'assigned_target_id')
+  local ok = sim_squad.set_target(a.obj, b.id, player_order)
+  emit('order', {squad_id = a.id, target_id = b.id, previous_target_id = field(before), accepted = ok == true,
+    assigned_target_id = field(property(a.obj, 'assigned_target_id')), gw_order_target = field(property(a.obj, 'gw_order_target')),
+    smart_id = field(property(a.obj, 'smart_id')), current_action = field(property(a.obj, 'current_action')),
+    gw_order_at = field(property(a.obj, 'gw_order_at')), player_order = player_order, target_kind = IsSmart(b.obj) and 'point' or 'squad', target_pos = field(pos(b.obj))})
+  return ok == true
+end
+local function reinforce_tick(actor, t, wave)
+  if not wave.trigger_at or wave.ordered_at or wave.failure then return end
+  local setup = _G.zz_native_battle_qa_setup
+  if not wave.spawned_at then
+    if t - wave.trigger_at < wave.delay_ms then return end
+    local alive = living_initial_sides(wave)
+    if alive.attacker == 0 or alive.defender == 0 then
+      wave.failure = 'initial_battle_ended_before_reinforcement'
+      emit('reinforcement', {phase = 'stopped', reason = wave.failure})
+      return
+    end
+    if wave.packed then
+      if not pda_ops.dispatch_packed_wave(setup_plan, t, wave) then return end
+    else
+      local result = setup.spawn_reinforcement(setup_plan, actor)
+      if result.status ~= 'spawned' then
+        wave.failure = result.reason
+        emit('reinforcement', {phase = 'stopped', reason = wave.failure})
+        if result.status == 'error' then finalize('ERROR', wave.failure) end
+        return
+      end
+      wave.squad_id = result.squad_id
+      wave.spawned_at = t
+      local members = {}
+      for _, id in ipairs(result.member_ids) do
+        if tracked[id] or squads[wave.squad_id] then finalize('ERROR', 'reinforcement_identity_reused'); return end
+        members[#members + 1] = {id = id}
+      end
+      add_squad({id = wave.squad_id, obj = alife_object(wave.squad_id), members = members}, 'attacker')
+      emit('reinforcement', {phase = 'spawned', squad_id = wave.squad_id, member_ids = result.member_ids,
+        placement = wave.placement, initial_alive = alive})
+    end
+  end
+  if wave.next_poll and t < wave.next_poll then return end
+  wave.next_poll = t + 50
+  local ready = setup.poll_reinforcement(setup_plan, wave.squad_id)
+  if ready.status == 'waiting' and t - wave.spawned_at < 15000 then return end
+  if ready.status ~= 'ready' then
+    wave.failure = ready.status == 'waiting' and 'reinforcement_online_timeout' or ready.reason
+    emit('reinforcement', {phase = 'stopped', squad_id = wave.squad_id, reason = wave.failure})
+    if ready.status == 'error' then finalize('ERROR', wave.failure) end
+    return
+  end
+  if wave.pre_ordered then
+    local tgt_obj = wave.target_def_id and alife_object(wave.target_def_id)
+    local sq_obj = alife_object(wave.squad_id)
+    emit('order', {
+      squad_id = wave.squad_id, target_id = wave.target_def_id,
+      accepted = true, pda_action = 'pda:packed:attack',
+      assigned_target_id = field(property(sq_obj, 'assigned_target_id')),
+      gw_order_target = field(property(sq_obj, 'gw_order_target')),
+      player_order = true,
+      target_kind = (tgt_obj and IsSmart(tgt_obj)) and 'point' or 'squad',
+      target_pos = field(tgt_obj and pos(tgt_obj)),
+    })
+    wave.ordered_at = now()
+    emit('reinforcement', {phase = 'ordered', squad_id = wave.squad_id, online_members = ready.count,
+      initial_alive = living_initial_sides(wave), packed = true})
+    return
+  end
+  local target_entry, player_order
+  if setup_plan.defense_smart_id then
+    local home = alife_object(setup_plan.defense_smart_id)
+    local owner = home and property(home, 'owning_faction')
+    local any_def = false
+    for _, def_id in ipairs(setup_plan.defender_ids or {}) do
+      local def_sq = alife_object(def_id)
+      if def_sq and IsSquad(def_sq) and #squad_members(def_sq) > 0 then any_def = true; break end
+    end
+    if not home or not IsSmart(home) or (owner ~= setup_plan.defender_faction and not (owner == 'none' and any_def)) then
+      wave.failure = 'reinforcement_objective_changed_owner'
+      emit('reinforcement', {phase = 'stopped', squad_id = wave.squad_id, reason = wave.failure})
+      return
+    end
+    target_entry, player_order = {id = setup_plan.defense_smart_id, obj = home}, false
+  else
+    local picked
+    for _, def_id in ipairs(setup_plan.defender_ids or {}) do
+      local def_sq = alife_object(def_id)
+      if def_sq and IsSquad(def_sq) and #squad_members(def_sq) > 0 then
+        picked = {id = def_id, obj = def_sq}
+        break
+      end
+    end
+    if not picked then
+      wave.failure = 'reinforcement_defenders_eliminated'
+      emit('reinforcement', {phase = 'stopped', squad_id = wave.squad_id, reason = wave.failure})
+      return
+    end
+    target_entry, player_order = picked, true
+  end
+  local squad = alife_object(wave.squad_id)
+  local entry = {id = wave.squad_id, obj = squad, members = squad_members(squad), faction = setup_plan.friendly_faction}
+  if #entry.members ~= ready.count or not execute_order(entry, target_entry, player_order) then
+    finalize('ERROR', 'reinforcement_order_rejected')
+    return
+  end
+  wave.ordered_at = now()
+  emit('reinforcement', {phase = 'ordered', squad_id = wave.squad_id, online_members = ready.count,
+    initial_alive = living_initial_sides(wave)})
+end
+local function squad_avg_pos(sq_id)
+  local s = alife_object(sq_id)
+  if not s then return nil end
+  local sx, sy, sz, n = 0, 0, 0, 0
+  for m in s:squad_members() do
+    local mid = m and m.id
+    local npc = type(mid) == 'number' and lookup(mid)
+    local p = npc and call(npc, 'alive') == true and pos(npc)
+    if p then sx, sy, sz, n = sx + p.x, sy + p.y, sz + p.z, n + 1 end
+  end
+  if n > 0 then return {x = sx / n, y = sy / n, z = sz / n} end
+  return pos(s)
+end
+local function record_order_check(name, passed, detail)
+  local ok = passed == true
+  orders_state.total = orders_state.total + 1
+  if ok then orders_state.passed = orders_state.passed + 1 end
+  orders_state.checks[#orders_state.checks + 1] = {name = name, passed = ok, detail = detail}
+  emit('order_check', {name = name, passed = ok, detail = tostring(detail)})
+end
+local function is_order_protected(sq_obj)
+  local ok, v = pcall(function() return sim_squad and sim_squad.player_order_protected and sim_squad.player_order_protected(sq_obj) end)
+  return ok and v == true
+end
+local function init_orders_state(orders, defenders)
+  local smart_a = setup_plan.anchor_smart_id
+  local smart_b = setup_plan.redirect_smart_id
+  local sq1, sq2, enemy_sq = orders[1], orders[2], defenders[1]
+  if not (sq1 and sq2 and enemy_sq and smart_a and smart_b) then
+    finalize('ERROR', 'orders_lifecycle_missing_fixtures')
+    return false
+  end
+  orders_state = {
+    step = 0,
+    passed = 0,
+    total = 0,
+    checks = {},
+    sq1 = sq1,
+    sq2 = sq2,
+    enemy_sq = enemy_sq,
+    smart_a = smart_a,
+    smart_a_obj = alife_object(smart_a),
+    smart_b = smart_b,
+    smart_b_obj = alife_object(smart_b),
+    arrival_checked = false,
+  }
+  return true
+end
+local function orders_tick(t)
+  if not orders_state or not battle_at then return end
+  local dt = t - battle_at
+  local os = orders_state
+  local sq1_obj = alife_object(os.sq1.id)
+  local sq2_obj = alife_object(os.sq2.id)
+  if sq1_obj then os.sq1.obj = sq1_obj end
+  if sq2_obj then os.sq2.obj = sq2_obj end
+  local enemy_obj = alife_object(os.enemy_sq.id)
+  if enemy_obj then os.enemy_sq.obj = enemy_obj end
+
+  if os.step == 0 then
+    os.step = 1
+    local ok1 = execute_order(os.sq1, {id = os.smart_a, obj = os.smart_a_obj}, true)
+    local tgt1 = property(os.sq1.obj, 'assigned_target_id')
+    local gw1 = property(os.sq1.obj, 'gw_order_target')
+    local prot1 = is_order_protected(os.sq1.obj)
+    record_order_check('manual_point_order',
+      ok1 and tgt1 == os.smart_a and gw1 == os.smart_a and prot1,
+      string.format('accepted=%s assigned=%s gw_target=%s protected=%s', tostring(ok1), tostring(tgt1), tostring(gw1), tostring(prot1)))
+    os.sq1_start_pos = squad_avg_pos(os.sq1.id)
+
+    local ok_auto = execute_order(os.sq1, {id = os.smart_b, obj = os.smart_b_obj}, false)
+    local tgt_after = property(os.sq1.obj, 'assigned_target_id')
+    local gw_after = property(os.sq1.obj, 'gw_order_target')
+    record_order_check('auto_override_blocked',
+      (not ok_auto) and tgt_after == os.smart_a and gw_after == os.smart_a,
+      string.format('auto_accepted=%s assigned=%s gw_target=%s', tostring(ok_auto), tostring(tgt_after), tostring(gw_after)))
+
+    local self_ok = sim_squad.set_target(os.sq2.obj, os.sq2.id, true)
+    record_order_check('self_order_rejected', self_ok == false,
+      string.format('self_accepted=%s', tostring(self_ok)))
+
+    local ok2 = execute_order(os.sq2, {id = os.enemy_sq.id, obj = os.enemy_sq.obj}, true)
+    local tgt2 = property(os.sq2.obj, 'assigned_target_id')
+    local gw2 = property(os.sq2.obj, 'gw_order_target')
+    local prot2 = is_order_protected(os.sq2.obj)
+    record_order_check('squad_target_order',
+      ok2 and tgt2 == os.enemy_sq.id and gw2 == os.enemy_sq.id and prot2,
+      string.format('accepted=%s assigned=%s gw_target=%s protected=%s', tostring(ok2), tostring(tgt2), tostring(gw2), tostring(prot2)))
+    os.sq2_start_pos = squad_avg_pos(os.sq2.id)
+    return
+  end
+
+  if os.step == 1 and dt >= 14000 then
+    os.step = 2
+    local p1 = squad_avg_pos(os.sq1.id)
+    local d1 = (p1 and os.sq1_start_pos) and math.sqrt(dist2(p1, os.sq1_start_pos)) or 0
+    local tgt1 = property(os.sq1.obj, 'assigned_target_id')
+    local arrived_a = property(os.sq1.obj, 'smart_id') == os.smart_a and property(os.sq1.obj, 'current_action') == 1
+    record_order_check('march_progress',
+      tgt1 == os.smart_a and (d1 >= 2.0 or arrived_a),
+      string.format('disp_m=%.2f assigned=%s arrived=%s', d1, tostring(tgt1), tostring(arrived_a)))
+
+    local ok_red = execute_order(os.sq1, {id = os.smart_b, obj = os.smart_b_obj}, true)
+    local tgt_red = property(os.sq1.obj, 'assigned_target_id')
+    local gw_red = property(os.sq1.obj, 'gw_order_target')
+    local prot_red = is_order_protected(os.sq1.obj)
+    record_order_check('mid_march_redirect',
+      ok_red and tgt_red == os.smart_b and gw_red == os.smart_b and prot_red,
+      string.format('accepted=%s assigned=%s gw_target=%s protected=%s', tostring(ok_red), tostring(tgt_red), tostring(gw_red), tostring(prot_red)))
+    os.sq1_redir_pos = squad_avg_pos(os.sq1.id)
+    return
+  end
+
+  if os.step == 2 and dt >= 26000 then
+    os.step = 3
+    local p1_red = squad_avg_pos(os.sq1.id)
+    local d_red = (p1_red and os.sq1_redir_pos) and math.sqrt(dist2(p1_red, os.sq1_redir_pos)) or 0
+    local tgt_red = property(os.sq1.obj, 'assigned_target_id')
+    local gw_red = property(os.sq1.obj, 'gw_order_target')
+    local prot_red = is_order_protected(os.sq1.obj)
+    local arrived_b = property(os.sq1.obj, 'smart_id') == os.smart_b and property(os.sq1.obj, 'current_action') == 1
+    record_order_check('redirect_retained_and_moving',
+      tgt_red == os.smart_b and gw_red == os.smart_b and prot_red and (d_red >= 2.0 or arrived_b),
+      string.format('disp_m=%.2f assigned=%s gw_target=%s protected=%s arrived=%s',
+        d_red, tostring(tgt_red), tostring(gw_red), tostring(prot_red), tostring(arrived_b)))
+
+    local ok_auto2 = execute_order(os.sq1, {id = os.smart_a, obj = os.smart_a_obj}, false)
+    local tgt_after2 = property(os.sq1.obj, 'assigned_target_id')
+    record_order_check('redirect_auto_blocked',
+      (not ok_auto2) and tgt_after2 == os.smart_b,
+      string.format('auto_accepted=%s assigned=%s', tostring(ok_auto2), tostring(tgt_after2)))
+
+    local p2 = squad_avg_pos(os.sq2.id)
+    local d2 = (p2 and os.sq2_start_pos) and math.sqrt(dist2(p2, os.sq2_start_pos)) or 0
+    local enemy_alive_n = os.enemy_sq.obj and #squad_members(os.enemy_sq.obj) or 0
+    local p_enemy = os.enemy_sq.obj and pos(os.enemy_sq.obj) or nil
+    local sep = (p2 and p_enemy) and math.sqrt(dist2(p2, p_enemy)) or nil
+    local ok_sq2 = d2 >= 2.0 or enemy_alive_n == 0 or selected_opponent_hits > 0 or (sep ~= nil and sep <= 25)
+    record_order_check('squad_order_progress', ok_sq2,
+      string.format('disp_m=%.2f enemy_alive=%s hits=%s sep_m=%s', d2, tostring(enemy_alive_n), tostring(selected_opponent_hits), tostring(sep)))
+    return
+  end
+
+  if os.step == 3 and not os.arrival_checked then
+    local arrived_b = property(os.sq1.obj, 'smart_id') == os.smart_b and property(os.sq1.obj, 'current_action') == 1
+    local hold_until = property(os.sq1.obj, 'gw_order_hold_until')
+    if arrived_b or dt >= cfg.duration_ms - 2500 then
+      os.arrival_checked = true
+      local prot_hold = is_order_protected(os.sq1.obj)
+      hold_until = property(os.sq1.obj, 'gw_order_hold_until')
+      local ok_auto_hold = execute_order(os.sq1, {id = os.smart_a, obj = os.smart_a_obj}, false)
+      local tgt_hold = property(os.sq1.obj, 'assigned_target_id')
+      local passed_hold = arrived_b == true and hold_until ~= nil and prot_hold and (not ok_auto_hold) and tgt_hold == os.smart_b
+      record_order_check('post_arrival_hold_protected', passed_hold,
+        string.format('arrived=%s hold_until=%s protected=%s auto_accepted=%s assigned=%s',
+          tostring(arrived_b), tostring(hold_until), tostring(prot_hold), tostring(ok_auto_hold), tostring(tgt_hold)))
+
+      local p2 = squad_avg_pos(os.sq2.id)
+      local pa = pos(os.smart_a_obj)
+      local pb = pos(os.smart_b_obj)
+      local da = (p2 and pa) and math.sqrt(dist2(p2, pa)) or 0
+      local db_dist = (p2 and pb) and math.sqrt(dist2(p2, pb)) or 0
+      local far_sm = (da >= db_dist and da > 55) and os.smart_a_obj or ((db_dist > 55) and os.smart_b_obj or nil)
+      if far_sm then
+        local far_dist = math.sqrt(dist2(p2, pos(far_sm)))
+        os.sq2.obj.smart_id = far_sm.id
+        os.sq2.obj.current_target_id = far_sm.id
+        os.sq2.obj.assigned_target_id = far_sm.id
+        os.sq2.obj.current_action = 1
+        local reached_far = call(far_sm, 'am_i_reached', os.sq2.obj) == true
+        local ok_ret = execute_order(os.sq2, {id = far_sm.id, obj = far_sm}, true)
+        local act_after = property(os.sq2.obj, 'current_action')
+        record_order_check('far_return_to_own_smart',
+          ok_ret and (not reached_far) and act_after == 0,
+          string.format('dist_m=%.2f reached=%s ok=%s action=%s', far_dist, tostring(reached_far), tostring(ok_ret), tostring(act_after)))
+      end
+    end
+  end
+end
+
+function pda_ops.dispatch_squad(sq_id, target_id, action)
+  local sq_obj = sq_id and alife_object(sq_id)
+  if not (sq_obj and IsSquad(sq_obj) and pda_pda_flagger and type(pda_pda_flagger.setTargetForSquad) == 'function') then
+    return false
+  end
+  local before = property(sq_obj, 'assigned_target_id')
+  local tgt_obj = target_id and alife_object(target_id)
+  pda_pda_flagger.selectedTargets = {sq_id}
+  pda_pda_flagger.setTargetForSquad(target_id, action)
+  pda_pda_flagger.selectedTargets = {}
+  if level and level.map_remove_object_spot then
+    level.map_remove_object_spot(sq_id, 'selected_target_second')
+  end
+  local after = property(sq_obj, 'assigned_target_id')
+  local accepted = (after == target_id and property(sq_obj, 'gw_order_target') == target_id)
+  emit('order', {
+    squad_id = sq_id, target_id = target_id, previous_target_id = field(before),
+    accepted = accepted, pda_action = action,
+    assigned_target_id = field(after), gw_order_target = field(property(sq_obj, 'gw_order_target')),
+    smart_id = field(property(sq_obj, 'smart_id')), current_action = field(property(sq_obj, 'current_action')),
+    gw_order_at = field(property(sq_obj, 'gw_order_at')), player_order = true,
+    target_kind = (tgt_obj and IsSmart(tgt_obj)) and 'point' or 'squad', target_pos = field(tgt_obj and pos(tgt_obj)),
+  })
+  return accepted
+end
+
+function pda_ops.dispatch_packed_from_smart(smart_obj, target_id, action, section, faction, suppress_order_emit)
+  if not (IsSmart(smart_obj) and sim_garrison_pack and pda_pda_flagger and
+      type(pda_pda_flagger.setTargetForSmartSquads) == 'function') then
+    return nil, 0, 0
+  end
+  local before_ids = {}
+  if SIMBOARD and SIMBOARD.squads then
+    for sid in pairs(SIMBOARD.squads) do before_ids[sid] = true end
+  end
+  local reg = sim_tables and sim_tables.registered_squads and sim_tables.registered_squads[faction]
+  if reg then
+    for sid in pairs(reg) do before_ids[sid] = true end
+  end
+  local inserted = sim_garrison_pack.insert_meta_entry(smart_obj, {
+    section = section, faction = faction, power = 20, npc_count = 3,
+  })
+  if not inserted then return nil, 0, 0 end
+  local meta_before = sim_garrison_pack.get_meta_count(smart_obj.id, faction)
+  local setup = _G.zz_native_battle_qa_setup
+  setup.with_spawn_allowed(function()
+    pda_pda_flagger.selectedTargets = {smart_obj.id}
+    pda_pda_flagger.setTargetForSmartSquads(target_id, action, 'One', smart_obj:name())
+    pda_pda_flagger.selectedTargets = {}
+    if level and level.map_remove_object_spot then
+      level.map_remove_object_spot(smart_obj.id, 'selected_target_second')
+    end
+  end)
+  local meta_after = sim_garrison_pack.get_meta_count(smart_obj.id, faction)
+  local new_sq = nil
+  local function scan(tbl)
+    if not tbl then return end
+    for sid in pairs(tbl) do
+      if not before_ids[sid] then
+        local s = alife_object(sid)
+        if s and IsSquad(s) and call(s, 'get_squad_community') == faction and
+            (property(s, 'assigned_target_id') == target_id or property(s, 'gw_order_target') == target_id) then
+          new_sq = s
+          return
+        end
+      end
+    end
+  end
+  scan(SIMBOARD and SIMBOARD.squads)
+  if not new_sq then scan(sim_tables and sim_tables.registered_squads and sim_tables.registered_squads[faction]) end
+  if new_sq then
+    local members, member_ids = {}, {}
+    for m in new_sq:squad_members() do
+      local mid = m and m.id
+      local mo = type(mid) == 'number' and alife_object(mid)
+      if mo and IsStalker(mo) and call(mo, 'alive') == true then
+        members[#members + 1] = {id = mid}
+        member_ids[#member_ids + 1] = mid
+      end
+    end
+    if setup_plan then
+      setup_plan.member_ids = setup_plan.member_ids or {}
+      setup_plan.member_ids[new_sq.id] = member_ids
+      setup_plan.spawned_ids = setup_plan.spawned_ids or {}
+      setup_plan.spawned_ids[#setup_plan.spawned_ids + 1] = new_sq.id
+    end
+    add_squad({id = new_sq.id, obj = new_sq, members = members}, 'attacker')
+    emit('spawn', {squad_id = new_sq.id, name = field(name_of(new_sq)), faction = faction, packed_unpack = true})
+    if not suppress_order_emit then
+      local tgt_obj = target_id and alife_object(target_id)
+      emit('order', {
+        squad_id = new_sq.id, target_id = target_id, accepted = true, pda_action = 'pda:packed:' .. tostring(action),
+        assigned_target_id = field(property(new_sq, 'assigned_target_id')),
+        gw_order_target = field(property(new_sq, 'gw_order_target')),
+        player_order = true,
+        target_kind = (tgt_obj and IsSmart(tgt_obj)) and 'point' or 'squad',
+      })
+    end
+  end
+  return new_sq, meta_before, meta_after
+end
+
+function pda_ops.dispatch_packed_wave(plan, t, wave)
+  local pr = plan and plan.packed_reinforcement
+  local target_def_id = nil
+  for _, did in ipairs(plan and plan.defender_ids or {}) do
+    local dq = alife_object(did)
+    if dq and IsSquad(dq) and #squad_members(dq) > 0 then
+      target_def_id = did
+      break
+    end
+  end
+  if not target_def_id then
+    wave.failure = 'reinforcement_defenders_eliminated'
+    emit('reinforcement', {phase = 'stopped', reason = wave.failure})
+    return false
+  end
+  local reserve_smart_obj = pr and pr.smart_id and alife_object(pr.smart_id)
+  if not reserve_smart_obj then
+    wave.failure = 'packed_reinforcement_smart_missing'
+    emit('reinforcement', {phase = 'stopped', reason = wave.failure})
+    finalize('ERROR', wave.failure)
+    return false
+  end
+  local alive = living_initial_sides(wave)
+  local sq, meta_before, meta_after = pda_ops.dispatch_packed_from_smart(
+    reserve_smart_obj, target_def_id, 'attack', pr.section, pr.faction, true)
+  record_order_check('packed_reinforce_dispatched',
+    sq ~= nil and meta_after == meta_before - 1,
+    string.format('sq=%s meta=%s->%s target=%s', tostring(sq and sq.id), tostring(meta_before), tostring(meta_after), tostring(target_def_id)))
+  if not sq then
+    wave.failure = 'packed_reinforcement_dispatch_failed'
+    emit('reinforcement', {phase = 'stopped', reason = wave.failure})
+    finalize('ERROR', wave.failure)
+    return false
+  end
+  local prot = is_order_protected(sq)
+  record_order_check('packed_reinforce_protected',
+    property(sq, 'assigned_target_id') == target_def_id and
+      property(sq, 'gw_order_target') == target_def_id and prot,
+    string.format('assigned=%s gw=%s protected=%s',
+      tostring(property(sq, 'assigned_target_id')), tostring(property(sq, 'gw_order_target')), tostring(prot)))
+  wave.squad_id = sq.id
+  wave.spawned_at = t
+  wave.pre_ordered = true
+  wave.target_def_id = target_def_id
+  emit('reinforcement', {phase = 'spawned', squad_id = sq.id, member_ids = plan.member_ids[sq.id],
+    packed = true, initial_alive = alive})
+  return true
+end
+
+function pda_ops.any_member_scheme(sq_or_id, scheme_name)
+  local sid = type(sq_or_id) == 'number' and sq_or_id or property(sq_or_id, 'id')
+  local live_sq = sid and alife_object(sid) or nil
+  if not (live_sq and not property(live_sq, '__gw_released')) then return false, 0, 0 end
+  local matched, online_alive = 0, 0
+  for m in live_sq:squad_members() do
+    local mid = m and m.id
+    local npc = type(mid) == 'number' and lookup(mid)
+    if npc and call(npc, 'alive') == true then
+      online_alive = online_alive + 1
+      local st = db and db.storage and db.storage[mid]
+      if st and st.active_scheme == scheme_name then
+        matched = matched + 1
+      end
+    end
+  end
+  return matched > 0, matched, online_alive
+end
+
+function pda_ops.live_online_count(sq_or_id)
+  local sid = type(sq_or_id) == 'number' and sq_or_id or property(sq_or_id, 'id')
+  local live_sq = sid and alife_object(sid) or nil
+  if not (live_sq and not property(live_sq, '__gw_released')) then return 0 end
+  local n = 0
+  for m in live_sq:squad_members() do
+    local mid = m and m.id
+    local npc = type(mid) == 'number' and lookup(mid)
+    if npc and call(npc, 'alive') == true then n = n + 1 end
+  end
+  return n
+end
+
+local function observe_pda_capture(actor, os)
+  local smart, sq = alife_object(os.smart_a), alife_object(os.sq1.id)
+  local point_pos, actor_pos, sq_pos = pos(smart), pos(actor), pos(sq)
+  local board = SIMBOARD and SIMBOARD.smarts and SIMBOARD.smarts[os.smart_a]
+  local level_squads = sim_offline_control and sim_offline_control.squads_by_level and
+    sim_offline_control.squads_by_level[setup_plan.level_id]
+  local arrive = property(smart, 'arrive_dist')
+  local capture2 = sim_smart_capture and sim_smart_capture.capture_dist
+  local evidence = {id = os.smart_a, squad_id = os.sq1.id, owning_faction = field(property(smart, 'owning_faction'))}
+  if not (IsSmart(smart) and point_pos and actor_pos and type(arrive) == 'number' and arrive > 0 and arrive < math.huge and
+      type(capture2) == 'number' and capture2 > 0 and capture2 < math.huge and board and type(board.squads) == 'table' and
+      type(level_squads) == 'table' and sim_garrison_pack and type(sim_garrison_pack.get_meta_entries) == 'function') then
+    return evidence, 'capture_fixture_unobservable'
+  end
+  -- Cover the actor capture radius, native arrival distance and check_owner's travelling squad radius.
+  local radius2 = math.max(capture2, arrive ^ 2, 800)
+  local actor_dist2 = dist2(actor_pos, point_pos)
+  evidence.capture_radius_m = math.sqrt(radius2)
+  evidence.actor_capture_radius_m = math.sqrt(capture2)
+  evidence.actor_distance_m = math.sqrt(actor_dist2)
+  evidence.manual_capture_active = smart.manual_capture ~= nil or smart.time_to_capture ~= nil
+  local meta = sim_garrison_pack.get_meta_entries(os.smart_a)
+  if type(meta) ~= 'table' then return evidence, 'capture_packed_garrison_unobservable' end
+  evidence.packed_garrisons = 0
+  for _ in pairs(meta) do evidence.packed_garrisons = evidence.packed_garrisons + 1 end
+  if evidence.packed_garrisons > 0 then return evidence, 'capture_packed_garrison_present' end
+  if not (actor_dist2 > capture2 and actor_dist2 < math.huge) or evidence.manual_capture_active then
+    return evidence, 'capture_actor_or_other_capture_active'
+  end
+  for id in pairs(board.squads) do
+    if (id ~= os.sq1.id or os.capture_step < 2) and IsSquad(alife_object(id)) then
+      evidence.other_squad_id = id
+      return evidence, 'capture_point_has_assigned_squad'
+    end
+  end
+  local graph = game_graph()
+  for id in pairs(level_squads) do
+    local other = id ~= os.sq1.id and alife_object(id)
+    local vertex = property(other, 'm_game_vertex_id')
+    if IsSquad(other) and not property(other, '__gw_released') and type(vertex) == 'number' and
+        graph:valid_vertex_id(vertex) and graph:vertex(vertex):level_id() == setup_plan.level_id then
+      local other_pos = pos(other)
+      if not other_pos or dist2(other_pos, point_pos) <= radius2 then
+        evidence.other_squad_id = id
+        return evidence, 'capture_point_has_nearby_squad'
+      end
+    end
+  end
+  if not (IsSquad(sq) and not sq.__gw_released and sq_pos and sq:get_squad_community() == setup_plan.friendly_faction) then
+    return evidence, 'capture_squad_unobservable'
+  end
+  local original_members = os.capture_origins
+  if type(smart.npc_info) ~= 'table' then return evidence, 'capture_point_jobs_unobservable' end
+  for id in pairs(smart.npc_info) do
+    if not (original_members and original_members[id]) and call(alife_object(id), 'alive') == true then
+      evidence.other_npc_id = id
+      return evidence, 'capture_point_has_resident_npc'
+    end
+  end
+  local members = {}
+  for _, member in ipairs(squad_members(sq)) do
+    members[member.id] = math.sqrt(dist2(member.pos, point_pos))
+  end
+  if not next(members) then return evidence, 'capture_squad_has_no_live_online_members' end
+  evidence.squad_distance_m = math.sqrt(dist2(sq_pos, point_pos))
+  evidence.capturing_faction = setup_plan.friendly_faction
+  evidence.assigned_target_id = field(sq.assigned_target_id)
+  return evidence, nil, members
+end
+
+function pda_ops.capture_tick(actor, os, t)
+  if t < os.capture_next_sample then return end
+  os.capture_next_sample = t + 200
+  local evidence, reason, members = observe_pda_capture(actor, os)
+  local owner, radius = evidence.owning_faction, evidence.capture_radius_m
+  local sq = alife_object(os.sq1.id)
+  local function log(phase)
+    evidence.capture_phase = phase
+    emit('point_status', evidence)
+  end
+  local function inconclusive(why)
+    evidence.capture_reason = why
+    log('invalid')
+    finalize('INCONCLUSIVE', why)
+  end
+  local function failed(name, why)
+    record_order_check(name, false, why)
+    evidence.capture_reason = why
+    log('failed')
+    finalize('EXERCISED', why)
+  end
+
+  if reason then return inconclusive(reason) end
+  if os.capture_step < 2 then
+    local outside = evidence.squad_distance_m > radius + 10 and evidence.squad_distance_m < math.huge
+    for _, distance in pairs(members) do
+      outside = outside and distance > radius + 10 and distance < math.huge
+    end
+    if not outside or sq.always_arrived == true or sq.assigned_target_id == os.smart_a or
+        sq.current_target_id == os.smart_a or sq.smart_id == os.smart_a or sq.gw_order_target == os.smart_a then
+      return inconclusive('capture_squad_starts_inside_or_already_targets_point')
+    end
+    if os.capture_step == 0 then
+      if owner ~= 'none' then
+        if not (sim_smart and type(sim_smart.reset_owner) == 'function') then
+          return inconclusive('capture_neutral_setup_unavailable')
+        end
+        sim_smart.reset_owner(alife_object(os.smart_a))
+        evidence.owner_before_reset = owner
+        evidence.owning_faction = field(property(alife_object(os.smart_a), 'owning_faction'))
+        log('setup_reset_owner')
+        if evidence.owning_faction ~= 'none' then return inconclusive('capture_neutral_setup_failed') end
+      else
+        log('setup_neutral')
+      end
+      os.capture_step, os.capture_neutral_at = 1, t
+      return
+    end
+    if owner ~= 'none' then return inconclusive('capture_owner_changed_before_order') end
+    if t - os.capture_neutral_at < 1500 then return end
+    os.capture_origins, os.capture_progress = members, {}
+    log('neutral_start')
+    record_order_check('pda_capture_neutral_start', true,
+      string.format('smart=%s owner=none squad_distance_m=%.2f radius_m=%.2f packed=0', os.smart_a, evidence.squad_distance_m, radius))
+    if not pda_ops.dispatch_squad(os.sq1.id, os.smart_a, 'capture') then
+      return failed('pda_capture_order_accepted', 'capture_order_rejected')
+    end
+    os.capture_step = 2
+    record_order_check('pda_capture_order_accepted', true, string.format('squad=%s smart=%s', os.sq1.id, os.smart_a))
+    return
+  end
+
+  if owner ~= 'none' and owner ~= evidence.capturing_faction then
+    return inconclusive('capture_unexpected_owner')
+  end
+  if sq.assigned_target_id ~= os.smart_a or sq.gw_order_target ~= os.smart_a then
+    return failed('pda_capture_owner_held', 'capture_order_lost')
+  end
+  local witness
+  for id, distance in pairs(members) do
+    local start = os.capture_origins[id]
+    if owner == 'none' and start and distance > radius and start - distance >= 10 and not os.capture_progress[id] then
+      os.capture_progress[id] = distance
+      if os.capture_step == 2 then
+        os.capture_step = 3
+        evidence.witness_npc_id, evidence.witness_distance_m = id, distance
+        log('approach')
+        record_order_check('pda_capture_approach', true, string.format('npc=%s distance_m=%.2f->%.2f', id, start, distance))
+      end
+    end
+    if os.capture_progress[id] and distance <= radius and evidence.squad_distance_m <= radius and
+        (not witness or distance < members[witness]) then
+      witness = id
+    end
+  end
+  if witness then
+    evidence.witness_npc_id = witness
+    evidence.witness_start_distance_m = os.capture_origins[witness]
+    evidence.witness_approach_distance_m = os.capture_progress[witness]
+    evidence.witness_distance_m = members[witness]
+  end
+  if os.capture_step == 3 and witness then
+    os.capture_step = 4
+    log('arrived')
+    record_order_check('pda_capture_arrived', true,
+      string.format('npc=%s distance_m=%.2f squad_distance_m=%.2f radius_m=%.2f', witness, members[witness], evidence.squad_distance_m, radius))
+  end
+  if owner == evidence.capturing_faction and os.capture_step < 4 then
+    return failed('pda_capture_owner_changed', 'capture_owner_changed_before_observed_arrival')
+  end
+  if os.capture_step == 4 and owner == evidence.capturing_faction then
+    if not witness then return failed('pda_capture_owner_changed', 'capture_squad_not_at_point_when_owner_changed') end
+    os.capture_step, os.capture_owned_at = 5, t
+    log('owner_changed')
+    record_order_check('pda_capture_owner_changed', true, string.format('smart=%s owner=none->%s', os.smart_a, owner))
+  elseif os.capture_step >= 5 and owner ~= evidence.capturing_faction then
+    return failed('pda_capture_owner_held', 'capture_owner_lost_after_capture')
+  elseif os.capture_step == 5 and t - os.capture_owned_at >= 2500 then
+    os.capture_step = 6
+    log('owner_held')
+    record_order_check('pda_capture_owner_held', true, string.format('smart=%s owner=%s hold_ms=%s', os.smart_a, owner, t - os.capture_owned_at))
+  end
+end
+
+function pda_ops.cleanup()
+  if orders_state and orders_state.hostage_id and xrs_kill_wounded and xrs_kill_wounded.hostage_list then
+    xrs_kill_wounded.hostage_list[orders_state.hostage_id] = nil
+    orders_state.hostage_id = nil
+  end
+  if orders_state and orders_state.gate_sr_id and alife() then
+    local sr_se = alife_object(orders_state.gate_sr_id)
+    if sr_se then pcall(function() alife():release(sr_se, true) end) end
+    orders_state.gate_sr_id = nil
+  end
+end
+
+local function in_box(pt, box)
+  return pt and box and pt.x >= box.min.x and pt.x <= box.max.x and
+    pt.y >= box.min.y and pt.y <= box.max.y and pt.z >= box.min.z and pt.z <= box.max.z
+end
+
+local function to_lua_val(v)
+  local k = type(v)
+  if k == 'nil' then return 'nil'
+  elseif k == 'boolean' or k == 'number' then return tostring(v)
+  elseif k == 'string' then return string.format('%q', v)
+  elseif k == 'table' then
+    local out_p = {}
+    if #v > 0 then
+      for i = 1, #v do out_p[#out_p + 1] = to_lua_val(v[i]) end
+    else
+      for tk, tv in pairs(v) do
+        local ks = type(tk) == 'number' and ('[' .. tk .. ']') or ('[' .. string.format('%q', tostring(tk)) .. ']')
+        out_p[#out_p + 1] = ks .. '=' .. to_lua_val(tv)
+      end
+    end
+    return '{' .. table.concat(out_p, ',') .. '}'
+  end
+  return 'nil'
+end
+
+local function set_member_wounded(npc, hp)
+  if not (npc and call(npc, 'alive') == true) then return false end
+  pcall(function() npc:set_health_ex(hp or 0.08) end)
+  local nid = object_id(npc)
+  local st = nid and db and db.storage and db.storage[nid]
+  if st and st.wounded and st.wounded.wound_manager and type(st.wounded.wound_manager.hit_callback) == 'function' then
+    pcall(function() st.wounded.wound_manager:hit_callback() end)
+  end
+  return type(IsWounded) == 'function' and IsWounded(npc) == true
+end
+
+function pda_ops.init_boot2(actor)
+  local loader, err = loadfile('saveload-snapshot.lua')
+  if not loader then finalize('INCONCLUSIVE', 'saveload_snapshot_missing:' .. tostring(err)); return false end
+  local ok_s, snap = pcall(loader)
+  if not ok_s or type(snap) ~= 'table' or snap.run_id ~= cfg.run_id then
+    finalize('INCONCLUSIVE', 'saveload_snapshot_invalid'); return false
+  end
+  local f_ids, f_seen = {}, {}
+  for _, sid in ipairs(snap.friendly_ids or {}) do
+    if sid and not f_seen[sid] then f_seen[sid] = true; f_ids[#f_ids + 1] = sid end
+  end
+  if snap.unpacked_id and not f_seen[snap.unpacked_id] then
+    f_seen[snap.unpacked_id] = true
+    f_ids[#f_ids + 1] = snap.unpacked_id
+  end
+  setup_plan = {
+    staged = true,
+    level_id = snap.level_id,
+    anchor_smart_id = snap.smart_a,
+    redirect_smart_id = snap.smart_b,
+    reserve_smart_id = snap.reserve_smart_id,
+    friendly_faction = snap.faction,
+    friendly_ids = f_ids,
+    defender_ids = snap.defender_ids or {},
+    isolation_centers = snap.isolation_centers,
+    isolation_radius = cfg.isolate_radius_m,
+    spawned_ids = {},
+  }
+  if cfg.isolate_arena and _G.zz_native_battle_qa_setup and snap.isolation_centers then
+    setup_plan.isolation = _G.zz_native_battle_qa_setup.isolate_arena(actor, setup_plan, cfg.isolate_radius_m or 220, snap.isolation_centers)
+  end
+  for _, srec in ipairs(snap.squads or {}) do
+    squads[srec.id] = {side = srec.side, name = srec.name}
+  end
+  for _, trec in ipairs(snap.tracked or {}) do
+    tracked[trec.id] = {id = trec.id, squad_id = trec.squad_id, side = trec.side, name = trec.name}
+  end
+  objective_id = snap.smart_b or snap.smart_a
+  if not configure_observer(actor, {
+    target_id = snap.smart_b or snap.sq2_id,
+    staging_id = snap.sq2_id or snap.sq1_id,
+    level_id = snap.level_id,
+    anchor_smart_id = snap.smart_a,
+  }) then return false end
+  orders_state = {
+    kind = 'saveload_boot2',
+    step = 0,
+    passed = 0,
+    total = 0,
+    checks = {},
+    snap = snap,
+    ready_deadline = now() + 15000,
+  }
+  return true
+end
+
+function pda_ops.init(orders, defenders)
+  local fixture = active_fixture()
+  local kind = fixture and fixture.pda_scenario
+  if type(kind) ~= 'string' or kind == '' or not (orders and orders[1] and defenders and defenders[1]) then
+    finalize('ERROR', 'pda_ops_missing_fixtures')
+    return false
+  end
+  orders_state = {
+    kind = kind,
+    step = 0,
+    passed = 0,
+    total = 0,
+    checks = {},
+    sq1 = orders[1],
+    sq2 = orders[2],
+    squads = orders,
+    defenders = defenders,
+    enemy_sq = defenders[1],
+    smart_a = setup_plan.anchor_smart_id,
+    smart_a_obj = setup_plan.anchor_smart_id and alife_object(setup_plan.anchor_smart_id) or nil,
+    smart_b = setup_plan.redirect_smart_id,
+    smart_b_obj = setup_plan.redirect_smart_id and alife_object(setup_plan.redirect_smart_id) or nil,
+    smart_res = setup_plan.reserve_smart_id,
+    smart_res_obj = setup_plan.reserve_smart_id and alife_object(setup_plan.reserve_smart_id) or nil,
+  }
+  if kind == 'capture_neutral' then
+    if not (cfg.isolate_arena and setup_plan.isolation and IsSmart(orders_state.smart_a_obj) and not orders_state.sq2 and
+        sim_brain and sim_brain.actor_faction == setup_plan.friendly_faction) then
+      finalize('INCONCLUSIVE', 'capture_invalid_isolated_fixture')
+      return false
+    end
+    orders_state.capture_step, orders_state.capture_next_sample = 0, 0
+  elseif kind == 'commands_matrix' and not (orders_state.sq2 and orders_state.smart_a_obj and
+      orders_state.smart_b_obj and orders_state.smart_res_obj) then
+    finalize('ERROR', 'commands_matrix_missing_smarts_or_sq2')
+    return false
+  elseif kind == 'midcombat_redirect' and not orders_state.smart_b_obj then
+    finalize('ERROR', 'midcombat_redirect_missing_redirect_smart')
+    return false
+  elseif kind == 'follow_to_assault' and not orders_state.sq2 then
+    finalize('ERROR', 'follow_to_assault_missing_sq2')
+    return false
+  elseif kind == 'op_4v2_redirect' and not (#orders >= 4 and #defenders >= 2 and orders_state.smart_a_obj and orders_state.smart_b_obj) then
+    finalize('ERROR', 'op_4v2_missing_fixtures')
+    return false
+  elseif kind == 'op_5v2_mass' and not (#orders >= 5 and #defenders >= 2 and orders_state.smart_a_obj) then
+    finalize('ERROR', 'op_5v2_missing_fixtures')
+    return false
+  elseif kind == 'gate_assault' then
+    if not (#orders >= 2 and orders_state.smart_a_obj) then
+      finalize('ERROR', 'gate_assault_missing_fixtures')
+      return false
+    end
+  elseif kind == 'single_gate_queue' and not (#orders >= 3 and #defenders >= 2 and orders_state.smart_a_obj) then
+    finalize('ERROR', 'single_gate_missing_fixtures')
+    return false
+  elseif kind == 'saveload_midbattle' and not (orders_state.sq2 and orders_state.smart_a_obj and orders_state.smart_b_obj and orders_state.smart_res_obj) then
+    finalize('ERROR', 'saveload_missing_fixtures')
+    return false
+  elseif os.kind == 'alife_transition' and not (orders_state.sq2 and orders_state.smart_a_obj and orders_state.smart_b_obj and setup_plan and setup_plan.far_observer_pos) then
+    finalize('ERROR', 'alife_transition_missing_fixtures')
+    return false
+  elseif os.kind == 'marsh_detour_rally' and not orders_state.smart_a_obj then
+    finalize('ERROR', 'marsh_detour_missing_smart')
+    return false
+  elseif os.kind == 'limansk_urban_assault' and not (#orders >= 2 and #defenders >= 2 and orders_state.smart_a_obj) then
+    finalize('ERROR', 'limansk_missing_fixtures')
+    return false
+  end
+  return true
+end
+
+function pda_ops.tick(actor, t)
+  local os = orders_state
+  if not (os and battle_at) then return end
+  local dt = t - battle_at
+  local sq1_obj = os.sq1 and alife_object(os.sq1.id)
+  local sq2_obj = os.sq2 and alife_object(os.sq2.id)
+  local enemy_obj = os.enemy_sq and alife_object(os.enemy_sq.id)
+  if os.sq1 then os.sq1.obj = (sq1_obj and not property(sq1_obj, '__gw_released')) and sq1_obj or nil end
+  if os.sq2 then os.sq2.obj = (sq2_obj and not property(sq2_obj, '__gw_released')) and sq2_obj or nil end
+  if os.enemy_sq then os.enemy_sq.obj = (enemy_obj and not property(enemy_obj, '__gw_released')) and enemy_obj or nil end
+
+  if os.kind == 'capture_neutral' then
+    pda_ops.capture_tick(actor, os, t)
+  elseif os.kind == 'commands_matrix' then
+    if os.step == 0 then
+      os.step = 1
+      local ok_def = pda_ops.dispatch_squad(os.sq1.id, os.smart_a, 'defence')
+      record_order_check('pda_defence_order',
+        ok_def and is_order_protected(os.sq1.obj),
+        string.format('accepted=%s assigned=%s gw=%s protected=%s',
+          tostring(ok_def), tostring(property(os.sq1.obj, 'assigned_target_id')),
+          tostring(property(os.sq1.obj, 'gw_order_target')), tostring(is_order_protected(os.sq1.obj))))
+      local ok_auto = execute_order(os.sq1, {id = os.smart_b, obj = os.smart_b_obj}, false)
+      record_order_check('pda_auto_override_blocked',
+        (not ok_auto) and property(os.sq1.obj, 'assigned_target_id') == os.smart_a,
+        string.format('auto=%s assigned=%s', tostring(ok_auto), tostring(property(os.sq1.obj, 'assigned_target_id'))))
+      os.sq1_start_pos = squad_avg_pos(os.sq1.id)
+
+      local ok_att = pda_ops.dispatch_squad(os.sq2.id, os.enemy_sq.id, 'attack')
+      record_order_check('pda_attack_squad_order',
+        ok_att and is_order_protected(os.sq2.obj),
+        string.format('accepted=%s assigned=%s gw=%s protected=%s',
+          tostring(ok_att), tostring(property(os.sq2.obj, 'assigned_target_id')),
+          tostring(property(os.sq2.obj, 'gw_order_target')), tostring(is_order_protected(os.sq2.obj))))
+
+      pda_ops.dispatch_squad(os.sq2.id, os.sq2.id, 'attack')
+      record_order_check('pda_self_order_rejected',
+        property(os.sq2.obj, 'assigned_target_id') == os.enemy_sq.id,
+        string.format('assigned=%s expected=%s', tostring(property(os.sq2.obj, 'assigned_target_id')), tostring(os.enemy_sq.id)))
+      return
+    end
+    if os.step == 1 and dt >= 15000 then
+      os.step = 2
+      local p1 = squad_avg_pos(os.sq1.id)
+      local d1 = (p1 and os.sq1_start_pos) and math.sqrt(dist2(p1, os.sq1_start_pos)) or 0
+      local arr1 = property(os.sq1.obj, 'smart_id') == os.smart_a and property(os.sq1.obj, 'current_action') == 1
+      record_order_check('pda_defence_march_progress',
+        property(os.sq1.obj, 'assigned_target_id') == os.smart_a and (d1 >= 2.0 or arr1),
+        string.format('disp_m=%.2f arrived=%s assigned=%s', d1, tostring(arr1), tostring(property(os.sq1.obj, 'assigned_target_id'))))
+
+      local ok_cap = pda_ops.dispatch_squad(os.sq1.id, os.smart_b, 'capture')
+      record_order_check('pda_capture_redirect',
+        ok_cap and is_order_protected(os.sq1.obj),
+        string.format('accepted=%s assigned=%s gw=%s protected=%s',
+          tostring(ok_cap), tostring(property(os.sq1.obj, 'assigned_target_id')),
+          tostring(property(os.sq1.obj, 'gw_order_target')), tostring(is_order_protected(os.sq1.obj))))
+
+      local ok_fol = pda_ops.dispatch_squad(os.sq2.id, os.sq1.id, 'follow')
+      local fid = sim_squad and sim_squad.followers and sim_squad.followers[os.sq2.id]
+      local has_beh, beh_n, alive_n = pda_ops.any_member_scheme(os.sq2.obj, 'beh')
+      record_order_check('pda_follow_order',
+        ok_fol and fid == os.sq1.id and has_beh,
+        string.format('accepted=%s follower_of=%s beh=%s/%s', tostring(ok_fol), tostring(fid), tostring(beh_n), tostring(alive_n)))
+      os.sq2_follow_pos0 = squad_avg_pos(os.sq2.id)
+      local p1_now = squad_avg_pos(os.sq1.id)
+      os.sq2_follow_dist0 = (os.sq2_follow_pos0 and p1_now) and math.sqrt(dist2(os.sq2_follow_pos0, p1_now)) or nil
+      return
+    end
+    if os.step == 2 and dt >= 25000 then
+      os.step = 3
+      local fid = sim_squad and sim_squad.followers and sim_squad.followers[os.sq2.id]
+      local p2 = squad_avg_pos(os.sq2.id)
+      local p1 = squad_avg_pos(os.sq1.id)
+      local d_move = (p2 and os.sq2_follow_pos0) and math.sqrt(dist2(p2, os.sq2_follow_pos0)) or 0
+      local sep = (p2 and p1) and math.sqrt(dist2(p2, p1)) or nil
+      local shrank = (os.sq2_follow_dist0 and sep) and (os.sq2_follow_dist0 - sep >= 2.0) or false
+      record_order_check('pda_follow_active_and_moving',
+        fid == os.sq1.id and (d_move >= 2.0 or shrank or (sep ~= nil and sep <= 25.0)),
+        string.format('follower_of=%s disp_m=%.2f sep_m=%s', tostring(fid), d_move, tostring(sep)))
+
+      local ok_can = pda_ops.dispatch_squad(os.sq2.id, os.smart_a, 'defence')
+      local fid_after = sim_squad and sim_squad.followers and sim_squad.followers[os.sq2.id]
+      local still_beh, beh_n, alive_n = pda_ops.any_member_scheme(os.sq2.obj, 'beh')
+      record_order_check('pda_follow_cancel_to_defence',
+        ok_can and fid_after == nil and is_order_protected(os.sq2.obj) and not still_beh,
+        string.format('accepted=%s follower_of=%s beh=%s/%s assigned=%s',
+          tostring(ok_can), tostring(fid_after), tostring(beh_n), tostring(alive_n),
+          tostring(property(os.sq2.obj, 'assigned_target_id'))))
+      os.sq2_after_cancel_pos = squad_avg_pos(os.sq2.id)
+      return
+    end
+    if os.step == 3 and dt >= 33000 then
+      os.step = 4
+      local sec = setup_plan.friendly_faction .. '_sim_squad_advanced'
+      local unp_sq, mb, ma = pda_ops.dispatch_packed_from_smart(os.smart_res_obj, os.smart_b, 'defence', sec, setup_plan.friendly_faction)
+      os.unpacked_id = unp_sq and unp_sq.id or nil
+      os.unpacked_pos0 = os.unpacked_id and squad_avg_pos(os.unpacked_id) or pos(os.smart_res_obj)
+      local prot = unp_sq and is_order_protected(unp_sq) or false
+      local mcount = unp_sq and #squad_members(unp_sq) or 0
+      local srv_n = 0
+      if unp_sq then for _ in unp_sq:squad_members() do srv_n = srv_n + 1 end end
+      record_order_check('pda_packed_reserve_unpack',
+        unp_sq ~= nil and ma == mb - 1 and property(unp_sq, 'assigned_target_id') == os.smart_b and
+          property(unp_sq, 'gw_order_target') == os.smart_b and prot and srv_n > 0,
+        string.format('sq=%s meta=%s->%s assigned=%s protected=%s srv_members=%s online=%s',
+          tostring(os.unpacked_id), tostring(mb), tostring(ma),
+          tostring(unp_sq and property(unp_sq, 'assigned_target_id')), tostring(prot), tostring(srv_n), tostring(mcount)))
+      return
+    end
+    if os.step == 4 and dt >= 48000 then
+      os.step = 5
+      local p2 = squad_avg_pos(os.sq2.id)
+      local d2 = (p2 and os.sq2_after_cancel_pos) and math.sqrt(dist2(p2, os.sq2_after_cancel_pos)) or 0
+      local arr2 = property(os.sq2.obj, 'smart_id') == os.smart_a and property(os.sq2.obj, 'current_action') == 1
+      record_order_check('pda_follow_cancel_progress',
+        property(os.sq2.obj, 'assigned_target_id') == os.smart_a and (d2 >= 2.0 or arr2),
+        string.format('disp_m=%.2f arrived=%s assigned=%s', d2, tostring(arr2), tostring(property(os.sq2.obj, 'assigned_target_id'))))
+
+      local u_sq = os.unpacked_id and alife_object(os.unpacked_id)
+      local pu = os.unpacked_id and squad_avg_pos(os.unpacked_id) or nil
+      local du = (pu and os.unpacked_pos0) and math.sqrt(dist2(pu, os.unpacked_pos0)) or 0
+      local arru = u_sq and property(u_sq, 'smart_id') == os.smart_b and property(u_sq, 'current_action') == 1 or false
+      local online_u = pda_ops.live_online_count(u_sq)
+      record_order_check('pda_packed_reserve_online_progress',
+        u_sq ~= nil and online_u > 0 and property(u_sq, 'assigned_target_id') == os.smart_b and (du >= 2.0 or arru),
+        string.format('sq=%s online=%s disp_m=%.2f arrived=%s assigned=%s',
+          tostring(os.unpacked_id), tostring(online_u), du, tostring(arru), tostring(u_sq and property(u_sq, 'assigned_target_id'))))
+      return
+    end
+  elseif os.kind == 'midcombat_redirect' then
+    if os.step == 0 then
+      os.step = 1
+      local ok_att = pda_ops.dispatch_squad(os.sq1.id, os.enemy_sq.id, 'attack')
+      record_order_check('midcombat_initial_attack',
+        ok_att and is_order_protected(os.sq1.obj),
+        string.format('accepted=%s assigned=%s', tostring(ok_att), tostring(property(os.sq1.obj, 'assigned_target_id'))))
+      return
+    end
+    if os.step == 1 and ((rounds >= 3 and selected_opponent_hits >= 1) or dt >= 45000) then
+      os.step = 2
+      local alive_n = pda_ops.live_online_count(os.sq1.obj)
+      os.enemy_at_redirect = os.enemy_sq.obj and pda_ops.live_online_count(os.enemy_sq.obj) or 0
+      record_order_check('combat_started_before_redirect',
+        rounds > 0 and selected_opponent_hits > 0 and alive_n > 0 and os.enemy_at_redirect >= 1,
+        string.format('rounds=%s hits=%s alive=%s enemy=%s dt=%s',
+          tostring(rounds), tostring(selected_opponent_hits), tostring(alive_n), tostring(os.enemy_at_redirect), tostring(dt)))
+      local p_now = squad_avg_pos(os.sq1.id)
+      local p_red = pos(os.smart_b_obj)
+      os.redirect_at = t
+      os.d0_redirect = (p_now and p_red) and math.sqrt(dist2(p_now, p_red)) or nil
+      local ok_red = pda_ops.dispatch_squad(os.sq1.id, os.smart_b, 'defence')
+      record_order_check('midcombat_redirect_accepted',
+        ok_red and is_order_protected(os.sq1.obj),
+        string.format('accepted=%s assigned=%s gw=%s protected=%s d0=%.2f',
+          tostring(ok_red), tostring(property(os.sq1.obj, 'assigned_target_id')),
+          tostring(property(os.sq1.obj, 'gw_order_target')), tostring(is_order_protected(os.sq1.obj)),
+          os.d0_redirect or -1))
+      local ok_auto = execute_order(os.sq1, {id = os.enemy_sq.id, obj = os.enemy_sq.obj}, false)
+      record_order_check('midcombat_redirect_auto_blocked',
+        (not ok_auto) and property(os.sq1.obj, 'assigned_target_id') == os.smart_b,
+        string.format('auto=%s assigned=%s', tostring(ok_auto), tostring(property(os.sq1.obj, 'assigned_target_id'))))
+      return
+    end
+    if os.step == 2 and os.redirect_at and dt >= cfg.duration_ms - 2500 then
+      os.step = 3
+      local alive_n = pda_ops.live_online_count(os.sq1.obj)
+      local enemy_n = os.enemy_sq.obj and pda_ops.live_online_count(os.enemy_sq.obj) or 0
+      local p_end = squad_avg_pos(os.sq1.id)
+      local p_red = pos(os.smart_b_obj)
+      local d_end = (p_end and p_red) and math.sqrt(dist2(p_end, p_red)) or nil
+      local delta = (os.d0_redirect and d_end) and (os.d0_redirect - d_end) or 0
+      local arr = property(os.sq1.obj, 'smart_id') == os.smart_b and property(os.sq1.obj, 'current_action') == 1
+      local roles_s = {}
+      if os.sq1.obj and gw_squad_combat and gw_squad_combat.get_role then
+        for m in os.sq1.obj:squad_members() do
+          if lookup(m.id) then roles_s[#roles_s + 1] = tostring(m.id) .. ':' .. tostring(gw_squad_combat.get_role(m.id)) end
+        end
+      end
+      record_order_check('midcombat_regroup_toward_redirect',
+        alive_n > 0 and property(os.sq1.obj, 'assigned_target_id') == os.smart_b and
+          (arr or (d_end ~= nil and d_end <= 30.0) or delta >= 15.0),
+        string.format('alive=%s enemy=%s d0=%.2f d_end=%.2f delta=%.2f arrived=%s assigned=%s roles=[%s]',
+          tostring(alive_n), tostring(enemy_n), os.d0_redirect or -1, d_end or -1, delta, tostring(arr),
+          tostring(property(os.sq1.obj, 'assigned_target_id')), table.concat(roles_s, ',')))
+      return
+    end
+  elseif os.kind == 'packed_reinforce_under_fire' then
+    if os.step == 0 then
+      os.step = 1
+      local ok_v = pda_ops.dispatch_squad(os.sq1.id, os.enemy_sq.id, 'attack')
+      record_order_check('vanguard_attack_order',
+        ok_v and is_order_protected(os.sq1.obj),
+        string.format('accepted=%s assigned=%s', tostring(ok_v), tostring(property(os.sq1.obj, 'assigned_target_id'))))
+      return
+    end
+  elseif os.kind == 'follow_to_assault' then
+    if os.step == 0 then
+      os.step = 1
+      local ok_lead = pda_ops.dispatch_squad(os.sq1.id, os.defenders[1].id, 'attack')
+      local ok_fol = pda_ops.dispatch_squad(os.sq2.id, os.sq1.id, 'follow')
+      local fid = sim_squad and sim_squad.followers and sim_squad.followers[os.sq2.id]
+      record_order_check('wingman_follow_started',
+        ok_lead and ok_fol and fid == os.sq1.id and property(os.sq2.obj, 'assigned_target_id') == os.sq1.id,
+        string.format('lead=%s fol=%s follower_of=%s assigned=%s',
+          tostring(ok_lead), tostring(ok_fol), tostring(fid), tostring(property(os.sq2.obj, 'assigned_target_id'))))
+      return
+    end
+    if os.step == 1 and dt >= 2500 then
+      os.step = 2
+      local tgt = os.defenders[2] or os.defenders[1]
+      local tgt_obj = tgt and alife_object(tgt.id)
+      if not (tgt_obj and pda_ops.live_online_count(tgt_obj) > 0) then tgt = os.defenders[1] end
+      local ok_assault = pda_ops.dispatch_squad(os.sq2.id, tgt.id, 'attack')
+      local fid_after = sim_squad and sim_squad.followers and sim_squad.followers[os.sq2.id]
+      local still_beh, beh_n, alive_n = pda_ops.any_member_scheme(os.sq2.obj, 'beh')
+      record_order_check('wingman_follow_to_assault',
+        ok_assault and fid_after == nil and is_order_protected(os.sq2.obj) and not still_beh,
+        string.format('accepted=%s target=%s follower_of=%s beh=%s/%s',
+          tostring(ok_assault), tostring(tgt.id), tostring(fid_after), tostring(beh_n), tostring(alive_n)))
+      return
+    end
+  elseif os.kind == 'op_4v2_redirect' then
+    if os.step == 0 then
+      os.step = 1
+      os.sq_pos0, os.sq_engaged = {}, {}
+      local ok_all = true
+      for i = 1, 4 do
+        local sq = os.squads[i]
+        os.sq_pos0[i] = squad_avg_pos(sq.id)
+        local ok_o = pda_ops.dispatch_squad(sq.id, os.smart_a, 'attack')
+        local obj = alife_object(sq.id)
+        ok_all = ok_all and ok_o and is_order_protected(obj)
+      end
+      record_order_check('op4v2_all_4_ordered', ok_all, '4 squads dispatched attack on anchor')
+      return
+    end
+    local pa = pos(os.smart_a_obj)
+    for i = 1, 3 do
+      local p = squad_avg_pos(os.squads[i].id)
+      local obj = alife_object(os.squads[i].id)
+      if p and pa and dist2(p, pa) <= 60 * 60 then os.sq_engaged[i] = true end
+      if obj and pda_ops.live_online_count(obj) > 0 and gw_squad_combat and gw_squad_combat.combat_active then
+        for m in obj:squad_members() do
+          local m_npc = lookup(m.id)
+          if m_npc and gw_squad_combat.combat_active(m_npc) then
+            os.sq_engaged[i] = true
+            break
+          end
+        end
+      end
+    end
+    if os.step == 1 and dt >= 6000 then
+      os.step = 2
+      local sq4 = alife_object(os.squads[4].id)
+      local p4 = squad_avg_pos(os.squads[4].id)
+      local pb = pos(os.smart_b_obj)
+      os.sq4_d0 = (p4 and pb) and math.sqrt(dist2(p4, pb)) or nil
+      local ok_red = pda_ops.dispatch_squad(os.squads[4].id, os.smart_b, 'defence')
+      sq4 = alife_object(os.squads[4].id)
+      local kept_3 = true
+      for i = 1, 3 do
+        local s_i = alife_object(os.squads[i].id)
+        local t_i = s_i and property(s_i, 'assigned_target_id')
+        if t_i ~= os.smart_a and not (t_i and squads[t_i]) then kept_3 = false end
+      end
+      record_order_check('op4v2_sq4_redirected_midmarch',
+        ok_red and property(sq4, 'assigned_target_id') == os.smart_b and is_order_protected(sq4) and kept_3,
+        string.format('ok=%s sq4_tgt=%s kept_3=%s d0=%.2f',
+          tostring(ok_red), tostring(property(sq4, 'assigned_target_id')), tostring(kept_3), os.sq4_d0 or -1))
+      return
+    end
+    if os.step == 2 then
+      local sq4 = alife_object(os.squads[4].id)
+      local arr4_now = sq4 ~= nil and property(sq4, 'smart_id') == os.smart_b and property(sq4, 'current_action') == 1
+      if arr4_now then os.sq4_arrived = true end
+      if dt >= cfg.duration_ms - 3000 then
+        os.step = 3
+        local p4 = squad_avg_pos(os.squads[4].id)
+        local pb = pos(os.smart_b_obj)
+        local d_end = (p4 and pb) and math.sqrt(dist2(p4, pb)) or nil
+        local arr4 = arr4_now or (os.sq4_arrived == true)
+        local delta4 = (os.sq4_d0 and d_end) and (os.sq4_d0 - d_end) or 0
+        record_order_check('op4v2_sq4_progressed_to_redirect',
+          sq4 ~= nil and pda_ops.live_online_count(sq4) > 0 and
+            (property(sq4, 'assigned_target_id') == os.smart_b or arr4) and
+            (arr4 or (d_end ~= nil and d_end <= 35) or delta4 >= 15),
+          string.format('d0=%.2f d_end=%.2f delta=%.2f arrived=%s tgt=%s',
+            os.sq4_d0 or -1, d_end or -1, delta4, tostring(arr4), tostring(sq4 and property(sq4, 'assigned_target_id'))))
+        local eng_ok = true
+        local parts = {}
+        for i = 1, 3 do
+          local s_i = alife_object(os.squads[i].id)
+          local p_i = squad_avg_pos(os.squads[i].id)
+          local moved = (p_i and os.sq_pos0[i]) and math.sqrt(dist2(p_i, os.sq_pos0[i])) or 0
+          local t_i = s_i and property(s_i, 'assigned_target_id')
+          local t_obj = t_i and alife_object(t_i)
+          local bad_dead_tgt = t_i and (not t_obj or (IsSquad(t_obj) and gw_squad_roster and gw_squad_roster.count(t_obj) == 0))
+          if bad_dead_tgt or not (os.sq_engaged[i] or moved >= 15) then eng_ok = false end
+          parts[#parts + 1] = string.format('sq%d(mv=%.1f,eng=%s,tgt=%s)', i, moved, tostring(os.sq_engaged[i] == true), tostring(t_i))
+        end
+        record_order_check('op4v2_remaining_3_engaged', eng_ok, table.concat(parts, ' '))
+      end
+      return
+    end
+  elseif os.kind == 'op_5v2_mass' then
+    local pa = pos(os.smart_a_obj)
+    if os.step == 0 then
+      os.step = 1
+      os.sq_pos0, os.sq_in_zone, os.sq_max_disp, os.sq_min_d_pa = {}, {}, {}, {}
+      local t0 = now()
+      local ok1 = true
+      for i = 1, 3 do
+        local sq = os.squads[i]
+        os.sq_pos0[i] = squad_avg_pos(sq.id)
+        os.sq_max_disp[i] = 0
+        if pa and os.sq_pos0[i] then
+          local dp0 = math.sqrt(dist2(os.sq_pos0[i], pa))
+          os.sq_min_d_pa[i] = dp0
+          if dp0 <= 65 then os.sq_in_zone[i] = true end
+        end
+        local ok_o = pda_ops.dispatch_squad(sq.id, os.smart_a, 'attack')
+        ok1 = ok1 and ok_o and is_order_protected(alife_object(sq.id))
+      end
+      record_order_check('op5v2_wave1_3squads_ordered', ok1, string.format('dispatch_ms=%d', now() - t0))
+      return
+    end
+    if os.step == 1 and dt >= 4000 then
+      os.step = 2
+      local t0 = now()
+      local ok2 = true
+      for i = 4, 5 do
+        local sq = os.squads[i]
+        os.sq_pos0[i] = squad_avg_pos(sq.id)
+        os.sq_max_disp[i] = 0
+        if pa and os.sq_pos0[i] then
+          local dp0 = math.sqrt(dist2(os.sq_pos0[i], pa))
+          os.sq_min_d_pa[i] = dp0
+          if dp0 <= 65 then os.sq_in_zone[i] = true end
+        end
+        local ok_o = pda_ops.dispatch_squad(sq.id, os.smart_a, 'attack')
+        ok2 = ok2 and ok_o and is_order_protected(alife_object(sq.id))
+      end
+      record_order_check('op5v2_wave2_2squads_ordered', ok2, string.format('dispatch_ms=%d', now() - t0))
+      return
+    end
+    for i = 1, 5 do
+      if os.sq_pos0[i] then
+        local p = squad_avg_pos(os.squads[i].id)
+        if p then
+          local d = math.sqrt(dist2(p, os.sq_pos0[i]))
+          if d > (os.sq_max_disp[i] or 0) then os.sq_max_disp[i] = d end
+          if pa then
+            local dp = math.sqrt(dist2(p, pa))
+            if not os.sq_min_d_pa[i] or dp < os.sq_min_d_pa[i] then os.sq_min_d_pa[i] = dp end
+            if dp <= 65 then os.sq_in_zone[i] = true end
+          end
+        end
+      end
+    end
+    if os.step == 2 and dt >= cfg.duration_ms - 3000 then
+      os.step = 3
+      local prog_ok, cont_ok = true, true
+      local info_p, info_c = {}, {}
+      for i = 1, 5 do
+        local sq_id = os.squads[i].id
+        local sq = alife_object(sq_id)
+        local p = squad_avg_pos(sq_id)
+        local d_pa = (p and pa) and math.sqrt(dist2(p, pa)) or 999
+        local mv = os.sq_max_disp[i] or 0
+        local best_d_pa = math.min(d_pa, os.sq_min_d_pa and os.sq_min_d_pa[i] or 999)
+        if mv < 10 and best_d_pa > 55 and not os.sq_in_zone[i] then prog_ok = false end
+        local released = not sq or property(sq, '__gw_released') == true
+        local alive_m = sq and pda_ops.live_online_count(sq) or 0
+        local tgt = sq and property(sq, 'assigned_target_id')
+        local t_obj = tgt and alife_object(tgt)
+        local dead_tgt = tgt and (not t_obj or property(t_obj, '__gw_released') == true or
+          (IsSquad(t_obj) and gw_squad_roster and gw_squad_roster.count(t_obj) == 0))
+        if (alive_m > 0 and released) or dead_tgt then cont_ok = false end
+        info_p[#info_p + 1] = string.format('sq%d(mv=%.1f,z=%s,best_d=%.1f,d=%.1f)', i, mv, tostring(os.sq_in_zone[i] == true), best_d_pa, d_pa)
+        info_c[#info_c + 1] = string.format('sq%d(alive=%d,rel=%s,tgt=%s)', i, alive_m, tostring(released), tostring(tgt))
+      end
+      record_order_check('op5v2_all_5_accounted_and_progressed', prog_ok, table.concat(info_p, ' '))
+      record_order_check('op5v2_c11_overcapacity_continuity_and_clean_targets', cont_ok,
+        string.format('%s owner=%s max_dt=%s over50=%s', table.concat(info_c, ' '),
+          tostring(property(os.smart_a_obj, 'owning_faction')),
+          tostring(pda_ops.frame_stats and pda_ops.frame_stats.max_dt),
+          tostring(pda_ops.frame_stats and pda_ops.frame_stats.over_50)))
+      return
+    end
+  elseif os.kind == 'gate_assault' then
+    if os.step == 0 then
+      os.step = 1
+      local accepted = 0
+      for _, sq in ipairs(os.squads) do
+        if pda_ops.dispatch_squad(sq.id, os.smart_a, 'attack') and is_order_protected(alife_object(sq.id)) then
+          accepted = accepted + 1
+        end
+      end
+      record_order_check('gate_assault_orders_accepted', accepted == #os.squads,
+        string.format('%d/%d squads accepted the PDA attack order', accepted, #os.squads))
+    end
+  elseif os.kind == 'single_gate_queue' then
+    local regs = active_fixture() and active_fixture().regions
+    if os.step == 0 then
+      os.step = 1
+      os.gate_ms, os.yard_ms, os.sq_pos0 = {}, {}, {}
+      local ok_all = true
+      for i = 1, 3 do
+        local sq = os.squads[i]
+        os.sq_pos0[i] = squad_avg_pos(sq.id)
+        local ok_o = pda_ops.dispatch_squad(sq.id, os.smart_a, 'attack')
+        ok_all = ok_all and ok_o and is_order_protected(alife_object(sq.id))
+      end
+      record_order_check('single_gate_all_3_ordered', ok_all, '3 queued squads dispatched attack via north gate')
+      return
+    end
+    if regs then
+      for i = 1, 3 do
+        local sq = alife_object(os.squads[i].id)
+        if sq then
+          for m in sq:squad_members() do
+            local npc = m and lookup(m.id)
+            local mp = npc and call(npc, 'alive') == true and pos(npc)
+            if mp then
+              if regs.north_gate and not os.gate_ms[i] and in_box(mp, regs.north_gate) then os.gate_ms[i] = dt end
+              if regs.warehouse_yard and not os.yard_ms[i] and in_box(mp, regs.warehouse_yard) then os.yard_ms[i] = dt end
+            end
+          end
+        end
+      end
+    end
+    if os.step == 1 and dt >= cfg.duration_ms - 3000 then
+      os.step = 2
+      local g_cnt, y_cnt, parts = 0, 0, {}
+      local sq3_ok = false
+      for i = 1, 3 do
+        if os.gate_ms[i] then g_cnt = g_cnt + 1 end
+        if os.yard_ms[i] then y_cnt = y_cnt + 1 end
+        local p = squad_avg_pos(os.squads[i].id)
+        local mv = (p and os.sq_pos0[i]) and math.sqrt(dist2(p, os.sq_pos0[i])) or 0
+        if i == 3 and (os.gate_ms[i] or os.yard_ms[i] or mv >= 8) then sq3_ok = true end
+        parts[#parts + 1] = string.format('sq%d(gate=%s,yard=%s,mv=%.1f)', i, tostring(os.gate_ms[i]), tostring(os.yard_ms[i]), mv)
+      end
+      record_order_check('single_gate_queue_progressed',
+        g_cnt >= 2 and y_cnt >= 2 and sq3_ok,
+        table.concat(parts, ' '))
+      return
+    end
+  elseif os.kind == 'saveload_midbattle' then
+    if os.step == 0 then
+      os.step = 1
+      local ok1 = pda_ops.dispatch_squad(os.sq1.id, os.enemy_sq.id, 'attack')
+      local ok2 = pda_ops.dispatch_squad(os.sq2.id, os.smart_b, 'defence')
+      local sec = setup_plan.friendly_faction .. '_sim_squad_advanced'
+      local unp_sq, mb, ma = pda_ops.dispatch_packed_from_smart(os.smart_res_obj, os.smart_b, 'defence', sec, setup_plan.friendly_faction)
+      os.unpacked_id = unp_sq and unp_sq.id or nil
+      os.meta_after = ma
+      os.dead_ids = {}
+      record_order_check('saveload_boot1_orders_dispatched',
+        ok1 and ok2 and unp_sq ~= nil and ma == mb - 1 and property(unp_sq, 'assigned_target_id') == os.smart_b,
+        string.format('sq1=%s sq2=%s unp=%s meta=%s->%s', tostring(ok1), tostring(ok2), tostring(os.unpacked_id), tostring(mb), tostring(ma)))
+      return
+    end
+    for tid, rec in pairs(tracked) do
+      local lo = lookup(tid)
+      local se_o = alife_object(tid)
+      if lo and call(lo, 'alive') == false and (not se_o or call(se_o, 'alive') == false) then
+        local seen = false
+        for _, did in ipairs(os.dead_ids) do if did == tid then seen = true break end end
+        if not seen then
+          os.dead_ids[#os.dead_ids + 1] = tid
+          if not os.first_dead_at then os.first_dead_at = t end
+        end
+      end
+    end
+    if os.step == 1 and rounds >= 3 and selected_opponent_hits >= 1 and dt >= 10000 and
+        (os.unpacked_id and pda_ops.live_online_count(alife_object(os.unpacked_id)) > 0) then
+      if #os.dead_ids == 0 and dt >= 22000 and not os.forced_kill_done and os.enemy_sq.obj then
+        local atk_npc = nil
+        for m in os.sq1.obj:squad_members() do
+          local o = lookup(m.id)
+          if o and call(o, 'alive') == true then atk_npc = o; break end
+        end
+        for m in os.enemy_sq.obj:squad_members() do
+          local o = lookup(m.id)
+          if o and call(o, 'alive') == true then
+            pcall(function() o:kill(atk_npc or o) end)
+            os.forced_kill_done = true
+            break
+          end
+        end
+        return
+      end
+      if #os.dead_ids >= 1 and os.first_dead_at and (t - os.first_dead_at >= 1000) then
+        os.step = 2
+        os.save_dispatched_at = t
+        local confirmed_dead = {}
+        for tid in pairs(tracked) do
+          local se_o = alife_object(tid)
+          if not se_o or call(se_o, 'alive') == false then
+            confirmed_dead[#confirmed_dead + 1] = tid
+          end
+        end
+        local f_cnt = 0
+        for sid in pairs(SIMBOARD and SIMBOARD.squads or {}) do
+          local sq = alife_object(sid)
+          if sq and IsSquad(sq) and call(sq, 'get_squad_community') == setup_plan.friendly_faction and not property(sq, '__gw_released') then
+            f_cnt = f_cnt + 1
+          end
+        end
+        local tracked_list, squads_list = {}, {}
+        for tid, rec in pairs(tracked) do
+          tracked_list[#tracked_list + 1] = {id = tid, squad_id = rec.squad_id, side = rec.side, name = rec.name}
+        end
+        for sid, srec in pairs(squads) do
+          squads_list[#squads_list + 1] = {id = sid, side = srec.side, name = srec.name}
+        end
+        local snap = {
+          run_id = cfg.run_id, status = 'saved_midbattle',
+          level_id = setup_plan.level_id, smart_a = os.smart_a, smart_b = os.smart_b,
+          reserve_smart_id = os.smart_res, faction = setup_plan.friendly_faction,
+          meta_after = os.meta_after,
+          sq1_id = os.sq1.id, sq2_id = os.sq2.id, unpacked_id = os.unpacked_id,
+          friendly_ids = setup_plan.friendly_ids, defender_ids = setup_plan.defender_ids,
+          dead_npc_ids = confirmed_dead, faction_squads_boot1 = f_cnt,
+          sq2_pos = squad_avg_pos(os.sq2.id), unp_pos = squad_avg_pos(os.unpacked_id),
+          tracked = tracked_list, squads = squads_list,
+          isolation_centers = setup_plan.isolation_centers,
+        }
+        local fj = assert(io.open('saveload-snapshot.json', 'w'))
+        fj:write(json(snap), '\n'); fj:close()
+        local fl = assert(io.open('saveload-snapshot.lua', 'w'))
+        fl:write('return ', to_lua_val(snap), '\n'); fl:close()
+        get_console():execute('save qa_midbattle')
+        return
+      end
+    end
+    if os.step == 2 and t - os.save_dispatched_at >= 2000 then
+      local saves_dir = paths and paths.game_saves:gsub('[/\\]+$', '')
+      local function fsz(ext)
+        local h = saves_dir and io.open(saves_dir .. '/qa_midbattle' .. ext, 'rb')
+        if not h then return 0 end
+        local sz = h:seek('end'); h:close(); return sz or 0
+      end
+      local sz1, sz2 = fsz('.scop'), fsz('.scoc')
+      if sz1 > 0 and sz2 > 0 then
+        if os.pair_sz1 ~= sz1 or os.pair_sz2 ~= sz2 then
+          os.pair_sz1, os.pair_sz2, os.pair_since = sz1, sz2, t
+        elseif t - os.pair_since >= 500 then
+          os.step = 3
+          finalize('EXERCISED', 'boot1_saved_midbattle')
+        end
+      end
+      return
+    end
+  elseif os.kind == 'saveload_boot2' then
+    local snap = os.snap
+    if os.step == 0 then
+      local s2 = alife_object(snap.sq2_id)
+      local uq = alife_object(snap.unpacked_id)
+      local online_ok = s2 and uq and pda_ops.live_online_count(s2) > 0 and pda_ops.live_online_count(uq) > 0 and
+        property(s2, 'current_action') ~= nil and property(uq, 'current_action') ~= nil
+      if not online_ok and now() < os.ready_deadline then return end
+      os.step = 1
+      battle_at = t
+      os.boot2_at = t
+      record_order_check('saveload_boot1_snapshot_valid',
+        snap.run_id == cfg.run_id and #(snap.dead_npc_ids or {}) >= 1 and snap.unpacked_id ~= nil,
+        string.format('dead=%d unp=%s', #(snap.dead_npc_ids or {}), tostring(snap.unpacked_id)))
+      local prot2 = s2 ~= nil and is_order_protected(s2)
+      local protu = uq ~= nil and is_order_protected(uq)
+      local asg2 = s2 and property(s2, 'assigned_target_id')
+      local gw2 = s2 and property(s2, 'gw_order_target')
+      local asgu = uq and property(uq, 'assigned_target_id')
+      local gwu = uq and property(uq, 'gw_order_target')
+      local ord_ok = s2 ~= nil and uq ~= nil and
+        asg2 == snap.smart_b and gw2 == snap.smart_b and prot2 and
+        asgu == snap.smart_b and gwu == snap.smart_b and protu
+      record_order_check('saveload_orders_preserved', ord_ok,
+        string.format('sq2(asg=%s,gw=%s,prot=%s) unp(asg=%s,gw=%s,prot=%s)',
+          tostring(asg2), tostring(gw2), tostring(prot2),
+          tostring(asgu), tostring(gwu), tostring(protu)))
+      local ma_now = sim_garrison_pack and sim_garrison_pack.get_meta_count(snap.reserve_smart_id, snap.faction) or -1
+      local dup_unp = 0
+      for sid in pairs(SIMBOARD and SIMBOARD.squads or {}) do
+        if sid ~= snap.sq1_id and sid ~= snap.sq2_id and sid ~= snap.unpacked_id then
+          local sq = alife_object(sid)
+          if sq and IsSquad(sq) and call(sq, 'get_squad_community') == snap.faction and property(sq, 'gw_order_target') == snap.smart_b then
+            dup_unp = dup_unp + 1
+          end
+        end
+      end
+      record_order_check('saveload_packed_meta_preserved',
+        ma_now == snap.meta_after and uq ~= nil and pda_ops.live_online_count(uq) > 0 and dup_unp == 0,
+        string.format('meta=%s exp=%s unp_alive=%s dups=%d', tostring(ma_now), tostring(snap.meta_after), tostring(uq and pda_ops.live_online_count(uq)), dup_unp))
+      local dead_resurrected, dup_members, f_cnt = 0, 0, 0
+      local seen_members = {}
+      for _, did in ipairs(snap.dead_npc_ids or {}) do
+        local do_obj = alife_object(did)
+        if do_obj and call(do_obj, 'alive') == true then dead_resurrected = dead_resurrected + 1 end
+      end
+      for sid in pairs(SIMBOARD and SIMBOARD.squads or {}) do
+        local sq = alife_object(sid)
+        if sq and IsSquad(sq) and not property(sq, '__gw_released') then
+          if call(sq, 'get_squad_community') == snap.faction then
+            f_cnt = f_cnt + 1
+          end
+          for m in sq:squad_members() do
+            local mid = m and m.id
+            if type(mid) == 'number' then
+              if seen_members[mid] then
+                dup_members = dup_members + 1
+              else
+                seen_members[mid] = sid
+              end
+            end
+          end
+        end
+      end
+      record_order_check('saveload_no_dead_resurrected_or_dups',
+        dead_resurrected == 0 and dup_members == 0 and dup_unp == 0 and s2 ~= nil and uq ~= nil,
+        string.format('resurrected=%d dup_members=%d dup_orders=%d faction_squads=%d (boot1=%s)',
+          dead_resurrected, dup_members, dup_unp, f_cnt, tostring(snap.faction_squads_boot1)))
+      return
+    end
+    if os.step == 1 and (t - os.boot2_at >= 20000 or dt >= cfg.duration_ms - 3000) then
+      os.step = 2
+      local s2 = alife_object(snap.sq2_id)
+      local uq = alife_object(snap.unpacked_id)
+      local p2, pu = squad_avg_pos(snap.sq2_id), squad_avg_pos(snap.unpacked_id)
+      local d2 = (p2 and snap.sq2_pos) and math.sqrt(dist2(p2, snap.sq2_pos)) or 0
+      local du = (pu and snap.unp_pos) and math.sqrt(dist2(pu, snap.unp_pos)) or 0
+      local a2 = s2 and property(s2, 'smart_id') == snap.smart_b and property(s2, 'current_action') == 1
+      local au = uq and property(uq, 'smart_id') == snap.smart_b and property(uq, 'current_action') == 1
+      record_order_check('saveload_postload_progress_completed',
+        (d2 >= 4 or a2) and (du >= 4 or au),
+        string.format('sq2(disp=%.2f,arr=%s) unp(disp=%.2f,arr=%s)', d2, tostring(a2), du, tostring(au)))
+      os.done = true
+      return
+    end
+  elseif os.kind == 'alife_transition' then
+    if os.step == 0 then
+      os.step = 1
+      if os.enemy_sq and os.smart_a_obj then
+        execute_order(os.enemy_sq, {id = os.smart_a, obj = os.smart_a_obj}, false)
+        if os.enemy_sq.obj then
+          os.enemy_sq.obj.current_target_id = os.smart_a
+          os.enemy_sq.obj.current_action = 1
+        end
+      end
+      pda_ops.dispatch_squad(os.sq1.id, os.smart_a, 'attack')
+      os.cmd0_id = call(os.sq1.obj, 'commander_id')
+      os.cmd_kill_at = t + 1500
+      return
+    end
+    if os.step == 1 and t >= os.cmd_kill_at and camera_observed then
+      os.step = 2
+      local cmd_npc = os.cmd0_id and lookup(os.cmd0_id)
+      local killer = nil
+      for m in os.enemy_sq.obj:squad_members() do
+        local o = lookup(m.id); if o and call(o, 'alive') == true then killer = o; break end
+      end
+      if cmd_npc and call(cmd_npc, 'alive') == true then
+        pcall(function() cmd_npc:kill(killer or cmd_npc) end)
+      end
+      os.check_handoff_at = t + 1200
+      return
+    end
+    if os.step == 2 and t >= os.check_handoff_at then
+      os.step = 3
+      local s1 = alife_object(os.sq1.id)
+      local new_cmd = s1 and call(s1, 'commander_id')
+      local cnt1 = s1 and pda_ops.live_online_count(s1) or 0
+      record_order_check('c8_commander_handoff_online',
+        new_cmd ~= nil and new_cmd ~= os.cmd0_id and cnt1 >= 3 and property(s1, 'assigned_target_id') == os.smart_a,
+        string.format('old=%s new=%s alive=%d assigned=%s', tostring(os.cmd0_id), tostring(new_cmd), cnt1, tostring(s1 and property(s1, 'assigned_target_id'))))
+      local fp = setup_plan.far_observer_pos
+      actor:set_actor_position(vector():set(fp.x, fp.y, fp.z))
+      os.moved_far_at = t
+      return
+    end
+    if os.step == 3 then
+      local s1, s2, d1 = alife_object(os.sq1.id), alife_object(os.sq2.id), alife_object(os.enemy_sq.id)
+      local all_off = s2 and not property(s2, 'online') and
+        (not s1 or not property(s1, 'online')) and (not d1 or not property(d1, 'online'))
+      if all_off or t - os.moved_far_at >= 22000 then
+        os.step = 4
+        record_order_check('c6_switched_offline_naturally', all_off == true,
+          string.format('sq2_on=%s sq1_on=%s def_on=%s wait_ms=%d',
+            tostring(s2 and property(s2, 'online')), tostring(s1 and property(s1, 'online')),
+            tostring(d1 and property(d1, 'online')), t - os.moved_far_at))
+        local ok_off = pda_ops.dispatch_squad(os.sq2.id, os.smart_b, 'defence')
+        s2 = alife_object(os.sq2.id)
+        record_order_check('c6_offline_pda_order_accepted',
+          ok_off and s2 ~= nil and property(s2, 'online') == false and
+            property(s2, 'assigned_target_id') == os.smart_b and property(s2, 'gw_order_target') == os.smart_b,
+          string.format('ok=%s on=%s asg=%s gw=%s', tostring(ok_off), tostring(s2 and property(s2, 'online')),
+            tostring(s2 and property(s2, 'assigned_target_id')), tostring(s2 and property(s2, 'gw_order_target'))))
+        os.offline_phase_at = t
+        os.c12_seen_mgr, os.sq1_n0, os.d1_n0 = false, s1 and call(s1, 'npc_count') or 0, d1 and call(d1, 'npc_count') or 0
+      end
+      return
+    end
+    if os.step == 4 then
+      local s1, d1 = alife_object(os.sq1.id), alife_object(os.enemy_sq.id)
+      if (s1 and property(s1, 'sim_combat_manager')) or (d1 and property(d1, 'sim_combat_manager')) or
+          (not s1 or call(s1, 'npc_count') ~= os.sq1_n0) or (not d1 or call(d1, 'npc_count') ~= os.d1_n0) then
+        os.c12_seen_mgr = true
+      end
+      if (os.c12_seen_mgr and t - os.offline_phase_at >= 8000) or t - os.offline_phase_at >= 26000 then
+        os.step = 5
+        local c12_ok = true
+        for _, sq_o in ipairs({s1, d1}) do
+          local mgr = sq_o and property(sq_o, 'sim_combat_manager')
+          if mgr and mgr.disbanded then c12_ok = false end
+        end
+        record_order_check('c12_offline_encounter_consistent', c12_ok and os.c12_seen_mgr,
+          string.format('seen_encounter=%s sq1_n=%s->%s d1_n=%s->%s', tostring(os.c12_seen_mgr),
+            tostring(os.sq1_n0), tostring(s1 and call(s1, 'npc_count')),
+            tostring(os.d1_n0), tostring(d1 and call(d1, 'npc_count'))))
+        local np = setup_plan.placements[1].position
+        actor:set_actor_position(vector():set(np.x, np.y, np.z))
+        if observer_camera then
+          get_console():execute(string.format('demo_set_cam_position %.3f,%.3f,%.3f', observer_camera.x, observer_camera.y, observer_camera.z))
+        end
+        os.return_at = t
+      end
+      return
+    end
+    if os.step == 5 then
+      local s2 = alife_object(os.sq2.id)
+      local online_now = s2 and property(s2, 'online') == true
+      local live_n = s2 and pda_ops.live_online_count(s2) or 0
+      local roster_n = s2 and gw_squad_roster and gw_squad_roster.count(s2) or 0
+      if (online_now and live_n > 0 and live_n == roster_n) or t - os.return_at >= 18000 then
+        os.step = 6
+        local old_dead_ok = true
+        if os.cmd0_id then
+          local co = alife_object(os.cmd0_id)
+          if co and call(co, 'alive') == true then old_dead_ok = false end
+        end
+        record_order_check('c6_returned_online_first_frame_valid',
+          online_now and live_n > 0 and live_n == roster_n and old_dead_ok and
+            property(s2, 'assigned_target_id') == os.smart_b and property(s2, 'gw_order_target') == os.smart_b and is_order_protected(s2),
+          string.format('on=%s live=%d/%d asg=%s gw=%s cmd0_dead=%s',
+            tostring(online_now), live_n, roster_n, tostring(s2 and property(s2, 'assigned_target_id')),
+            tostring(s2 and property(s2, 'gw_order_target')), tostring(old_dead_ok)))
+        os.return_pos0 = squad_avg_pos(os.sq2.id)
+        os.post_return_at = t
+      end
+      return
+    end
+    if os.step == 6 then
+      local s2 = alife_object(os.sq2.id)
+      local p2 = squad_avg_pos(os.sq2.id)
+      local d2 = (p2 and os.return_pos0) and math.sqrt(dist2(p2, os.return_pos0)) or 0
+      local arr2 = s2 and property(s2, 'smart_id') == os.smart_b and property(s2, 'current_action') == 1
+      local reached2 = arr2 or (os.smart_b_obj ~= nil and s2 ~= nil and call(os.smart_b_obj, 'am_i_reached', s2) == true)
+      if ((d2 >= 3 or reached2) and t - os.post_return_at >= 6000) or t - os.post_return_at >= 20000 or dt >= cfg.duration_ms - 2500 then
+        os.step = 7
+        record_order_check('c6_post_return_online_progress',
+          property(s2, 'assigned_target_id') == os.smart_b and (d2 >= 2 or reached2),
+          string.format('disp=%.2f arrived=%s reached=%s assigned=%s', d2, tostring(arr2), tostring(reached2), tostring(s2 and property(s2, 'assigned_target_id'))))
+        os.done = true
+      end
+      return
+    end
+  elseif os.kind == 'perception_lane_ammo' then
+    local function first_n_members(sq_e, n)
+      local res = {}
+      for m in sq_e.obj:squad_members() do
+        local o = lookup(m.id); if o and call(o, 'alive') == true then res[#res + 1] = o end
+      end
+      table.sort(res, function(x, y) return object_id(x) < object_id(y) end)
+      return res[1], res[2]
+    end
+    local function place_npc(npc, vid, lock_move)
+      local p = utils.level_vertex_position(vid)
+      if p and npc then
+        npc:set_npc_position(p)
+        if lock_move then
+          npc:set_dest_level_vertex_id(vid)
+          npc:set_movement_type(move.stand)
+        end
+      end
+      return p and {x = p.x, y = p.y, z = p.z} or nil
+    end
+    if os.step == 0 then
+      os.step = 1
+      os.atk1, os.atk2 = first_n_members(os.sq1, 2)
+      os.def1 = first_n_members(os.enemy_sq, 1)
+      if not (os.atk1 and os.atk2 and os.def1) then finalize('INCONCLUSIVE', 'micro_missing_members'); return end
+      pda_ops.dispatch_squad(os.sq1.id, os.enemy_sq.id, 'attack')
+      place_npc(os.atk1, 113208, true)
+      place_npc(os.atk2, 113215, true)
+      local hp = place_npc(os.def1, 95160, true)
+      if setup_plan.hold_spawn_by_squad and setup_plan.hold_spawn_by_squad[os.enemy_sq.id] then
+        setup_plan.hold_spawn_by_squad[os.enemy_sq.id] = {vertex = 95160, pos = hp}
+      end
+      os.phase_at = t
+      os.saw_wall = call(os.atk1, 'see', os.def1) == true
+      local wpn = call(os.atk1, 'active_item')
+      local wsec = wpn and call(wpn, 'section')
+      local ini = system_ini()
+      local aclass = wsec and ini and ini:r_string_ex(wsec, 'ammo_class')
+      local ammo_sec = aclass and aclass:match('([^,%s]+)')
+      if ammo_sec and alife() then
+        pcall(function() alife():create(ammo_sec, os.atk1:position(), os.atk1:level_vertex_id(), os.atk1:game_vertex_id(), object_id(os.atk1)) end)
+      end
+      return
+    end
+    local atk1, atk2, def1 = os.atk1, os.atk2, os.def1
+    if os.step <= 5 then
+      for _, u in ipairs({atk1, atk2, def1}) do
+        if u and call(u, 'alive') == true and (property(u, 'health') or 1) < 0.85 then pcall(function() u:set_health_ex(1.0) end) end
+      end
+    end
+    if os.step == 1 then
+      if not os.moved_door and t - os.phase_at >= 1200 then
+        os.saw_wall = os.saw_wall or (call(atk1, 'see', def1) == true)
+        os.moved_door = true
+        os.door_pos = place_npc(def1, 108161, true)
+        place_npc(atk1, 113208, true)
+        place_npc(atk2, 113215, true)
+        if setup_plan.hold_spawn_by_squad and setup_plan.hold_spawn_by_squad[os.enemy_sq.id] then
+          setup_plan.hold_spawn_by_squad[os.enemy_sq.id] = {vertex = 108161, pos = os.door_pos}
+        end
+        pcall(function() atk1:make_object_visible_somewhen(def1) end)
+        os.door_at = t
+      elseif os.moved_door then
+        place_npc(def1, 108161, true)
+        local sees = call(atk1, 'see', def1) == true
+        local be_id = object_id(call(atk1, 'best_enemy'))
+        if (sees and be_id == object_id(def1)) or t - os.door_at >= 6000 then
+          os.step = 2
+          os.seen_pos = pos(def1)
+          record_order_check('a2_sound_vs_confirmed_hit',
+            (not os.saw_wall) and sees and be_id == object_id(def1),
+            string.format('wall_see=%s door_see=%s best_enemy=%s def=%s',
+              tostring(os.saw_wall), tostring(sees), tostring(be_id), tostring(object_id(def1))))
+          local p95 = place_npc(def1, 95160, true)
+          if setup_plan.hold_spawn_by_squad and setup_plan.hold_spawn_by_squad[os.enemy_sq.id] then
+            setup_plan.hold_spawn_by_squad[os.enemy_sq.id] = {vertex = 95160, pos = p95}
+          end
+          os.a1_sub = 0
+          os.a1_at = t
+        end
+      end
+      return
+    end
+    if os.step == 2 then
+      place_npc(atk1, 113208, true)
+      place_npc(atk2, 113215, true)
+      if os.a1_sub == 0 then
+        place_npc(def1, 95160, true)
+        if ((not call(atk1, 'see', def1)) and t - os.a1_at >= 450) or t - os.a1_at >= 2500 then
+          local kp0 = gw_squad_tactics and gw_squad_tactics.known_position and gw_squad_tactics.known_position(atk1, def1, t, nil, 30000)
+          if not kp0 then pcall(function() kp0 = atk1:memory_position(def1) end) end
+          os.last_los_pos = kp0 and {x = kp0.x, y = kp0.y, z = kp0.z} or os.seen_pos
+          os.hidden_pos = place_npc(def1, 92141, true)
+          if setup_plan.hold_spawn_by_squad and setup_plan.hold_spawn_by_squad[os.enemy_sq.id] then
+            setup_plan.hold_spawn_by_squad[os.enemy_sq.id] = {vertex = 92141, pos = os.hidden_pos}
+          end
+          os.a1_sub = 1
+          os.a1_hid_at = t
+          os.saw_after_hide = false
+        end
+        return
+      end
+      place_npc(def1, 92141, true)
+      if call(atk1, 'see', def1) == true then os.saw_after_hide = true end
+      if t - os.a1_hid_at < 2200 then return end
+      os.step = 3
+      local kp_u = gw_squad_tactics and gw_squad_tactics.known_position and gw_squad_tactics.known_position(atk1, def1, t, nil, 30000)
+      if not kp_u then pcall(function() kp_u = atk1:memory_position(def1) end) end
+      local kp = kp_u and {x = kp_u.x, y = kp_u.y, z = kp_u.z} or nil
+      local d_last = (kp and os.last_los_pos) and math.sqrt(dist2(kp, os.last_los_pos)) or 999
+      local d_hid = (kp and os.hidden_pos) and math.sqrt(dist2(kp, os.hidden_pos)) or 0
+      record_order_check('a1_los_loss_no_wallhack',
+        (not os.saw_after_hide) and d_last <= 3.0 and d_hid >= 10.0,
+        string.format('sees_hidden=%s d_to_last_los=%.2f d_to_hidden=%.2f', tostring(os.saw_after_hide), d_last, d_hid))
+      os.door_pos = place_npc(def1, 108161, true)
+      if setup_plan.hold_spawn_by_squad and setup_plan.hold_spawn_by_squad[os.enemy_sq.id] then
+        setup_plan.hold_spawn_by_squad[os.enemy_sq.id] = {vertex = 108161, pos = os.door_pos}
+      end
+      place_npc(atk1, 113208, true)
+      place_npc(atk2, 110707, true)
+      pcall(function() atk1:make_object_visible_somewhen(def1) end)
+      os.a3_hold_at = t
+      os.hold_unsafe = false
+      return
+    end
+    if os.step == 3 then
+      place_npc(def1, 108161, true)
+      place_npc(atk1, 113208, true)
+      place_npc(atk2, 110707, true)
+      local dp = pos(def1)
+      if dp and gw_squad_tactics and gw_squad_tactics.safe_lane then
+        local sl = gw_squad_tactics.safe_lane(atk1, vector():set(dp.x, dp.y, dp.z), t)
+        if sl == false then os.hold_unsafe = true end
+      end
+      if t - os.a3_hold_at >= 2000 then
+        os.step = 4
+        record_order_check('a3_hold_fire_when_ally_in_lane',
+          os.hold_unsafe and same_side_hits == 0,
+          string.format('unsafe_detected=%s ff=%d', tostring(os.hold_unsafe), same_side_hits))
+        place_npc(atk2, 113215, true)
+        os.a3_clear_at = t
+        os.a3_rounds0 = rounds
+        os.clear_safe = false
+      end
+      return
+    end
+    if os.step == 4 then
+      place_npc(def1, 108161, true)
+      place_npc(atk2, 113215, true)
+      local dp = pos(def1)
+      if dp and gw_squad_tactics and gw_squad_tactics.safe_lane then
+        if gw_squad_tactics.safe_lane(atk1, vector():set(dp.x, dp.y, dp.z), t) == true then os.clear_safe = true end
+      end
+      if (os.clear_safe and rounds > os.a3_rounds0) or t - os.a3_clear_at >= 10000 then
+        os.step = 5
+        record_order_check('a3_resume_fire_when_lane_clear',
+          os.clear_safe and rounds > os.a3_rounds0 and same_side_hits == 0,
+          string.format('safe_clear=%s delta_rounds=%d ff=%d', tostring(os.clear_safe), rounds - os.a3_rounds0, same_side_hits))
+        local wpn = call(atk1, 'active_item')
+        if wpn and type(wpn.set_ammo_elapsed) == 'function' then
+          pcall(function() wpn:set_ammo_elapsed(0) end)
+        end
+        if call(def1, 'alive') == true then pcall(function() def1:set_health_ex(1.0) end) end
+        os.a8_at = t
+        os.a8_rounds0 = rounds
+        os.a8_reloaded = false
+      end
+      return
+    end
+    if os.step == 5 then
+      local wpn = call(atk1, 'active_item')
+      local ammo = wpn and call(wpn, 'get_ammo_in_magazine') or 0
+      local ws = wpn and call(wpn, 'get_state')
+      if ws == 14 or ammo > 0 then os.a8_reloaded = true end
+      local fired_after = os.a8_reloaded and (rounds > os.a8_rounds0 or not call(def1, 'alive'))
+      if (fired_after and t - os.a8_at >= 2000) or t - os.a8_at >= 14000 then
+        os.step = 6
+        record_order_check('a8_empty_mag_reload_and_resume',
+          os.a8_reloaded and fired_after,
+          string.format('reloaded=%s ammo=%d delta_rounds=%d def_alive=%s',
+            tostring(os.a8_reloaded), ammo, rounds - os.a8_rounds0, tostring(call(def1, 'alive'))))
+        os.done = true
+      end
+      return
+    end
+  elseif os.kind == 'wounded_medic_hostage' then
+    local function sorted_members(sq_e)
+      local res = {}
+      for m in sq_e.obj:squad_members() do
+        local o = lookup(m.id); if o and call(o, 'alive') == true then res[#res + 1] = o end
+      end
+      table.sort(res, function(x, y) return object_id(x) < object_id(y) end)
+      return res
+    end
+    if os.step == 0 then
+      os.step = 1
+      local atks, defs = sorted_members(os.sq1), sorted_members(os.enemy_sq)
+      if #atks < 3 or #defs < 2 then finalize('INCONCLUSIVE', 'wounded_micro_missing_members'); return end
+      os.atk_medic1, os.atk_medic2, os.atk_patient = atks[1], atks[2], atks[3]
+      os.def_fighter, os.def_hostage = defs[1], defs[2]
+      os.hostage_id = object_id(os.def_hostage)
+      os.step1_at = t
+      pda_ops.dispatch_squad(os.sq1.id, os.enemy_sq.id, 'attack')
+      local hp = utils.level_vertex_position(106907)
+      if hp then os.def_hostage:set_npc_position(hp) end
+      if xrs_kill_wounded and xrs_kill_wounded.hostage_list then
+        xrs_kill_wounded.hostage_list[os.hostage_id] = setup_plan.anchor_smart_id
+      end
+      set_member_wounded(os.def_hostage, 0.08)
+      local sp = utils.level_vertex_position(92141)
+      if sp then
+        os.atk_patient:set_npc_position(sp)
+        os.atk_patient:set_dest_level_vertex_id(92141)
+        os.atk_patient:set_movement_type(move.stand)
+      end
+      pcall(function() os.atk_patient:invulnerable(true) end)
+      return
+    end
+    if os.step >= 2 and os.atk_patient and call(os.atk_patient, 'alive') == true and IsWounded(os.atk_patient) and
+        (property(os.atk_patient, 'health') or 1) < 0.05 then
+      pcall(function() os.atk_patient:set_health_ex(0.08) end)
+    end
+    if os.def_hostage and call(os.def_hostage, 'alive') == true then
+      if (property(os.def_hostage, 'health') or 1) > 0.2 then set_member_wounded(os.def_hostage, 0.08) end
+      local hp = utils.level_vertex_position(106907)
+      if hp then os.def_hostage:set_npc_position(hp) end
+    end
+    if os.step == 1 then
+      local sp = utils.level_vertex_position(92141)
+      if sp and os.atk_patient and call(os.atk_patient, 'alive') == true then
+        os.atk_patient:set_npc_position(sp)
+        os.atk_patient:set_dest_level_vertex_id(92141)
+        os.atk_patient:set_movement_type(move.stand)
+      end
+      for _, m in ipairs({os.atk_medic1, os.atk_medic2}) do
+        if m and call(m, 'alive') == true and (property(m, 'health') or 1) < 0.65 then
+          pcall(function() m:set_health_ex(1.0) end)
+        end
+      end
+      local df_role_now = gw_squad_combat and gw_squad_combat.get_role and gw_squad_combat.get_role(object_id(os.def_fighter))
+      local def_engaged = df_role_now ~= nil and (t - os.step1_at >= 4000)
+      if def_engaged or (not call(os.def_fighter, 'alive')) or (t - os.step1_at >= 10000) then
+        if call(os.def_fighter, 'alive') == true then
+          pcall(function() os.def_fighter:kill(os.atk_medic1 or os.def_fighter) end)
+        end
+        if os.atk_patient and call(os.atk_patient, 'alive') == true then
+          pcall(function() os.atk_patient:invulnerable(false) end)
+          local pp = utils.level_vertex_position(114481)
+          if pp then os.atk_patient:set_npc_position(pp) end
+          set_member_wounded(os.atk_patient, 0.08)
+        end
+        os.step = 2
+        os.def1_dead_at = t
+      end
+      return
+    end
+    if os.step == 2 then
+      if not os.a7_checked and t - os.def1_dead_at >= 500 then
+        os.a7_checked = true
+        local df_id = object_id(os.def_fighter)
+        local df_role = gw_squad_combat and gw_squad_combat.get_role and gw_squad_combat.get_role(df_id)
+        record_order_check('a7_dead_fighter_releases_role',
+          (not call(os.def_fighter, 'alive')) and df_role == nil,
+          string.format('alive=%s role=%s', tostring(call(os.def_fighter, 'alive')), tostring(df_role)))
+      end
+      local healed = os.atk_patient and call(os.atk_patient, 'alive') == true and not IsWounded(os.atk_patient)
+      if (healed and t - os.def1_dead_at >= 8000) or dt >= cfg.duration_ms - 2500 then
+        os.step = 3
+        record_order_check('b9_medic_heals_wounded_ally', healed == true,
+          string.format('patient_alive=%s wounded=%s', tostring(call(os.atk_patient, 'alive')), tostring(IsWounded(os.atk_patient))))
+        record_order_check('b9_hostage_not_executed',
+          os.def_hostage ~= nil and call(os.def_hostage, 'alive') == true,
+          string.format('hostage_alive=%s', tostring(os.def_hostage and call(os.def_hostage, 'alive'))))
+        os.done = true
+      end
+      return
+    end
+  elseif os.kind == 'marsh_detour_rally' then
+    local regs = active_fixture() and active_fixture().regions
+    local pa = pos(os.smart_a_obj)
+    if os.step == 0 then
+      os.step = 1
+      os.bend_ids, os.arrived_ms, os.init_ids = {}, {}, {}
+      for m in os.sq1.obj:squad_members() do
+        if m and m.id then os.init_ids[#os.init_ids + 1] = m.id end
+      end
+      local ok_o = pda_ops.dispatch_squad(os.sq1.id, os.smart_a, 'attack')
+      record_order_check('marsh_detour_order_accepted',
+        ok_o and is_order_protected(alife_object(os.sq1.id)),
+        string.format('accepted=%s members=%d', tostring(ok_o), #os.init_ids))
+      return
+    end
+    local sq1_now = alife_object(os.sq1.id)
+    local alive_n, arrived_n, stranded_n, min_arr, max_arr = 0, 0, 0, nil, 0
+    if sq1_now then
+      for m in sq1_now:squad_members() do
+        local npc = m and lookup(m.id)
+        local mp = npc and call(npc, 'alive') == true and pos(npc)
+        if mp then
+          alive_n = alive_n + 1
+          if regs and regs.detour_bend and in_box(mp, regs.detour_bend) then
+            os.bend_ids[m.id] = true
+          end
+          local d_pa = pa and math.sqrt(dist2(mp, pa)) or 999
+          if d_pa <= 45.0 or (regs and regs.fish_hutor_zone and in_box(mp, regs.fish_hutor_zone)) then
+            if not os.arrived_ms[m.id] then os.arrived_ms[m.id] = dt end
+          end
+          if os.arrived_ms[m.id] then
+            arrived_n = arrived_n + 1
+            if not min_arr or os.arrived_ms[m.id] < min_arr then min_arr = os.arrived_ms[m.id] end
+            if os.arrived_ms[m.id] > max_arr then max_arr = os.arrived_ms[m.id] end
+          elseif d_pa > 55.0 then
+            stranded_n = stranded_n + 1
+          end
+        end
+      end
+    end
+    if alive_n > 0 and arrived_n == alive_n and not os.all_arrived_ms then
+      os.all_arrived_ms = dt
+    elseif arrived_n < alive_n then
+      os.all_arrived_ms = nil
+    end
+    local ready_early = os.all_arrived_ms ~= nil and (dt - os.all_arrived_ms >= 3500) and rounds > 0 and selected_opponent_hits > 0
+    if os.step == 1 and (ready_early or dt >= cfg.duration_ms - 3000) then
+      os.step = 2
+      local bend_cnt = 0
+      for _ in pairs(os.bend_ids) do bend_cnt = bend_cnt + 1 end
+      record_order_check('marsh_detour_bend_traversed',
+        bend_cnt >= 2,
+        string.format('bend_members=%d init_members=%d', bend_cnt, #os.init_ids))
+      local rally_ok = alive_n >= 1 and arrived_n == alive_n and stranded_n == 0
+      record_order_check('marsh_rally_cohesion_and_last_arrival',
+        rally_ok,
+        string.format('arrived=%d/%d stranded=%d first_ms=%s last_ms=%s',
+          arrived_n, alive_n, stranded_n, tostring(min_arr), tostring(max_arr)))
+      if rounds > 0 and selected_opponent_hits > 0 then os.done = true end
+      return
+    end
+  elseif os.kind == 'underpass_gate_breach' then
+    local function find_gate_binder()
+      local b = db and db.anim_obj_by_name and db.anim_obj_by_name['pas_b400_door_tunnel']
+      if b then return b end
+      for k, v in pairs(db and db.anim_obj_by_name or {}) do
+        if type(k) == 'string' and k:find('door_tunnel', 1, true) then return v end
+      end
+    end
+    if os.step == 0 then
+      os.gate_binder = find_gate_binder()
+      if not os.gate_binder then finalize('INCONCLUSIVE', 'underpass_gate_binder_missing'); return end
+      os.gate_binder.is_idle = true
+      os.gate_binder.anim_time = nil
+      pcall(function() os.gate_binder.object:play_cycle('idle_close', true) end)
+      os.init_ids, os.max_z, os.cleared_gate = {}, {}, {}
+      for m in os.sq1.obj:squad_members() do
+        if m and m.id then os.init_ids[#os.init_ids + 1] = m.id; os.max_z[m.id] = 0 end
+      end
+      local sr = _G.zz_native_battle_qa_setup and _G.zz_native_battle_qa_setup.with_spawn_allowed(function()
+        return alife():create('space_restrictor', vector():set(60.9, 0.38, 173.8), 26266, os.sq1.obj.m_game_vertex_id)
+      end)
+      if not sr then finalize('ERROR', 'underpass_restrictor_create_failed'); return end
+      if stpk_utils and stpk_utils.get_space_restrictor_data then
+        local data = stpk_utils.get_space_restrictor_data(sr)
+        if data then
+          data.restrictor_type = 0
+          data.shapes = {
+            {shtype = 1, v1 = vector():set(120, 0, 0), v2 = vector():set(0, 8, 0), v3 = vector():set(0, 0, 120), offset = vector():set(0, 0, 0)},
+          }
+          stpk_utils.set_space_restrictor_data(data, sr)
+        end
+      end
+      os.gate_sr_id = sr.id
+      os.gate_sr_name = call(sr, 'name')
+      os.step = 0.5
+      os.wait_sr_at = t
+      return
+    end
+    if os.step == 0.5 then
+      local sr_cl = os.gate_sr_id and lookup(os.gate_sr_id)
+      if not sr_cl and t - os.wait_sr_at < 3000 then return end
+      local inacc_ok = false
+      local sq1_init = alife_object(os.sq1.id)
+      if sq1_init then
+        for m in sq1_init:squad_members() do
+          local npc = m and lookup(m.id)
+          if npc and call(npc, 'alive') == true and os.gate_sr_name then
+            pcall(function() npc:add_restrictions(os.gate_sr_name, '') end)
+            if call(npc, 'accessible', 26768) == false and call(npc, 'accessible', 38583) == false then inacc_ok = true end
+            if not os.acc_nearest_z then
+              local nv = call(npc, 'accessible_nearest', utils.level_vertex_position(38583), vector())
+              local np = nv and nv < 4294967295 and utils.level_vertex_position(nv)
+              os.acc_nearest_z = np and np.z or -999
+            end
+          end
+        end
+      end
+      os.closed_inaccessible = inacc_ok
+      pda_ops.dispatch_squad(os.sq1.id, os.enemy_sq.id, 'attack')
+      os.step1_at = t
+      os.step = 1
+      return
+    end
+    local sq1_now = alife_object(os.sq1.id)
+    local alive_n, in_south, z_parts = 0, 0, {}
+    local first_near_gate_at = os.first_near_gate_at
+    if sq1_now then
+      for m in sq1_now:squad_members() do
+        local npc = m and lookup(m.id)
+        local mp = npc and call(npc, 'alive') == true and pos(npc)
+        if mp then
+          alive_n = alive_n + 1
+          if not os.max_z[m.id] or mp.z > os.max_z[m.id] then os.max_z[m.id] = mp.z end
+          if mp.z >= 59.5 then os.cleared_gate[m.id] = true end
+          if mp.z >= 45.2 and mp.z < 54.5 then in_south = in_south + 1 end
+          if mp.z >= 49.0 and not first_near_gate_at then first_near_gate_at = t end
+          z_parts[#z_parts + 1] = string.format('%d:%.2f', m.id, mp.z)
+        end
+      end
+    end
+    os.first_near_gate_at = first_near_gate_at
+    if os.step == 1 then
+      local both_ready = alive_n >= 2 and in_south >= 2
+      local near_timeout = first_near_gate_at ~= nil and (t - first_near_gate_at >= 4200)
+      if both_ready or near_timeout or (t - os.step1_at >= 20000) then
+        os.step = 2
+        local already_open = type(has_alife_info) == 'function' and has_alife_info('pas_b400_tunnel_gates_opened')
+        local max_closed_z = 0
+        for _, mz in pairs(os.max_z) do if mz > max_closed_z then max_closed_z = mz end end
+        record_order_check('underpass_approached_closed_gate',
+          in_south >= 2 and os.closed_inaccessible == true and max_closed_z < 54.5 and not already_open,
+          string.format('in_south=%d/%d closed_inacc=%s acc_nz=%.2f max_z=%.2f open=%s z=[%s]',
+            in_south, alive_n, tostring(os.closed_inaccessible), os.acc_nearest_z or -999, max_closed_z, tostring(already_open), table.concat(z_parts, ',')))
+        pcall(function()
+          if db.actor and type(has_alife_info) == 'function' and not has_alife_info('pas_b400_tunnel_button_pressed') then
+            db.actor:give_info_portion('pas_b400_tunnel_button_pressed')
+          end
+        end)
+        pcall(function() os.gate_binder.object:play_cycle('open_2', true) end)
+        pcall(function()
+          if os.gate_binder.on_start and xr_logic and xr_logic.pick_section_from_condlist then
+            xr_logic.pick_section_from_condlist(db.actor, os.gate_binder.object, os.gate_binder.on_start)
+          end
+        end)
+        os.open_started_at = t
+      end
+      return
+    end
+    if os.step == 2 then
+      local wait_ms = t - os.open_started_at
+      if wait_ms >= 4500 then
+        os.step = 3
+        pcall(function()
+          if os.gate_binder.on_stop and xr_logic and xr_logic.pick_section_from_condlist then
+            xr_logic.pick_section_from_condlist(db.actor, os.gate_binder.object, os.gate_binder.on_stop)
+          end
+        end)
+        local acc_ok = false
+        if sq1_now and os.gate_sr_name then
+          for m in sq1_now:squad_members() do
+            local npc = m and lookup(m.id)
+            if npc and call(npc, 'alive') == true then
+              pcall(function() npc:remove_restrictions(os.gate_sr_name, '') end)
+              if call(npc, 'accessible', 26768) == true then acc_ok = true end
+            end
+          end
+        end
+        local opened_info = type(has_alife_info) == 'function' and has_alife_info('pas_b400_tunnel_gates_opened')
+        record_order_check('underpass_gate_opened_natively',
+          opened_info == true and acc_ok == true,
+          string.format('info=%s open_acc=%s wait_ms=%d', tostring(opened_info), tostring(acc_ok), wait_ms))
+        os.post_open_at = t
+        os.released_enemy = false
+      end
+      return
+    end
+    if os.step == 3 then
+      local passed_cnt, cleared_cnt, stuck_gate = 0, 0, 0
+      for _, mid in ipairs(os.init_ids) do
+        if (os.max_z[mid] or 0) >= 58.0 then passed_cnt = passed_cnt + 1 end
+        if os.cleared_gate[mid] then cleared_cnt = cleared_cnt + 1 end
+        local npc = lookup(mid)
+        local mp = npc and call(npc, 'alive') == true and pos(npc)
+        if mp and mp.z >= 54.7 and mp.z <= 57.6 then stuck_gate = stuck_gate + 1 end
+      end
+      if not os.released_enemy and (passed_cnt >= 2 or t - os.post_open_at >= 10000) then
+        os.released_enemy = true
+        local enemy_live = os.enemy_sq and alife_object(os.enemy_sq.id)
+        if setup_plan.hold_spawn_by_squad and os.enemy_sq then
+          setup_plan.hold_spawn_by_squad[os.enemy_sq.id] = nil
+          if enemy_live then enemy_live.__lock = nil end
+        end
+      end
+      local ready_done = passed_cnt >= 2 and cleared_cnt >= 2 and stuck_gate == 0 and
+        rounds > 0 and selected_opponent_hits > 0 and (t - os.post_open_at >= 5000)
+      if ready_done or dt >= cfg.duration_ms - 3000 then
+        os.step = 4
+        record_order_check('underpass_both_passed_and_cleared_gate',
+          passed_cnt >= 2 and cleared_cnt >= 2 and stuck_gate == 0 and alive_n >= 1,
+          string.format('passed=%d/2 cleared=%d/2 stuck_gate=%d alive=%d z=[%s]',
+            passed_cnt, cleared_cnt, stuck_gate, alive_n, table.concat(z_parts, ',')))
+        if rounds > 0 and selected_opponent_hits > 0 then os.done = true end
+      end
+      return
+    end
+  elseif os.kind == 'bar_alert_continuity' then
+    local function find_barman()
+      local b = type(get_story_object) == 'function' and get_story_object('bar_visitors_barman_stalker_trader')
+      if b then return b end
+      for sid in pairs(SIMBOARD and SIMBOARD.squads or {}) do
+        local sq = alife_object(sid)
+        if sq and IsSquad(sq) and call(sq, 'section_name') == 'bar_visitors_barman_stalker_trader_squad' then
+          for m in sq:squad_members() do
+            local mo = m and lookup(m.id)
+            if mo then return mo end
+          end
+        end
+      end
+    end
+    if os.step == 0 then
+      os.step = 1
+      if os.smart_a_obj then os.smart_a_obj.owning_faction = setup_plan.friendly_faction end
+      pda_ops.dispatch_squad(os.sq1.id, os.smart_a, 'defence')
+      if os.enemy_sq and os.smart_a_obj then
+        execute_order(os.enemy_sq, {id = os.smart_a, obj = os.smart_a_obj}, true)
+      end
+      local bm = find_barman()
+      os.barman_id = bm and object_id(bm) or nil
+      return
+    end
+    local sq1_now = alife_object(os.sq1.id)
+    local enemy_sq_now = os.enemy_sq and alife_object(os.enemy_sq.id)
+    local enemy_alive = (os.enemy_sq and os.enemy_sq.id) and pda_ops.live_online_count(os.enemy_sq.id) or 0
+    if os.step == 1 then
+      local alerted = false
+      if sq1_now then
+        for m in sq1_now:squad_members() do
+          local npc = m and lookup(m.id)
+          if npc and call(npc, 'alive') == true then
+            if call(npc, 'best_enemy') ~= nil or (gw_squad_combat and gw_squad_combat.combat_active and gw_squad_combat.combat_active(npc)) then
+              alerted = true; break
+            end
+          end
+        end
+      end
+      if (alerted or enemy_alive < 2) and rounds > 0 and selected_opponent_hits > 0 then
+        os.step = 2
+        record_order_check('bar_post_alert_triggered', true,
+          string.format('rounds=%d hits=%d enemy_alive=%d', rounds, selected_opponent_hits, enemy_alive))
+      elseif dt >= cfg.duration_ms - 3000 then
+        os.step = 2
+        record_order_check('bar_post_alert_triggered', false,
+          string.format('timeout rounds=%d hits=%d enemy_alive=%d', rounds, selected_opponent_hits, enemy_alive))
+      end
+      return
+    end
+    if os.step == 2 then
+      if enemy_alive == 0 then
+        os.step = 3
+        os.cleared_at = t
+      elseif dt >= 32000 and rounds > 0 and selected_opponent_hits > 0 and enemy_sq_now and not property(enemy_sq_now, '__gw_released') then
+        local killer = nil
+        if sq1_now then
+          for m in sq1_now:squad_members() do
+            local o = lookup(m.id); if o and call(o, 'alive') == true then killer = o; break end
+          end
+        end
+        local kill_ids = {}
+        for m in enemy_sq_now:squad_members() do
+          if m and m.id then kill_ids[#kill_ids + 1] = m.id end
+        end
+        for _, eid in ipairs(kill_ids) do
+          local eo = lookup(eid)
+          if eo and call(eo, 'alive') == true then pcall(function() eo:kill(killer or eo) end) end
+        end
+      end
+      return
+    end
+    if os.step == 3 then
+      local calm_cnt, near_cnt, alive_n = 0, 0, 0
+      local pa = pos(os.smart_a_obj)
+      if sq1_now then
+        for m in sq1_now:squad_members() do
+          local npc = m and lookup(m.id)
+          if npc and call(npc, 'alive') == true then
+            alive_n = alive_n + 1
+            local combat = call(npc, 'best_enemy') ~= nil or
+              (gw_squad_combat and gw_squad_combat.combat_active and gw_squad_combat.combat_active(npc))
+            if not combat then calm_cnt = calm_cnt + 1 end
+            local mp = pos(npc)
+            if mp and pa and math.sqrt(dist2(mp, pa)) <= 35.0 then near_cnt = near_cnt + 1 end
+          end
+        end
+      end
+      local tgt_ok = sq1_now and property(sq1_now, 'assigned_target_id') == os.smart_a
+      local restored = alive_n >= 1 and calm_cnt == alive_n and near_cnt == alive_n and tgt_ok
+      if (restored and t - os.cleared_at >= 4000) or (t - os.cleared_at >= 42000) or (dt >= cfg.duration_ms - 3000) then
+        os.step = 4
+        record_order_check('bar_garrison_restores_post', restored == true,
+          string.format('calm=%d/%d near=%d/%d tgt=%s wait_ms=%d',
+            calm_cnt, alive_n, near_cnt, alive_n, tostring(sq1_now and property(sq1_now, 'assigned_target_id')), t - os.cleared_at))
+        local bm = find_barman()
+        local b_alive = bm ~= nil and call(bm, 'alive') == true
+        local b_hp = bm and property(bm, 'health') or 0
+        local b_rel = bm and call(bm, 'relation', actor)
+        local b_be = bm and call(bm, 'best_enemy')
+        local b_talk = bm and call(bm, 'is_talk_enabled') == true
+        local b_st = bm and db and db.storage and db.storage[object_id(bm)]
+        local b_scheme = b_st and b_st.active_scheme or nil
+        local bm_ok = b_alive and b_hp >= 0.9 and b_rel ~= game_object.enemy and b_be == nil and b_talk and b_scheme ~= nil
+        record_order_check('bar_barman_available_for_trade', bm_ok,
+          string.format('present=%s alive=%s hp=%.2f rel=%s be=%s talk=%s scheme=%s',
+            tostring(bm ~= nil), tostring(b_alive), b_hp, tostring(b_rel),
+            tostring(object_id(b_be)), tostring(b_talk), tostring(b_scheme)))
+        os.done = true
+      end
+      return
+    end
+  elseif os.kind == 'containers_peek_lane' then
+    local function sorted_m(sq_e)
+      local res = {}
+      for m in sq_e.obj:squad_members() do
+        local o = lookup(m.id); if o and call(o, 'alive') == true then res[#res + 1] = o end
+      end
+      table.sort(res, function(x, y) return object_id(x) < object_id(y) end)
+      return res
+    end
+    local function place_npc(npc, vid)
+      local p = utils.level_vertex_position(vid)
+      if p and npc then
+        npc:set_npc_position(p)
+        npc:set_dest_level_vertex_id(vid)
+        npc:set_movement_type(move.stand)
+      end
+      return p and {x = p.x, y = p.y, z = p.z} or nil
+    end
+    local function set_hold(vid, pos_t)
+      if setup_plan.hold_spawn_by_squad and setup_plan.hold_spawn_by_squad[os.enemy_sq.id] then
+        setup_plan.hold_spawn_by_squad[os.enemy_sq.id] = {vertex = vid, pos = pos_t}
+      end
+    end
+    if os.step == 0 then
+      os.step = 1
+      local atks, defs = sorted_m(os.sq1), sorted_m(os.enemy_sq)
+      os.atk1, os.atk2, os.def1 = atks[1], atks[2], defs[1]
+      if not (os.atk1 and os.atk2 and os.def1) then finalize('INCONCLUSIVE', 'containers_missing_members'); return end
+      pda_ops.dispatch_squad(os.sq1.id, os.enemy_sq.id, 'attack')
+      place_npc(os.atk1, 317202)
+      place_npc(os.atk2, 319170)
+      set_hold(293594, place_npc(os.def1, 293594))
+      local wpn = call(os.atk1, 'active_item')
+      local wsec = wpn and call(wpn, 'section')
+      local aclass = wsec and system_ini():r_string_ex(wsec, 'ammo_class')
+      local ammo_sec = aclass and aclass:match('([^,%s]+)')
+      if ammo_sec and alife() then
+        pcall(function() alife():create(ammo_sec, os.atk1:position(), os.atk1:level_vertex_id(), os.atk1:game_vertex_id(), object_id(os.atk1)) end)
+      end
+      os.phase_at = t
+      os.saw_init_hidden = call(os.atk1, 'see', os.def1) == true
+      return
+    end
+    local atk1, atk2, def1 = os.atk1, os.atk2, os.def1
+    if os.step < 5 then
+      for _, u in ipairs({atk1, atk2, def1}) do
+        if u and call(u, 'alive') == true and (property(u, 'health') or 1) < 0.85 then pcall(function() u:set_health_ex(1.0) end) end
+      end
+    end
+    if os.step == 1 then
+      place_npc(atk1, 317202)
+      place_npc(atk2, 319170)
+      if not os.moved_peeka and t - os.phase_at >= 1000 then
+        os.saw_init_hidden = os.saw_init_hidden or (call(atk1, 'see', def1) == true)
+        os.moved_peeka = true
+        os.peeka_pos = place_npc(def1, 298625)
+        set_hold(298625, os.peeka_pos)
+        pcall(function() atk1:make_object_visible_somewhen(def1) end)
+        os.peeka_at = t
+      elseif os.moved_peeka then
+        place_npc(def1, 298625)
+        local sees = call(atk1, 'see', def1) == true
+        local be_id = object_id(call(atk1, 'best_enemy'))
+        if (sees and be_id == object_id(def1)) or t - os.peeka_at >= 6000 then
+          os.step = 2
+          local kp0 = gw_squad_tactics and gw_squad_tactics.known_position and gw_squad_tactics.known_position(atk1, def1, t, nil, 30000)
+          if not kp0 then pcall(function() kp0 = atk1:memory_position(def1) end) end
+          os.last_los_pos = kp0 and {x = kp0.x, y = kp0.y, z = kp0.z} or os.peeka_pos
+          record_order_check('trc_a1_initial_peek_acquired',
+            (not os.saw_init_hidden) and sees and be_id == object_id(def1),
+            string.format('init_hidden_see=%s peeka_see=%s be=%s', tostring(os.saw_init_hidden), tostring(sees), tostring(be_id)))
+          local p_rehide = place_npc(def1, 284438)
+          set_hold(284438, p_rehide)
+          os.a1_sub = 0
+          os.a1_at = t
+        end
+      end
+      return
+    end
+    if os.step == 2 then
+      place_npc(atk1, 317202)
+      place_npc(atk2, 319170)
+      if os.a1_sub == 0 then
+        place_npc(def1, 284438)
+        if ((not call(atk1, 'see', def1)) and t - os.a1_at >= 500) or t - os.a1_at >= 2500 then
+          local kp0 = gw_squad_tactics and gw_squad_tactics.known_position and gw_squad_tactics.known_position(atk1, def1, t, nil, 30000)
+          if not kp0 then pcall(function() kp0 = atk1:memory_position(def1) end) end
+          os.last_los_pos = kp0 and {x = kp0.x, y = kp0.y, z = kp0.z} or os.peeka_pos
+          os.hidden_pos = place_npc(def1, 293594)
+          set_hold(293594, os.hidden_pos)
+          os.a1_sub = 1
+          os.hid_at = t
+          os.saw_after_hide = false
+        end
+        return
+      end
+      place_npc(def1, 293594)
+      if call(atk1, 'see', def1) == true then os.saw_after_hide = true end
+      if t - os.hid_at < 2200 then return end
+      os.step = 3
+      local kp_u = gw_squad_tactics and gw_squad_tactics.known_position and gw_squad_tactics.known_position(atk1, def1, t, nil, 30000)
+      if not kp_u then pcall(function() kp_u = atk1:memory_position(def1) end) end
+      local kp = kp_u and {x = kp_u.x, y = kp_u.y, z = kp_u.z} or nil
+      local d_last = (kp and os.last_los_pos) and math.sqrt(dist2(kp, os.last_los_pos)) or 999
+      local d_hid = (kp and os.hidden_pos) and math.sqrt(dist2(kp, os.hidden_pos)) or 0
+      record_order_check('trc_a1_hidden_reposition_not_leaked',
+        (not os.saw_after_hide) and d_last <= 3.5 and d_hid >= 6.5,
+        string.format('sees_hidden=%s d_last=%.2f d_hid=%.2f', tostring(os.saw_after_hide), d_last, d_hid))
+      os.peekb_pos = place_npc(def1, 297588)
+      set_hold(297588, os.peekb_pos)
+      pcall(function() atk1:make_object_visible_somewhen(def1) end)
+      os.peekb_at = t
+      return
+    end
+    if os.step == 3 then
+      place_npc(atk1, 317202)
+      place_npc(atk2, 319170)
+      place_npc(def1, 297588)
+      local sees = call(atk1, 'see', def1) == true
+      local be_id = object_id(call(atk1, 'best_enemy'))
+      local kp_u = gw_squad_tactics and gw_squad_tactics.known_position and gw_squad_tactics.known_position(atk1, def1, t, nil, 30000)
+      if not kp_u then pcall(function() kp_u = atk1:memory_position(def1) end) end
+      local kp = kp_u and {x = kp_u.x, y = kp_u.y, z = kp_u.z} or nil
+      local d_peekb = (kp and os.peekb_pos) and math.sqrt(dist2(kp, os.peekb_pos)) or 999
+      local shift = (os.last_los_pos and kp) and math.sqrt(dist2(kp, os.last_los_pos)) or 0
+      if (sees and be_id == object_id(def1) and d_peekb <= 3.5 and shift >= 10.0) or t - os.peekb_at >= 6000 then
+        os.step = 4
+        local role_now = gw_squad_combat and gw_squad_combat.get_role and gw_squad_combat.get_role(object_id(atk1))
+        record_order_check('trc_a2_opposite_emergence_updates_pos_and_action',
+          sees and be_id == object_id(def1) and d_peekb <= 3.5 and shift >= 10.0,
+          string.format('see=%s be=%s d_peekb=%.2f shift=%.2f role=%s',
+            tostring(sees), tostring(be_id), d_peekb, shift, tostring(role_now)))
+        place_npc(atk2, 310540)
+        os.lane_at = t
+        os.hold_unsafe = false
+      end
+      return
+    end
+    if os.step == 4 then
+      place_npc(atk1, 317202)
+      place_npc(atk2, 310540)
+      place_npc(def1, 297588)
+      local dp = pos(def1)
+      if dp and gw_squad_tactics and gw_squad_tactics.safe_lane then
+        if gw_squad_tactics.safe_lane(atk1, vector():set(dp.x, dp.y, dp.z), t) == false then os.hold_unsafe = true end
+      end
+      if t - os.lane_at >= 2000 then
+        os.step = 5
+        place_npc(atk2, 313351)
+        os.clear_at = t
+        os.rounds0 = rounds
+        os.clear_safe = false
+      end
+      return
+    end
+    if os.step == 5 then
+      place_npc(atk2, 313351)
+      place_npc(def1, 297588)
+      local dp = pos(def1)
+      if dp and gw_squad_tactics and gw_squad_tactics.safe_lane then
+        if gw_squad_tactics.safe_lane(atk1, vector():set(dp.x, dp.y, dp.z), t) == true then os.clear_safe = true end
+      end
+      if (os.clear_safe and rounds > os.rounds0 and t - os.clear_at >= 2500) or t - os.clear_at >= 10000 then
+        os.step = 6
+        record_order_check('trc_a3_ally_crossing_hold_and_resume',
+          os.hold_unsafe and os.clear_safe and rounds > os.rounds0 and same_side_hits == 0,
+          string.format('unsafe=%s clear=%s delta_rounds=%d ff=%d',
+            tostring(os.hold_unsafe), tostring(os.clear_safe), rounds - os.rounds0, same_side_hits))
+        os.done = true
+      end
+      return
+    end
+  elseif os.kind == 'limansk_urban_assault' then
+    local regs = active_fixture() and active_fixture().regions
+    if os.step == 0 then
+      os.step = 1
+      local d1, d2 = os.defenders[1], os.defenders[2]
+      if setup_plan.hold_spawn_by_squad and d1 then
+        setup_plan.hold_spawn_by_squad[d1.id] = nil
+        if d1.obj then d1.obj.__lock = nil end
+      end
+      if d1 and d1.obj and os.smart_a_obj then
+        execute_order(d1, {id = os.smart_a, obj = os.smart_a_obj}, false)
+        d1.obj.current_target_id = os.smart_a
+        d1.obj.current_action = 1
+        d1.obj.smart_id = os.smart_a
+      end
+      os.f1_ids, os.f2_ids, os.sq2_indoor_ids = {}, {}, {}
+      os.sq1_cy_rounds0 = nil
+      if d2 and d2.obj then
+        local idx_m = 0
+        local f2_vids = {8749, 9360}
+        local f1_p = utils.level_vertex_position(7902)
+        for m in d2.obj:squad_members() do
+          local o = m and lookup(m.id)
+          if o and call(o, 'alive') == true then
+            idx_m = idx_m + 1
+            if idx_m >= 2 then
+              local vid = f2_vids[math.min(idx_m - 1, #f2_vids)]
+              local up = utils.level_vertex_position(vid)
+              if up then
+                o:set_npc_position(up)
+                o:set_dest_level_vertex_id(vid)
+                o:set_movement_type(move.stand)
+                os.f2_ids[m.id] = {vertex = vid, pos = {x = up.x, y = up.y, z = up.z}}
+              end
+            else
+              if f1_p then
+                o:set_npc_position(f1_p)
+                o:set_dest_level_vertex_id(7902)
+                o:set_movement_type(move.stand)
+                os.f1_ids[m.id] = {vertex = 7902, pos = {x = f1_p.x, y = f1_p.y, z = f1_p.z}}
+              end
+            end
+          end
+        end
+      end
+      pda_ops.dispatch_squad(os.squads[1].id, d1.id, 'attack')
+      pda_ops.dispatch_squad(os.squads[2].id, d2.id, 'attack')
+      os.released_d2 = false
+      return
+    end
+    local sq1_now = alife_object(os.squads[1].id)
+    local sq2_now = alife_object(os.squads[2].id)
+    local d2_now = os.defenders[2] and alife_object(os.defenders[2].id)
+    if not os.released_d2 and d2_now then
+      for id, hold_t in pairs(os.f2_ids) do
+        local o = lookup(id)
+        if o and call(o, 'alive') == true and hold_t.pos then
+          local op = pos(o)
+          if op and dist2(op, hold_t.pos) > 2.2 then
+            o:set_dest_level_vertex_id(hold_t.vertex)
+            o:set_movement_type(move.stand)
+          end
+        end
+      end
+      for id, hold_t in pairs(os.f1_ids) do
+        local o = lookup(id)
+        if o and call(o, 'alive') == true and hold_t.pos then
+          local op = pos(o)
+          if op and dist2(op, hold_t.pos) > 2.2 then
+            o:set_dest_level_vertex_id(hold_t.vertex)
+            o:set_movement_type(move.stand)
+          end
+        end
+      end
+    end
+    if sq1_now then
+      for m in sq1_now:squad_members() do
+        local npc = m and lookup(m.id)
+        local mp = npc and call(npc, 'alive') == true and pos(npc)
+        if mp and regs and regs.courtyard and in_box(mp, regs.courtyard) then
+          if call(npc, 'best_enemy') ~= nil or (gw_squad_combat and gw_squad_combat.combat_active and gw_squad_combat.combat_active(npc)) then
+            os.sq1_cy_combat = true
+          end
+        end
+      end
+    end
+    local sq2_in_f1, sq2_in_f2 = 0, 0
+    if sq2_now then
+      for m in sq2_now:squad_members() do
+        local npc = m and lookup(m.id)
+        local mp = npc and call(npc, 'alive') == true and pos(npc)
+        if mp and regs then
+          if (regs.building_entry and in_box(mp, regs.building_entry)) or
+              (regs.ground_floor and in_box(mp, regs.ground_floor)) then
+            if not os.released_d2 then
+              os.released_d2 = true
+              if setup_plan.hold_spawn_by_squad and os.defenders[2] then
+                setup_plan.hold_spawn_by_squad[os.defenders[2].id] = nil
+                if os.defenders[2].obj then os.defenders[2].obj.__lock = nil end
+              end
+            end
+          end
+          if regs.ground_floor and in_box(mp, regs.ground_floor) then
+            os.sq2_indoor_ids[m.id] = true
+            sq2_in_f1 = sq2_in_f1 + 1
+          end
+          if regs.upper_floor and in_box(mp, regs.upper_floor) then
+            os.sq2_indoor_ids[m.id] = true
+            os.sq2_upper_reached = true
+            sq2_in_f2 = sq2_in_f2 + 1
+          end
+        end
+      end
+    end
+    if not os.released_d2 and dt >= 16000 then
+      os.released_d2 = true
+      if setup_plan.hold_spawn_by_squad and os.defenders[2] then
+        setup_plan.hold_spawn_by_squad[os.defenders[2].id] = nil
+        if os.defenders[2].obj then os.defenders[2].obj.__lock = nil end
+      end
+    end
+    local d2_f1_alive, d2_f2_alive, d2_sep_ok = 0, 0, false
+    if d2_now and regs then
+      for m in d2_now:squad_members() do
+        local npc = m and lookup(m.id)
+        local mp = npc and call(npc, 'alive') == true and pos(npc)
+        if mp then
+          if regs.ground_floor and in_box(mp, regs.ground_floor) then d2_f1_alive = d2_f1_alive + 1; os.seen_f1 = true end
+          if regs.upper_floor and in_box(mp, regs.upper_floor) then d2_f2_alive = d2_f2_alive + 1; os.seen_f2 = true end
+        end
+      end
+      if d2_f1_alive > 0 and d2_f2_alive > 0 then os.multifloor_active = true end
+    end
+    local indoor_cnt = 0
+    for _ in pairs(os.sq2_indoor_ids) do indoor_cnt = indoor_cnt + 1 end
+    local d2_alive_total = d2_now and pda_ops.live_online_count(d2_now) or 0
+    if os.step == 1 and (dt >= cfg.duration_ms - 3000 or
+        (os.sq1_cy_combat and indoor_cnt >= 2 and os.seen_f1 and os.seen_f2 and rounds > 0 and selected_opponent_hits >= 4 and dt >= 45000)) then
+      os.step = 2
+      record_order_check('limansk_outdoor_courtyard_battle',
+        os.sq1_cy_combat == true and rounds > 0 and selected_opponent_hits > 0,
+        string.format('cy_combat=%s rounds=%d hits=%d', tostring(os.sq1_cy_combat == true), rounds, selected_opponent_hits))
+      record_order_check('limansk_assigned_group_entered_indoors',
+        indoor_cnt >= 1,
+        string.format('sq2_indoor=%d f1=%d f2=%d', indoor_cnt, sq2_in_f1, sq2_in_f2))
+      record_order_check('limansk_multifloor_separation_and_progress',
+        os.seen_f1 == true and os.seen_f2 == true and (os.multifloor_active == true or os.sq2_upper_reached == true or d2_alive_total < 3),
+        string.format('f1_seen=%s f2_seen=%s sim_sep=%s sq2_upper=%s d2_alive=%d',
+          tostring(os.seen_f1 == true), tostring(os.seen_f2 == true), tostring(os.multifloor_active == true),
+          tostring(os.sq2_upper_reached == true), d2_alive_total))
+      os.done = true
+    end
+    return
+  end
+end
+local function tick()
+  local t = now()
+  if previous_clock and t < previous_clock then
+    base_ms = t; deadline = t + 60000; ready_at = nil; next_wait = 0
+    emit('observer', {phase = 'clock_reset', previous_clock = previous_clock, current_clock = t})
+  end
+  previous_clock = t
+  if not started then
+    base_ms = t; started = true; deadline = t + 60000
+    local fs = getFS()
+    paths = {app_data_root = field(call(fs, 'update_path', '$app_data_root$', '')),
+      game_saves = field(call(fs, 'update_path', '$game_saves$', '')),
+      game_scripts = field(call(fs, 'update_path', '$game_scripts$', ''))}
+    local movement_enum = {walk = field(move and move.walk), run = field(move and move.run), stand = field(move and move.stand)}
+    local fixture = active_fixture()
+    sample_period_ms = fixture and fixture.sample_period_ms or 500
+    if fixture and fixture.weather_preset == 'night_rain' then
+      pcall(function()
+        if level and type(level.get_time_hours) == 'function' and type(level.change_game_time) == 'function' then
+          local h = level.get_time_hours()
+          if h > 4 and h < 22 then
+            level.change_game_time(0, 23 - h, 0)
+          end
+        end
+        if level and type(level.set_weather) == 'function' then
+          level.set_weather('rain', true)
+        end
+      end)
+    elseif cfg and cfg.cinematic then
+      pcall(function()
+        if level and type(level.get_time_hours) == 'function' and type(level.change_game_time) == 'function' then
+          local h = level.get_time_hours()
+          if h < 10 or h > 15 then
+            level.change_game_time(0, (11 - h) % 24, 0)
+          end
+        end
+        if level and type(level.set_weather) == 'function' then
+          level.set_weather('default', true)
+        end
+      end)
+    end
+    local ff_pick_cut_behind = call(get_console(), 'get_integer', 'npc_ff_pick_cut_behind')
+    emit('run_start', {run_id = cfg.run_id, mode = cfg.mode, observer_mode = cfg.observer_mode, seed = cfg.seed,
+      telemetry_version = 6, level_name = level.name(), game_hour = level.get_time_hours(),
+      scene = field(cfg.scene), requested_staging_smart = field(cfg.staging_smart), requested_target_smart = field(cfg.target_smart),
+      scene_regions = field(fixture and fixture.regions or nil),
+      reinforcement_requested = cfg.reinforce,
+      isolate_arena = cfg.isolate_arena,
+      isolate_radius_m = cfg.isolate_radius_m,
+      sample_period_ms = sample_period_ms,
+      ff_pick_cut_behind = field(ff_pick_cut_behind),
+      render_width = field(property(device(), 'width')), render_height = field(property(device(), 'height')),
+      seed_scope = 'lua_math_random_only', rounds_source = 'sampled_same_weapon_ammo_decrease_not_exact',
+      environment = cfg.isolate_arena and 'isolated_arena' or 'existing_world_not_cleared', callback_driver = callback_driver,
+      config_duration_ms = cfg.duration_ms, paths = paths, movement_enum = movement_enum})
+    emit('observer', {god_before = god_before, god_enabled = field(call(get_console(), 'get_bool', 'g_god')), teleported = false, spawned = false})
+    if cfg.ff_pick_cut_behind and ff_pick_cut_behind ~= cfg.ff_pick_cut_behind then
+      finalize('ERROR', 'ff_pick_cut_behind_mismatch'); return
+    end
+    if cfg.checkpoint_level and level.name() ~= cfg.checkpoint_level then
+      finalize('INCONCLUSIVE', 'checkpoint_level_mismatch'); return
+    end
+  end
+  local actor = db and db.actor
+  local precache = device and device().precache_frame or 0
+  if t >= next_wait and not ready_at then
+    next_wait = t + 1000
+    local ok, alive = pcall(function() return actor and actor:alive() end)
+    emit('observer', {phase = 'readiness', actor_available = actor ~= nil, actor_alive = field(alive),
+      alive_ok = ok, alive_type = field(actor and type(property(actor, 'alive'))), precache = precache, call_errors = call_errors,
+      actor_health = field(property(actor, 'health')), paused = field(call(device(), 'is_paused')),
+      god = field(call(get_console(), 'get_bool', 'g_god')), always_active = field(call(get_console(), 'get_bool', 'rs_always_active'))})
+  end
+  if actor and not call(actor, 'alive') then
+    dead_since = dead_since or t
+    if t - dead_since > 2000 then finalize('INCONCLUSIVE', 'observer_dead'); return end
+  else dead_since = nil end
+  if not actor or not call(actor, 'alive') or precache > 1 then
+    if t >= deadline then finalize('INCONCLUSIVE', 'actor_or_precache_unavailable') end
+    return
+  end
+  if not ready_at then
+    ready_at = t; emit('actor_ready', {actor_id = field(object_id(actor)), actor_pos = field(pos(actor)), precache = precache})
+    scene_catalog(actor)
+  end
+  if cfg.mode == 'preflight' or cfg.mode == 'invisible-preflight' then
+    if t - ready_at >= 10000 then
+      finalize('INCONCLUSIVE', cfg.mode == 'preflight' and 'preflight_completed' or
+        (ignore_actor_enabled and 'native_ignore_actor_available' or 'native_ignore_actor_unavailable'))
+    end
+    return
+  end
+  if not battle_at then
+    if t - ready_at < 4000 then return end
+    if t < next_selection then return end
+    next_selection = t + 1000
+    if cfg.mode == 'pda-saveload-ops' and cfg.boot_phase == 2 then
+      if not pda_ops.init_boot2(actor) then return end
+      battle_at = t; next_sample = t
+      pda_ops.frame_stats = {count = 0, max_dt = 0, over_50 = 0, last_t = t}
+      pda_ops.tick(actor, t)
+      return
+    end
+    local a, b, c, cluster, orders
+    if cfg.mode == 'prepared-group-assault' or cfg.mode == 'prepared-defense' or
+        cfg.mode == 'staged-skirmish' or cfg.mode == 'orders-lifecycle' or
+        cfg.mode == 'pda-ops' or cfg.mode == 'pda-combat-ops' or
+        cfg.mode == 'pda-saveload-ops' or cfg.mode == 'alife-transition-ops' or
+        cfg.mode == 'micro-episodes' then
+      a, b, c, cluster, orders = prepared_entries(actor)
+    else
+      a, b, c, cluster = choose_squads(actor)
+    end
+    if finished then return end
+    if not a then
+      if t >= deadline then finalize('INCONCLUSIVE', 'no_eligible_online_opposing_squads') end
+      return
+    end
+    if not orders then orders = {a}; if c then orders[#orders + 1] = c end end
+    for _, entry in ipairs(orders) do add_squad(entry, 'attacker') end
+    for _, entry in ipairs(cluster or {b}) do add_squad(entry, 'defender') end
+    local destination = b.objective or b
+    if not configure_observer(actor, {
+      target_id = destination.id,
+      staging_id = a.id,
+      level_id = setup_plan and setup_plan.level_id,
+      anchor_smart_id = setup_plan and setup_plan.anchor_smart_id,
+      min_observer_point_dist = setup_plan and setup_plan.min_observer_point_dist,
+    }) then return end
+    if IsSmart(destination.obj) then objective_id = destination.id end
+    if cfg.mode == 'orders-lifecycle' then
+      if not init_orders_state(orders, cluster or {b}) then return end
+      battle_at = t; next_sample = t
+      pda_ops.frame_stats = {count = 0, max_dt = 0, over_50 = 0, last_t = t}
+      orders_tick(t)
+    elseif cfg.mode == 'pda-ops' or cfg.mode == 'pda-combat-ops' or
+        cfg.mode == 'pda-saveload-ops' or cfg.mode == 'alife-transition-ops' or
+        cfg.mode == 'micro-episodes' then
+      if not pda_ops.init(orders, cluster or {b}) then return end
+      battle_at = t; next_sample = t
+      pda_ops.frame_stats = {count = 0, max_dt = 0, over_50 = 0, last_t = t}
+      pda_ops.tick(actor, t)
+    else
+      local defense_order = cfg.mode == 'prepared-defense' or (setup_plan and setup_plan.defense_smart_id ~= nil)
+      if defense_order then
+        for _, entry in ipairs(cluster) do
+          local was_stationed = property(entry.obj, 'smart_id') == destination.id and property(entry.obj, 'current_action') == 1
+          if not execute_order(entry, destination, false) then finalize('ERROR', 'defense_home_order_rejected'); return end
+          if was_stationed or property(entry.obj, 'smart_id') == destination.id then
+            entry.obj.current_target_id = destination.id
+            entry.obj.current_action = 1
+          end
+        end
+      end
+      for i, entry in ipairs(orders) do
+        local target_entry = destination
+        if setup_plan and setup_plan.staged and not setup_plan.defense_smart_id and #(cluster or {}) > 1 then
+          target_entry = cluster[((i - 1) % #cluster) + 1]
+        end
+        if not execute_order(entry, target_entry, not defense_order) then finalize('ERROR', 'order_rejected: ' .. entry.id); return end
+      end
+      battle_at = t; next_sample = t
+      pda_ops.frame_stats = {count = 0, max_dt = 0, over_50 = 0, last_t = t}
+    end
+  end
+  if pda_ops.frame_stats and pda_ops.frame_stats.last_t then
+    local fdt = t - pda_ops.frame_stats.last_t
+    if fdt >= 0 and fdt < 10000 then
+      pda_ops.frame_stats.count = pda_ops.frame_stats.count + 1
+      if fdt > pda_ops.frame_stats.max_dt then pda_ops.frame_stats.max_dt = fdt end
+      if fdt > 50 then pda_ops.frame_stats.over_50 = pda_ops.frame_stats.over_50 + 1 end
+    end
+    pda_ops.frame_stats.last_t = t
+  end
+  if cfg.mode == 'orders-lifecycle' then
+    orders_tick(t)
+    if finished then return end
+  elseif cfg.mode == 'pda-ops' or cfg.mode == 'pda-combat-ops' or
+      cfg.mode == 'pda-saveload-ops' or cfg.mode == 'alife-transition-ops' or
+      cfg.mode == 'micro-episodes' then
+    pda_ops.tick(actor, t)
+    if finished then return end
+  end
+  local wave = setup_plan and setup_plan.reinforcement
+  if wave and t - battle_at < cfg.duration_ms then
+    reinforce_tick(actor, t, wave)
+    if finished then return end
+  end
+  if t >= next_pose then
+    next_pose = t + 1000
+    local camera = property(device(), 'cam_pos'); local cp
+    if camera then
+      local ok, x, y, z = pcall(function() return camera.x, camera.y, camera.z end)
+      if ok and type(x) == 'number' and type(y) == 'number' and type(z) == 'number' then cp = {x = x, y = y, z = z} end
+    end
+    if cp and observer_camera and dist2(cp, observer_camera) < 1 then camera_observed = true end
+    emit('observer_pose', {body = field(pos(actor)), camera = field(cp), mode = cfg.observer_mode})
+    if cfg.isolate_arena and setup_plan and setup_plan.isolation and
+        _G.zz_native_battle_qa_setup and type(_G.zz_native_battle_qa_setup.enforce_isolation) == 'function' then
+      local extra_keep = {}
+      for sid in pairs(squads) do extra_keep[sid] = true end
+      if orders_state and orders_state.unpacked_id then extra_keep[orders_state.unpacked_id] = true end
+      pcall(_G.zz_native_battle_qa_setup.enforce_isolation, setup_plan, extra_keep)
+    end
+  end
+  if cfg.cinematic and battle_at and camera_observed then
+    if cfg.video_fps > 0 and not pda_ops._video_recording then
+      get_console():execute('demo_video_fps ' .. tostring(cfg.video_fps))
+      pda_ops._video_recording = true
+    end
+    local helper = _G.zz_native_battle_qa_observer
+    if helper and type(helper.update_director) == 'function' then
+      if not pda_ops._director_state and observer_camera and type(helper.create_director) == 'function' then
+        pda_ops._director_state = helper.create_director(observer_camera)
+        pda_ops._last_cam_t = t
+      end
+      if pda_ops._director_state then
+        local dt_s = pda_ops._last_cam_t and math.max(0.001, (t - pda_ops._last_cam_t) * 0.001) or 0.016
+        pda_ops._last_cam_t = t
+        local fighters = {}
+        local hot_map = pda_ops._hot_until_by_id
+        for nid, rec in pairs(tracked) do
+          if not rec.retired then
+            local npc = lookup(nid)
+            if npc and call(npc, 'alive') == true then
+              local p = pos(npc)
+              if p then
+                local be = call(npc, 'best_enemy')
+                fighters[#fighters + 1] = {
+                  id = nid, side = rec.side, pos = p,
+                  active = be ~= nil,
+                  hot = hot_map ~= nil and hot_map[nid] ~= nil and t <= hot_map[nid],
+                }
+              end
+            end
+          end
+        end
+        local updated_cam = helper.update_director(pda_ops._director_state, {fighters = fighters, hotspot = pda_ops._last_hotspot}, t, dt_s)
+        if updated_cam then observer_camera = updated_cam end
+      end
+    end
+  end
+  if t >= next_sample then
+    next_sample = t + sample_period_ms
+    for id, record in pairs(tracked) do sample_one(id, record, actor) end
+    local flushed, ferr = out:flush(); if not flushed then error('sample flush: ' .. tostring(ferr)) end
+  end
+  if objective_id and t >= next_objective then
+    next_objective = t + 1000
+    local point = alife_object(objective_id)
+    emit('point_status', {id = objective_id, owning_faction = field(property(point, 'owning_faction'))})
+  end
+  local capture_complete = orders_state and orders_state.kind == 'capture_neutral' and orders_state.capture_step == 6
+  local early_done = capture_complete or (orders_state and orders_state.done == true)
+  if early_done or t - battle_at >= cfg.duration_ms then
+    local clean = cfg.observer_mode == 'player' or (actor_target_samples == 0 and actor_hit_events == 0 and observer_interventions == 0)
+    if not clean then finalize('INCONCLUSIVE', 'observer_contaminated')
+    elseif cfg.mode == 'orders-lifecycle' or cfg.mode == 'pda-ops' or
+        cfg.mode == 'pda-saveload-ops' or cfg.mode == 'alife-transition-ops' or
+        cfg.mode == 'micro-episodes' then
+      if cfg.mode == 'pda-saveload-ops' and cfg.boot_phase ~= 2 then
+        finalize('INCONCLUSIVE', 'boot1_save_timeout')
+      elseif orders_state and orders_state.total > 0 and online_side.attacker then
+        local reason = capture_complete and 'pda_capture_completed' or (cfg.mode .. '_completed')
+        finalize('EXERCISED', reason)
+      else
+        finalize('INCONCLUSIVE', 'orders_lifecycle_incomplete')
+      end
+    elseif cfg.mode == 'pda-combat-ops' then
+      if wave and (wave.failure or not wave.contact_at) then
+        finalize('INCONCLUSIVE', wave.failure or 'reinforcement_contact_incomplete')
+      elseif wave and not wave.overlap then
+        finalize('INCONCLUSIVE', 'reinforcement_arrived_after_initial_battle')
+      elseif orders_state and orders_state.total > 0 and rounds > 0 and selected_opponent_hits > 0 and
+          online_side.attacker and online_side.defender then
+        finalize('EXERCISED', 'pda_combat_ops_completed')
+      else
+        finalize('INCONCLUSIVE', 'pda_combat_ops_incomplete')
+      end
+    elseif wave and (wave.failure or not wave.contact_at) then
+      finalize('INCONCLUSIVE', wave.failure or 'reinforcement_contact_incomplete')
+    elseif wave and not wave.overlap then
+      finalize('INCONCLUSIVE', 'reinforcement_arrived_after_initial_battle')
+    elseif rounds > 0 and selected_opponent_hits > 0 and online_side.attacker and online_side.defender then
+      finalize('EXERCISED', 'observed_rounds_and_selected_opponent_hit')
+    else finalize('INCONCLUSIVE', 'combat_evidence_incomplete') end
+  end
+end
+local function on_tick() guarded(tick) end
+local function on_hit(npc, amount, dir, who, bone)
+  local id, attacker = object_id(npc), object_id(who)
+  if not id or not tracked[id] or tracked[id].retired then return end
+  local victim, shooter = tracked[id], attacker and tracked[attacker]
+  if shooter and shooter.retired then shooter = nil end
+  if attacker == 0 then observer_interventions = observer_interventions + 1 end
+  if bone == 'from_death_callback' then
+    synthetic_death_callbacks = synthetic_death_callbacks + 1
+    emit('synthetic_death_hit', {id = id, attacker_id = field(attacker), amount = field(amount), bone = bone, side = victim.side})
+    return
+  end
+  hit_events = hit_events + 1
+  local category
+  if shooter and shooter.side ~= victim.side then
+    if type(amount) == 'number' and amount > 0 and amount < math.huge then
+      selected_opponent_hits = selected_opponent_hits + 1
+      local ht = now()
+      pda_ops._hot_until_by_id = pda_ops._hot_until_by_id or {}
+      if attacker then pda_ops._hot_until_by_id[attacker] = ht + 4500 end
+      pda_ops._hot_until_by_id[id] = ht + 4500
+      local hvp, hap = pos(npc), pos(who)
+      if hvp and hap then
+        pda_ops._last_hotspot = {x = (hvp.x + hap.x) * 0.5, y = (hvp.y + hap.y) * 0.5, z = (hvp.z + hap.z) * 0.5, t = ht}
+      end
+      local wave = setup_plan and setup_plan.reinforcement
+      local t = now()
+      if wave and battle_at and t - battle_at < cfg.duration_ms then
+        if not wave.trigger_at then
+          wave.trigger_at = t
+          emit('reinforcement', {phase = 'triggered', attacker_id = attacker, victim_id = id, delay_ms = wave.delay_ms})
+        elseif wave.ordered_at and not wave.contact_at and
+            (shooter.squad_id == wave.squad_id or victim.squad_id == wave.squad_id) then
+          wave.contact_at = t
+          local alive = living_initial_sides(wave)
+          wave.overlap = alive.attacker > 0 and alive.defender > 0
+          emit('reinforcement', {phase = 'contact', squad_id = wave.squad_id, attacker_id = attacker, victim_id = id, initial_alive = alive})
+        end
+      end
+    end
+    category = 'selected_opponent'
+  elseif shooter then same_side_hits = same_side_hits + 1; category = 'same_side'
+  elseif attacker then external_hits = external_hits + 1; category = 'external'
+  else unknown_hits = unknown_hits + 1; category = 'unknown' end
+
+  local who_stalker = who and attacker and attacker ~= 0 and IsStalker(who)
+  local attacker_squad = who_stalker and type(get_object_squad) == 'function' and get_object_squad(who)
+  local attacker_enemy = who_stalker and call(who, 'best_enemy') or nil
+  local attacker_relation
+  if category == 'same_side' and who_stalker then attacker_relation = call(who, 'relation', npc) end
+  local ast = (who_stalker and db and db.storage) and db.storage[attacker] or nil
+  local asm = ast and ast.state_mgr or nil
+  local aplanner = asm and property(asm, 'planner') or nil
+  local asm_action_id
+  if aplanner and call(aplanner, 'initialized') == true then asm_action_id = call(aplanner, 'current_action_id') end
+  local ok_ast_state, ast_state = pcall(function() return who_stalker and state_mgr and state_mgr.get_state and state_mgr.get_state(who) end)
+  local attacker_role
+  if who_stalker and gw_squad_combat and gw_squad_combat.get_role then attacker_role = gw_squad_combat.get_role(attacker) end
+  local attacker_safe_lane
+  if category == 'same_side' and who_stalker and attacker_enemy then
+    local aep = call(attacker_enemy, 'position')
+    if aep then
+      local ok_sl, sl = pcall(function() return gw_squad_tactics and gw_squad_tactics.safe_lane and gw_squad_tactics.safe_lane(who, aep, now()) end)
+      if ok_sl then attacker_safe_lane = sl end
+    end
+  end
+  local abt
+  if who_stalker then abt = call(who, 'is_body_turning') end
+  local vp, ap = pos(npc), pos(who)
+  local distance_m = (vp and ap) and math.sqrt(dist2(vp, ap)) or nil
+  emit('hit', {
+    id = id, attacker_id = field(attacker), amount = field(amount), bone = field(bone), side = victim.side, category = category,
+    victim_pos = field(vp), attacker_pos = field(ap), objective_id = field(objective_id), distance_m = field(distance_m),
+    attacker_enemy_id = field(object_id(attacker_enemy)), attacker_enemy_pos = field(pos(attacker_enemy)),
+    attacker_victim_relation = field(attacker_relation),
+    attacker_name = field(name_of(who)), attacker_squad_id = field(attacker_squad and attacker_squad.id),
+    attacker_faction = field(call(attacker_squad, 'get_squad_community')),
+    attacker_scheme = field(ast and ast.active_scheme or nil),
+    attacker_role = field(attacker_role),
+    attacker_state = field(opt(ok_ast_state, ast_state)),
+    attacker_gw_fire_target_id = field(asm and property(asm, 'gw_fire_target_id') or nil),
+    attacker_sm_action_id = field(asm_action_id),
+    attacker_body_turning = field(abt),
+    attacker_safe_lane = field(attacker_safe_lane),
+  })
+end
+local function on_hear(npc, source, kind, dist_sqr, power)
+  local id = object_id(npc); if id and tracked[id] and not tracked[id].retired then
+    if source == 0 then observer_interventions = observer_interventions + 1 end
+    emit('hear', {id = id, source_id = field(source), kind = field(kind), dist_sqr = field(dist_sqr), power = field(power)})
+  end
+end
+local function on_death(npc, who)
+  local id = object_id(npc); if id and tracked[id] and not tracked[id].retired then
+    local attacker = object_id(who); if attacker == 0 then observer_interventions = observer_interventions + 1 end
+    emit('death', {id = id, attacker_id = field(attacker)})
+  end
+end
+local function on_destroy(npc)
+  local id = object_id(npc)
+  if id and tracked[id] and not tracked[id].retired then
+    local se = alife_object(id)
+    local switched_offline = se ~= nil and not property(se, '__gw_released') and call(se, 'alive') == true and
+      (not tracked[id].name or name_of(se) == tracked[id].name)
+    emit('net_destroy', {id = id, offline = switched_offline})
+    if not switched_offline then tracked[id].retired = true end
+  end
+end
+local function on_level_change() finalize('INCONCLUSIVE', 'level_changing') end
+local function safe_hit(...) guarded(on_hit, ...) end
+local function safe_hear(...) guarded(on_hear, ...) end
+local function safe_death(...) guarded(on_death, ...) end
+local function safe_destroy(...) guarded(on_destroy, ...) end
+local function safe_actor_hit(actor, amount, dir, who, bone)
+  if finished or not battle_at then return end
+  actor_hit_events = actor_hit_events + 1
+  emit('observer_hit', {amount = field(amount), attacker_id = field(object_id(who)), bone = field(bone)})
+end
+local function safe_actor_before_hit(shit, bone_id, flags)
+  if finished or not cfg or type(flags) ~= 'table' then return end
+  local mode = cfg.observer_mode
+  if mode ~= 'invisible' and mode ~= 'invisible-freecam' and mode ~= 'freecam-cover' then return end
+  local who = shit and shit.draftsman or nil
+  local be = who and call(who, 'best_enemy') or nil
+  local targets_actor = (be ~= nil and object_id(be) == 0)
+  if not targets_actor then
+    flags.ret_value = false
+    if shit then pcall(function() shit.power = 0 end) end
+    stray_hits_blocked = stray_hits_blocked + 1
+  end
+end
+local function initialize()
+  local fs = getFS()
+  if not fs or not fs:exist('$game_scripts$', 'zz_native_battle_qa_config.script') then return end
+  local ok, config = pcall(function() return _G.zz_native_battle_qa_config end)
+  if not ok or type(config) ~= 'table' then return end
+  cfg = {
+    mode = config.mode,
+    duration_ms = tonumber(config.duration_ms),
+    run_id = tostring(config.run_id or ''),
+    seed = tonumber(config.seed),
+    observer_mode = config.observer_mode or 'player',
+    scene = config.scene,
+    staging_smart = config.staging_smart,
+    target_smart = config.target_smart,
+    checkpoint_level = config.checkpoint_level,
+    ff_pick_cut_behind = tonumber(config.ff_pick_cut_behind),
+    reinforce = config.reinforce == true,
+    isolate_arena = config.isolate_arena == true,
+    isolate_radius_m = tonumber(config.isolate_radius_m) or 220,
+    fixture = type(config.fixture) == 'table' and config.fixture or nil,
+    friendly_squads = tonumber(config.friendly_squads) or 2,
+    opposing_min_npcs = tonumber(config.opposing_min_npcs) or 10,
+    boot_phase = tonumber(config.boot_phase) or 1,
+    cinematic = config.cinematic == true,
+    video_fps = tonumber(config.video_fps) or 0,
+  }
+  local valid = (cfg.mode == 'preflight' or cfg.mode == 'invisible-preflight' or cfg.mode == 'existing-skirmish' or
+    cfg.mode == 'new-order-skirmish' or cfg.mode == 'group-assault' or cfg.mode == 'prepared-group-assault' or
+    cfg.mode == 'prepared-defense' or cfg.mode == 'staged-skirmish' or cfg.mode == 'orders-lifecycle' or
+    cfg.mode == 'pda-ops' or cfg.mode == 'pda-combat-ops' or
+    cfg.mode == 'pda-saveload-ops' or cfg.mode == 'alife-transition-ops' or
+    cfg.mode == 'micro-episodes') and
+    cfg.run_id ~= '' and cfg.seed and cfg.duration_ms and cfg.duration_ms >= 1000 and cfg.duration_ms <= 3600000
+  out = io.open(event_path, 'w')
+  if not out then printf('[native_battle_qa] cannot open %s', event_path); finalize('ERROR', 'event_file_open_failed'); return end
+  if not valid then finalize('ERROR', 'invalid_config'); return end
+  local console = get_console(); god_before = console:get_bool('g_god') == true
+  armed = true; console:execute('g_god on')
+  if gw_squad_combat and type(gw_squad_combat.set_debug) == 'function' then
+    gw_squad_combat.set_debug(true)
+  end
+  if not orig_reach_fake_target and xr_reach_task and xr_reach_task.action_reach_task_location and
+      type(xr_reach_task.action_reach_task_location.fake_target) == 'function' then
+    orig_reach_fake_target = xr_reach_task.action_reach_task_location.fake_target
+    xr_reach_task.action_reach_task_location.fake_target = function(act_self, squad)
+      local npc = act_self and act_self.object
+      local hold = squad and setup_plan and setup_plan.hold_defenders_at_spawn and
+        setup_plan.hold_spawn_by_squad and setup_plan.hold_spawn_by_squad[squad.id]
+      if hold and npc then
+        local p = pos(npc)
+        if p and hold.pos and dist2(p, hold.pos) <= 12 * 12 then
+          npc:set_dest_level_vertex_id(npc:level_vertex_id())
+          npc:set_movement_type(move.stand)
+          return
+        end
+        if hold.vertex and npc:level_vertex_id() ~= hold.vertex then
+          npc:set_dest_level_vertex_id(hold.vertex)
+          npc:set_movement_type(move.walk)
+          return
+        end
+      end
+      return orig_reach_fake_target(act_self, squad)
+    end
+  end
+  if cfg.mode ~= 'invisible-preflight' and (cfg.observer_mode == 'invisible' or cfg.observer_mode == 'invisible-freecam') then
+    local module = _G.xr_combat_ignore
+    if type(module.is_enemy) ~= 'function' or getfenv(module.is_enemy) ~= module then error('actor_filter_environment_unavailable') end
+    filter_module = module; filter_debug_before = rawget(module, 'DEV_DEBUG'); filter_invis_before = rawget(xrs_debug_tools, 'debug_invis')
+    rawset(module, 'DEV_DEBUG', true); rawset(xrs_debug_tools, 'debug_invis', true)
+    console:execute('g_god off'); actor_hit_available = not console:get_bool('g_god')
+    emit('observer', {phase = 'actor_target_filter', enabled = module.DEV_DEBUG == true and xrs_debug_tools.debug_invis == true,
+      global_debug = field(_G.DEV_DEBUG), module_debug = module.DEV_DEBUG, other_npc_filter_unchanged = true,
+      god = false, actor_hit_available = actor_hit_available})
+  end
+  if cfg.mode == 'invisible-preflight' then
+    ignore_actor_before = console:get_bool('ai_ignore_actor') == true
+    console:execute('ai_ignore_actor on')
+    ignore_actor_enabled = console:get_bool('ai_ignore_actor') == true
+    ignore_actor_armed = ignore_actor_enabled
+    emit('observer', {phase = 'native_invisibility_probe', command = 'ai_ignore_actor', enabled = ignore_actor_enabled, previous = ignore_actor_before})
+  end
+  math.randomseed(cfg.seed)
+  if event_bus and type(event_bus.subscribe) == 'function' then
+    frame_subscription = event_bus.subscribe('level_on_frame', on_tick)
+    callback_driver = 'level_on_frame'
+  else
+    RegisterScriptCallback('actor_on_update', on_tick)
+    callback_driver = 'actor_on_update_fallback'
+  end
+  RegisterScriptCallback('npc_on_hit_callback', safe_hit)
+  RegisterScriptCallback('npc_on_hear_callback', safe_hear)
+  RegisterScriptCallback('npc_on_death_callback', safe_death)
+  RegisterScriptCallback('npc_on_net_destroy', safe_destroy)
+  RegisterScriptCallback('actor_on_before_hit', safe_actor_before_hit)
+  RegisterScriptCallback('actor_on_hit_callback', safe_actor_hit)
+  RegisterScriptCallback('on_level_changing', on_level_change)
+end
+
+function on_game_start()
+  local ok, err = pcall(initialize)
+  if not ok then
+    if cfg then finalize('ERROR', 'initialization: ' .. tostring(err))
+    else printf('[native_battle_qa] initialization unavailable: %s', tostring(err)) end
+  end
+end

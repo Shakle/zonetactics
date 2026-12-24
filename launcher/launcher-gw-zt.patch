@@ -1,0 +1,3739 @@
+diff --git a/package-lock.json b/package-lock.json
+index 003cbe6..15dbe67 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -20,8 +20,7 @@
+         "marked": "^18.0.9",
+         "normalize.css": "^8.0.1",
+         "svelte-i18n": "^4.0.1",
+-        "svelte-preprocess": "^6.0.3",
+-        "tauri-plugin-window-state-api": "github:tauri-apps/tauri-plugin-window-state#v1"
++        "svelte-preprocess": "^6.0.3"
+       },
+       "devDependencies": {
+         "@sveltejs/vite-plugin-svelte": "6.2.1",
+@@ -2043,14 +2042,6 @@
+         }
+       }
+     },
+-    "node_modules/tauri-plugin-window-state-api": {
+-      "version": "0.0.0",
+-      "resolved": "git+ssh://git@github.com/tauri-apps/tauri-plugin-window-state.git#dd4c37f73ffd4b497da32c5c58333b5e896d35bc",
+-      "license": "MIT or APACHE-2.0",
+-      "dependencies": {
+-        "@tauri-apps/api": "1.6.0"
+-      }
+-    },
+     "node_modules/tauri-plugin-window-state-api/node_modules/@tauri-apps/api": {
+       "version": "1.6.0",
+       "resolved": "https://registry.npmjs.org/@tauri-apps/api/-/api-1.6.0.tgz",
+diff --git a/package.json b/package.json
+index 82f66c9..c4a970d 100644
+--- a/package.json
++++ b/package.json
+@@ -7,8 +7,8 @@
+     "dev": "vite dev",
+     "build": "vite build",
+     "preview": "vite preview",
+-    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+-    "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
++    "check": "svelte-check --tsconfig ./tsconfig.json",
++    "check:watch": "svelte-check --tsconfig ./tsconfig.json --watch",
+     "gen-icons": "tauri icon src-tauri/icons/icon.png",
+     "tauri-build-windows": "tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc",
+     "tauri-dev": "tauri dev",
+@@ -28,8 +28,7 @@
+     "marked": "^18.0.9",
+     "normalize.css": "^8.0.1",
+     "svelte-i18n": "^4.0.1",
+-    "svelte-preprocess": "^6.0.3",
+-    "tauri-plugin-window-state-api": "github:tauri-apps/tauri-plugin-window-state#v1"
++    "svelte-preprocess": "^6.0.3"
+   },
+   "devDependencies": {
+     "@sveltejs/vite-plugin-svelte": "6.2.1",
+diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
+index a8d6fc7..3fe9d14 100644
+--- a/src-tauri/Cargo.toml
++++ b/src-tauri/Cargo.toml
+@@ -5,6 +5,10 @@ description = "A Tauri App"
+ authors = ["Chugunov Roman"]
+ edition = "2024"
+ 
++[features]
++# Local Mac preview bundles its own native engine and runtime preparation kit.
++native-macos = []
++
+ # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+ 
+ [lib]
+diff --git a/src-tauri/src/configs/AppConfig.rs b/src-tauri/src/configs/AppConfig.rs
+index 404b002..3cf081b 100644
+--- a/src-tauri/src/configs/AppConfig.rs
++++ b/src-tauri/src/configs/AppConfig.rs
+@@ -254,6 +254,12 @@ pub struct RunParams {
+   // alife values above are NOT written, so the preset stays effective.
+   #[serde(default)]
+   pub alife_overrides_initialized: bool,
++  /// Enable the isolated Zone Tactics (ZT) overlay addon (addons/zonetactics).
++  #[serde(default, alias = "alt_ai_enabled")]
++  pub zt_enabled: bool,
++  /// Optional user-selected path to an original S.T.A.L.K.E.R.: Call of Pripyat installation (used on macOS).
++  #[serde(default)]
++  pub original_cop_path: Option<String>,
+ }
+ 
+ impl Default for RunParams {
+@@ -271,7 +277,7 @@ impl Default for RunParams {
+       checks: false,
+       debug_spawn: false,
+       vid_mode: "800x600 (60Hz)".to_string(),
+-      render: RenderType::RendererR4,
++      render: if cfg!(target_os = "macos") { RenderType::RendererRgl } else { RenderType::RendererR4 },
+       lang: LangType::Rus,
+       fov: 82.0,
+       hud_fov: 0.6,
+@@ -288,6 +294,8 @@ impl Default for RunParams {
+       alife_process_time: ALIFE_DEFAULT_PROCESS_TIME,
+       alife_switch_distance: ALIFE_DEFAULT_SWITCH_DISTANCE,
+       alife_overrides_initialized: false,
++      zt_enabled: false,
++      original_cop_path: None,
+     }
+   }
+ }
+@@ -441,7 +449,8 @@ impl Default for AppConfig {
+   fn default() -> Self {
+     let install_path = Self::get_path();
+     let modes = get_available_resolutions().unwrap_or_else(|_| vec!["800x600 (60Hz)".to_string()]);
+-    let max_mode = modes.first().cloned().unwrap_or_else(|| "800x600 (60Hz)".to_string());
++    let max_mode = if cfg!(target_os = "macos") { "1280x800 (60Hz)".to_string() }
++      else { modes.first().cloned().unwrap_or_else(|| "800x600 (60Hz)".to_string()) };
+ 
+     let mut run_params = RunParams::default();
+     run_params.vid_mode = max_mode.clone();
+@@ -702,6 +711,10 @@ impl AppConfig {
+   }
+ 
+   fn get_path() -> String {
++    #[cfg(target_os = "macos")]
++    if let Some(home_dir) = std::env::var_os("HOME") {
++      return PathBuf::from(home_dir).join("Games/Global War").to_string_lossy().into_owned();
++    }
+     std::env::current_exe()
+       .map(|exe| exe.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from(".")))
+       .unwrap_or_else(|_| PathBuf::from("."))
+diff --git a/src-tauri/src/handlers/configs.rs b/src-tauri/src/handlers/configs.rs
+index ec31a8a..a8b9085 100644
+--- a/src-tauri/src/handlers/configs.rs
++++ b/src-tauri/src/handlers/configs.rs
+@@ -66,6 +66,15 @@ pub async fn update_run_params(app: tauri::AppHandle, mut run_params: RunParams)
+   Ok(RunParamsApplyStatus { user_ltx, alife_ltx })
+ }
+ 
++#[tauri::command]
++pub async fn set_debug_spawner(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
++  let state = app.try_state::<Arc<Mutex<AppConfig>>>().ok_or("Config not initialized")?;
++  let mut config_guard = state.lock().await;
++  config_guard.run_params.check_spawner = enabled;
++  config_guard.save().map_err(|e| e.to_string())?;
++  Ok(enabled)
++}
++
+ #[tauri::command]
+ pub async fn get_presets(service: tauri::State<'_, Arc<Mutex<Service>>>) -> Result<Vec<IndexPreset>, String> {
+   let provider_id = {
+diff --git a/src-tauri/src/handlers/mod.rs b/src-tauri/src/handlers/mod.rs
+index fa7ed03..9c2f614 100644
+--- a/src-tauri/src/handlers/mod.rs
++++ b/src-tauri/src/handlers/mod.rs
+@@ -1,5 +1,6 @@
+ pub mod register;
+ 
++pub mod addon;
+ pub mod compress;
+ pub mod configs;
+ pub mod continue_download_version;
+diff --git a/src-tauri/src/handlers/process.rs b/src-tauri/src/handlers/process.rs
+index 3df12c8..d91b516 100644
+--- a/src-tauri/src/handlers/process.rs
++++ b/src-tauri/src/handlers/process.rs
+@@ -56,6 +56,7 @@ pub enum LaunchError {
+   ExitedImmediately(String),
+   LtxPrepareFailed(String),
+   ConfigLocked(String),
++  OriginalGameRequired(String),
+ }
+ 
+ impl LaunchError {
+@@ -68,6 +69,7 @@ impl LaunchError {
+       LaunchError::ExitedImmediately(_) => "exited_immediately",
+       LaunchError::LtxPrepareFailed(_) => "ltx_prepare_failed",
+       LaunchError::ConfigLocked(_) => "config_locked",
++      LaunchError::OriginalGameRequired(_) => "original_game_required",
+     }
+   }
+ 
+@@ -79,7 +81,8 @@ impl LaunchError {
+       | LaunchError::SpawnFailed(d)
+       | LaunchError::ExitedImmediately(d)
+       | LaunchError::LtxPrepareFailed(d)
+-      | LaunchError::ConfigLocked(d) => d.clone(),
++      | LaunchError::ConfigLocked(d)
++      | LaunchError::OriginalGameRequired(d) => d.clone(),
+     }
+   }
+ }
+@@ -106,16 +109,12 @@ fn log_launch_error(e: LaunchError) -> LaunchError {
+ /// True when the file name of `exe_path` is one of the known Stalker launcher
+ /// stubs (Stalker-CoC.exe / Stalker-CoP.exe / Stalker-CS.exe / Stalker.exe).
+ fn is_stalker_launcher_stub(exe_path: &str) -> bool {
+-  let Some(file_name) = Path::new(exe_path).file_name().and_then(|n| n.to_str()) else {
++  let Some(file_name) = exe_path.rsplit(['/', '\\']).next() else {
+     return false;
+   };
+-  STALKER_LAUNCHER_STEMS.iter().any(|stem| {
+-    if cfg!(windows) {
+-      file_name.eq_ignore_ascii_case(&format!("{stem}.exe"))
+-    } else {
+-      file_name.eq_ignore_ascii_case(stem)
+-    }
+-  })
++  let lower = file_name.to_ascii_lowercase();
++  let bare_name = lower.strip_suffix(".exe").unwrap_or(&lower);
++  STALKER_LAUNCHER_STEMS.iter().any(|stem| bare_name.eq_ignore_ascii_case(stem))
+ }
+ 
+ // Resolve the launch target (exe, working dir) by priority tiers. The engine is
+@@ -133,6 +132,10 @@ fn is_stalker_launcher_stub(exe_path: &str) -> bool {
+ // in temp/rar$ paths and on machines without CoP. Launching the engine binary
+ // directly avoids all of it, so the stubs are never used.
+ pub(crate) fn resolve_launch_target(version: &Version, installed_path: &Path) -> (PathBuf, PathBuf) {
++  #[cfg(all(target_os = "macos", feature = "native-macos"))]
++  if let Ok(runtime) = crate::utils::native_macos::runtime_root(installed_path) {
++    return (runtime.join("bin/xr_3da"), runtime);
++  }
+   // Tier 1: explicit exe_path (relative to installed_path; absolute also works via join)
+   if let Some(exe_rel) = version.exe_path.as_ref() {
+     if is_stalker_launcher_stub(exe_rel) {
+@@ -140,7 +143,7 @@ pub(crate) fn resolve_launch_target(version: &Version, installed_path: &Path) ->
+       log::info!("launch tier 1: exe_path {:?} is a Stalker launcher stub, ignored", exe_rel);
+     } else {
+       let candidate = installed_path.join(exe_rel);
+-      if candidate.exists() {
++      if crate::utils::engine_binary::is_native_engine(&candidate) {
+         log::info!("launch tier 1 (exe_path): {:?}", candidate);
+         return (candidate, installed_path.to_path_buf());
+       }
+@@ -171,7 +174,7 @@ pub(crate) fn resolve_launch_target(version: &Version, installed_path: &Path) ->
+ /// Reads only `AppConfig` (already held by the caller) — no `Service` state,
+ /// so this never waits behind the background network task's long-held
+ /// `Service` lock (provider ping, index fetch, ...).
+-async fn resolve_version_for_launch(config: &AppConfig, version_name: Option<&str>, use_main: bool) -> Result<Version, String> {
++pub(crate) async fn resolve_version_for_launch(config: &AppConfig, version_name: Option<&str>, use_main: bool) -> Result<Version, String> {
+   if use_main || version_name.is_none() {
+     return crate::service::get_release::get_main_version_from_config(config)
+       .await
+@@ -267,11 +270,65 @@ async fn run_game_claimed(
+   let target_path = version.installed_path.clone();
+ 
+   let installed_path = PathBuf::from(&target_path);
+-  let (exe, cwd) = resolve_launch_target(&version, &installed_path);
++  let zt_enabled = run_params_snapshot.zt_enabled;
++  let zt_dir = installed_path.join("addons").join("zonetactics");
++  if zt_enabled && !zt_dir.join("addon.json").is_file() {
++    return Err(log_launch_error(LaunchError::ExeNotFound(
++      "Zone Tactics (ZT) addon is enabled but addons/zonetactics/addon.json is missing".to_string(),
++    )));
++  }
++
++  #[cfg(all(target_os = "macos", feature = "native-macos"))]
++  let (exe, cwd, user_ltx_path, tmp_ltx_path, addon_args) = {
++    let app_handle = app.clone();
++    let assets_path = installed_path.clone();
++    let runtime = tauri::async_runtime::spawn_blocking(move ||
++      crate::utils::native_macos::prepare_runtime(&app_handle, &assets_path)
++    ).await.map_err(|e| log_launch_error(LaunchError::LtxPrepareFailed(e.to_string())))?
++      .map_err(|e| log_launch_error(LaunchError::LtxPrepareFailed(e)))?;
++
++    let mut extra_args: Vec<String> = Vec::new();
++    let engine_exe = if zt_enabled {
++      crate::utils::native_macos::ensure_addon_link(&runtime, &zt_dir)
++        .map_err(|e| log_launch_error(LaunchError::LtxPrepareFailed(e)))?;
++      extra_args.push("-addon_gamedata".to_string());
++      extra_args.push("addon_zt/gamedata".to_string());
++      if zt_dir.join("macos-overlays/gamedata").is_dir() {
++        extra_args.push("-addon_gamedata".to_string());
++        extra_args.push("addon_zt/macos-overlays/gamedata".to_string());
++      }
++      let addon_engine = zt_dir.join("bin/xr_3da");
++      if addon_engine.is_file() {
++        let runtime_addon_exe = runtime.join("bin/xr_3da_zt");
++        crate::utils::native_macos::sync_addon_binary(&addon_engine, &runtime_addon_exe)
++          .map_err(|e| log_launch_error(LaunchError::SpawnFailed(e)))?;
++        runtime_addon_exe
++      } else {
++        runtime.join("bin/xr_3da")
++      }
++    } else {
++      runtime.join("bin/xr_3da")
++    };
++
++    (engine_exe, runtime.clone(), runtime.join("appdata/user.ltx"), runtime.join("appdata/tmp.ltx"), extra_args)
++  };
++  #[cfg(not(all(target_os = "macos", feature = "native-macos")))]
++  let (exe, cwd, addon_args) = {
++    let (mut exe, cwd) = resolve_launch_target(&version, &installed_path);
++    let mut extra_args: Vec<String> = Vec::new();
++    if zt_enabled {
++      exe = zt_dir.join("bin").join(game_exe());
++      extra_args.push("-addon_gamedata".to_string());
++      extra_args.push("addons\\zonetactics\\gamedata".to_string());
++    }
++    (exe, cwd, extra_args)
++  };
++  #[cfg(not(all(target_os = "macos", feature = "native-macos")))]
+   let user_ltx_path = match &version.userltx_path {
+     Some(value) => Path::new(value).to_path_buf(),
+     None => Path::new(&target_path).join(APPDATA_DIR).join(USER_LTX),
+   };
++  #[cfg(not(all(target_os = "macos", feature = "native-macos")))]
+   let tmp_ltx_path = Path::new(&target_path).join(APPDATA_DIR).join(TMP_LTX);
+   let alife_ltx_path = crate::handlers::user_ltx::alife_ltx_path_in(&cwd);
+ 
+@@ -299,6 +356,7 @@ async fn run_game_claimed(
+   // sscanf("%[^ ] ") (truncated at the first space) from an ANSI command line
+   // and then decoded as UTF-8 — both break non-ASCII/spaced paths.
+   let mut run_params: Vec<String> = Vec::new();
++  run_params.extend(addon_args);
+ 
+   if run_params_snapshot.check_no_staging {
+     run_params.push("-no_staging".to_string());
+@@ -373,12 +431,21 @@ async fn run_game_claimed(
+     subst_drive.is_some()
+   );
+ 
++  #[cfg(all(target_os = "macos", feature = "native-macos"))]
++  let (game_stdout, game_stderr) = {
++    let output = std::fs::File::create(cwd.join("last-launch.log"))
++      .map_err(|e| log_launch_error(LaunchError::SpawnFailed(e.to_string())))?;
++    let errors = output.try_clone().map_err(|e| log_launch_error(LaunchError::SpawnFailed(e.to_string())))?;
++    (Stdio::from(output), Stdio::from(errors))
++  };
++  #[cfg(not(all(target_os = "macos", feature = "native-macos")))]
++  let (game_stdout, game_stderr) = (Stdio::null(), Stdio::null());
+   let child = match Command::new(&launch_exe)
+     .args(&run_params)
+     .current_dir(&effective_cwd)
+     .stdin(Stdio::null())
+-    .stdout(Stdio::null())
+-    .stderr(Stdio::null())
++    .stdout(game_stdout)
++    .stderr(game_stderr)
+     .spawn()
+   {
+     Ok(child) => child,
+diff --git a/src-tauri/src/handlers/register.rs b/src-tauri/src/handlers/register.rs
+index 87451c5..4dd9047 100644
+--- a/src-tauri/src/handlers/register.rs
++++ b/src-tauri/src/handlers/register.rs
+@@ -10,12 +10,19 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
+     handlers::process::get_game_status,
+     handlers::process::check_install_path,
+     handlers::process::open_explorer,
++    // zt addon
++    handlers::addon::get_addon_status,
++    handlers::addon::set_zt_enabled,
++    handlers::addon::set_original_cop_path,
++    handlers::addon::install_addon_from_zip,
++    handlers::addon::remove_addon,
+     // window
+     handlers::window::app_exit,
+     // configs
+     handlers::configs::get_config,
+     handlers::configs::save_config,
+     handlers::configs::update_run_params,
++    handlers::configs::set_debug_spawner,
+     handlers::configs::get_presets,
+     handlers::configs::get_lang,
+     handlers::configs::set_lang,
+diff --git a/src-tauri/src/handlers/release.rs b/src-tauri/src/handlers/release.rs
+index e935581..c7f63db 100644
+--- a/src-tauri/src/handlers/release.rs
++++ b/src-tauri/src/handlers/release.rs
+@@ -222,7 +222,9 @@ pub async fn get_installed_versions(app_config: tauri::State<'_, Arc<Mutex<AppCo
+         &v.installed_path,
+         game_exe()
+       );
+-      if !path.exists() || !((path_bin.exists() && path_exe.exists()) || (engine_path_exists && fsgame_path_exists)) || !path.is_dir() {
++      let native_assets_ready = cfg!(all(target_os = "macos", feature = "native-macos"))
++        && path.join("fsgame.ltx").is_file() && path.join("gamedata/configs").is_dir();
++      if !path.exists() || !((path_bin.exists() && path_exe.exists()) || (engine_path_exists && fsgame_path_exists) || native_assets_ready) || !path.is_dir() {
+         continue;
+       }
+ 
+diff --git a/src-tauri/src/handlers/service.rs b/src-tauri/src/handlers/service.rs
+index 11a924b..d53a54a 100644
+--- a/src-tauri/src/handlers/service.rs
++++ b/src-tauri/src/handlers/service.rs
+@@ -479,12 +479,15 @@ fn rebase_path(old_root: &str, new_root: &str, path: &str) -> Option<String> {
+     return None;
+   }
+ 
+-  let mut rebased = PathBuf::from(new_root);
++  // Preserve an imported Windows destination's separator style on macOS.
++  let separator = if new_root.contains('\\') && !new_root.contains('/') { '\\' } else { std::path::MAIN_SEPARATOR };
++  let mut rebased = new_root.trim_end_matches(['/', '\\']).to_string();
+   for component in &target[root.len()..] {
+-    rebased.push(component);
++    rebased.push(separator);
++    rebased.push_str(component);
+   }
+-
+-  Some(rebased.to_string_lossy().into_owned())
++  if rebased.is_empty() { rebased.push(separator); }
++  Some(rebased)
+ }
+ 
+ /// Collect release index JSON from live API data for preview.
+diff --git a/src-tauri/src/handlers/user_ltx.rs b/src-tauri/src/handlers/user_ltx.rs
+index b8e44a2..cc9996e 100644
+--- a/src-tauri/src/handlers/user_ltx.rs
++++ b/src-tauri/src/handlers/user_ltx.rs
+@@ -69,7 +69,7 @@ pub async fn userltx_set_path(app: tauri::AppHandle, path: String) -> Result<(),
+ /// Resolve user.ltx / tmp.ltx for the version that Launch would prefer.
+ pub fn resolve_ltx_paths(config: &AppConfig) -> Option<(PathBuf, PathBuf)> {
+   let version = resolve_active_version(config)?;
+-  let installed = PathBuf::from(&version.installed_path);
++  let installed = resolve_game_root(&version);
+   let user = match &version.userltx_path {
+     Some(p) => PathBuf::from(p),
+     None => installed.join(APPDATA_DIR).join(USER_LTX),
+@@ -82,6 +82,10 @@ pub fn resolve_ltx_paths(config: &AppConfig) -> Option<(PathBuf, PathBuf)> {
+ /// manually, otherwise the install directory. Matches the CWD picked by
+ /// `resolve_launch_target` (handlers/process.rs).
+ pub fn resolve_game_root(version: &Version) -> PathBuf {
++  #[cfg(all(target_os = "macos", feature = "native-macos"))]
++  if let Ok(runtime) = crate::utils::native_macos::runtime_root(Path::new(&version.installed_path)) {
++    return runtime;
++  }
+   if let Some(fsgame) = version.fsgame_path.as_ref() {
+     if let Some(parent) = Path::new(fsgame).parent().filter(|p| !p.as_os_str().is_empty()) {
+       return parent.to_path_buf();
+@@ -463,6 +467,9 @@ fn lang_to_ltx(lng: crate::configs::AppConfig::LangType) -> String {
+ }
+ 
+ fn render_to_ltx(renderer: crate::configs::AppConfig::RenderType) -> String {
++  if cfg!(target_os = "macos") {
++    return "renderer_r3".to_string();
++  }
+   match renderer {
+     crate::configs::AppConfig::RenderType::RendererR2 => "renderer_r2".to_string(),
+     crate::configs::AppConfig::RenderType::RendererR25 => "renderer_r2.5".to_string(),
+diff --git a/src-tauri/src/logger.rs b/src-tauri/src/logger.rs
+index c396ace..5031873 100644
+--- a/src-tauri/src/logger.rs
++++ b/src-tauri/src/logger.rs
+@@ -71,10 +71,12 @@ impl Logger {
+   /// read-only, e.g. Program Files or a service spawn), then degrades to
+   /// console-only. The logger must not take the whole app down.
+   pub fn new(min_level: LogLevel) -> Self {
+-    let candidates = [
+-      std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+-      std::env::temp_dir(),
+-    ];
++    #[cfg(target_os = "macos")]
++    let preferred = std::env::var_os("HOME").map(PathBuf::from)
++      .unwrap_or_else(std::env::temp_dir).join("Library/Logs/GlobalWarNative");
++    #[cfg(not(target_os = "macos"))]
++    let preferred = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
++    let candidates = [preferred, std::env::temp_dir()];
+ 
+     let mut chosen: Option<PathBuf> = None;
+     for dir in candidates {
+diff --git a/src-tauri/src/service/get_release.rs b/src-tauri/src/service/get_release.rs
+index c6ef2ee..23dbc56 100644
+--- a/src-tauri/src/service/get_release.rs
++++ b/src-tauri/src/service/get_release.rs
+@@ -486,12 +486,10 @@ pub async fn get_local_version_from_config(config: &AppConfig) -> Result<Vec<Ver
+     }
+ 
+     let bin_path = path.join(BIN_DIR);
+-    if !bin_path.exists() {
+-      continue;
+-    }
+-
++    let native_assets = cfg!(all(target_os = "macos", feature = "native-macos"))
++      && path.join("gamedata/configs").is_dir() && path.join("fsgame.ltx").is_file();
+     let engine_path = bin_path.join(game_exe());
+-    if !engine_path.exists() {
++    if !native_assets && (!bin_path.exists() || !engine_path.exists()) {
+       continue;
+     }
+ 
+@@ -546,7 +544,9 @@ pub async fn get_main_version_from_config(config: &AppConfig) -> Option<Version>
+   let g_script_path = scripts_path.join(SCRIPT_G);
+   let mut name = "[UNKNOWN]".to_owned();
+ 
+-  if !bin_path.exists() || !exe_path.exists() {
++  let native_assets = cfg!(all(target_os = "macos", feature = "native-macos"))
++    && current_path.join("gamedata/configs").is_dir() && current_path.join("fsgame.ltx").is_file();
++  if !native_assets && (!bin_path.exists() || !exe_path.exists()) {
+     return None;
+   }
+ 
+diff --git a/src-tauri/src/service/updater.rs b/src-tauri/src/service/updater.rs
+index dc75562..374f545 100644
+--- a/src-tauri/src/service/updater.rs
++++ b/src-tauri/src/service/updater.rs
+@@ -41,80 +41,9 @@ impl ServiceUpdater {
+     crate::utils::locks::lock(&self.original_exe).clone()
+   }
+ 
+-  pub async fn check(&self, api_client: &ApiClient, current_version: String) -> Result<Option<ReleaseGit>> {
+-    log::debug!("ServiceUpdater.check, start");
+-
+-    // Try the static release index first (0 API calls).
+-    let provider_id = api_client.current_provider()?.id();
+-    if let Ok(index) = crate::service::index::load_index(provider_id).await {
+-      log::debug!("ServiceUpdater.check, launcher version from index: {}", &index.launcher.version);
+-      let current_v = Version::parse(&current_version).unwrap_or(Version::new(0, 0, 0));
+-      let latest_v = Version::parse(&index.launcher.version).unwrap_or(Version::new(0, 0, 0));
+-
+-      if latest_v > current_v {
+-        // Strict classification (platform string first, file name as a
+-        // fallback): an entry naming no known launcher binary is dropped so
+-        // it can never win the asset `find()` in `download`.
+-        let assets: Vec<ReleaseAssetGit> = index
+-          .launcher
+-          .assets
+-          .iter()
+-          .filter_map(|a| {
+-            let platform = ReleasePlatform::from_launcher_name(&a.platform).or_else(|| ReleasePlatform::from_launcher_name(&a.name))?;
+-            Some(ReleaseAssetGit {
+-              name: a.name.clone(),
+-              platform,
+-              size: a.size,
+-              download_link: a.url.clone(),
+-            })
+-          })
+-          .collect();
+-        // An update that cannot be installed on this platform must not be
+-        // offered: without a matching asset the UI would prompt for a restart
+-        // that changes nothing (e.g. a tag published without a macOS build).
+-        if !has_platform_asset(&assets) {
+-          log::warn!("ServiceUpdater.check, no launcher asset for this platform in index {}, skipping update", &index.launcher.version);
+-          return Ok(None);
+-        }
+-        return Ok(Some(ReleaseGit {
+-          name: "Launcher".to_string(),
+-          version: index.launcher.version,
+-          assets,
+-        }));
+-      }
+-      return Ok(None);
+-    }
+-
+-    // Fallback: original API path.
+-    let api = api_client.current_provider()?;
+-
+-    let project_id = if api.is_suppot_subgroups() {
+-      REPO_LAUNCGER_ID_2.to_string()
+-    } else {
+-      GITHUB_LAUNCHER_REPO_NAME.to_string()
+-    };
+-    let latest_release = api.get_launcher_latest_release(MAIN_DEVELOPER_NAME, &project_id).await?;
+-
+-    log::debug!("ServiceUpdater.check, latest_release.tag_name: {:?}", &latest_release.version);
+-
+-    let current_v = Version::parse(&current_version).unwrap_or(Version::new(0, 0, 0));
+-    let latest_v = Version::parse(&latest_release.version).unwrap_or(Version::new(0, 0, 0));
+-
+-    log::debug!(
+-      "ServiceUpdater.check, current_v: {} latest_v: {} need update: {}",
+-      &current_version,
+-      &latest_release.version,
+-      latest_v > current_v
+-    );
+-
+-    if latest_v > current_v {
+-      if !has_platform_asset(&latest_release.assets) {
+-        log::warn!("ServiceUpdater.check, no launcher asset for this platform in release {}, skipping update", &latest_release.version);
+-        return Ok(None);
+-      }
+-      return Ok(Some(latest_release));
+-    }
+-
++  pub async fn check(&self, _api_client: &ApiClient, _current_version: String) -> Result<Option<ReleaseGit>> {
++    // Upstream ChugunovRoman/launcher-gw self-update is disabled in the Zone Tactics (ZT) fork on all
++    // platforms so Windows/macOS builds never overwrite themselves with the vanilla launcher.
+     Ok(None)
+   }
+ 
+diff --git a/src-tauri/src/setup.rs b/src-tauri/src/setup.rs
+index fae500b..67198cc 100644
+--- a/src-tauri/src/setup.rs
++++ b/src-tauri/src/setup.rs
+@@ -68,7 +68,7 @@ pub fn setup_panic_logger(logger: Arc<std::sync::Mutex<Logger>>) {
+ pub fn tauri_setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+   log::info!("Start app setup");
+ 
+-  let (config, mut config_load_error) = match AppConfig::load_or_create(app.handle()) {
++  let (mut config, mut config_load_error) = match AppConfig::load_or_create(app.handle()) {
+     Ok(cfg) => (cfg, None),
+     Err(e) => {
+       log::error!("AppConfig::load_or_create failed, falling back to in-memory defaults: {}", e);
+@@ -102,6 +102,8 @@ pub fn tauri_setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+     let _ = app.handle().emit("config-load-error", &err_msg);
+   }
+ 
++  #[cfg(all(target_os = "macos", feature = "native-macos"))]
++  crate::utils::native_macos::import_game_from_environment(&mut config);
+   let config_arc = Arc::new(Mutex::new(config));
+   let config_arc_clone = config_arc.clone();
+ 
+diff --git a/src-tauri/src/utils/mod.rs b/src-tauri/src/utils/mod.rs
+index 7effa9c..995e885 100644
+--- a/src-tauri/src/utils/mod.rs
++++ b/src-tauri/src/utils/mod.rs
+@@ -1,5 +1,8 @@
+ pub mod CountingWriter;
+ pub mod encoding;
++pub mod engine_binary;
++#[cfg(all(target_os = "macos", feature = "native-macos"))]
++pub mod native_macos;
+ pub mod errors;
+ pub mod git;
+ pub mod hash;
+diff --git a/src-tauri/src/utils/patch_markers.rs b/src-tauri/src/utils/patch_markers.rs
+index 780f7c6..40196a7 100644
+--- a/src-tauri/src/utils/patch_markers.rs
++++ b/src-tauri/src/utils/patch_markers.rs
+@@ -104,7 +104,7 @@ pub fn assert_safe_patch_name(name: &str) -> Result<()> {
+     anyhow::bail!("empty patch name");
+   }
+   // Guard against path traversal via malicious tag names.
+-  if name.contains('/') || name.contains('\\') || name.contains("..") || name.contains('\0') {
++  if name.contains('/') || name.contains('\\') || name.contains("..") || name.contains('\0') || name.contains(':') {
+     anyhow::bail!("invalid patch name (contains path separator or '..'): {}", name);
+   }
+   // Catches what the character checks above cannot spell out on their own:
+diff --git a/src-tauri/src/utils/paths.rs b/src-tauri/src/utils/paths.rs
+index 1665796..00bf051 100644
+--- a/src-tauri/src/utils/paths.rs
++++ b/src-tauri/src/utils/paths.rs
+@@ -276,9 +276,8 @@ pub fn is_temp_path(path: &Path) -> Vec<&'static str> {
+     codes.push(TEMP_PATH_CODE_TEMP_DIR);
+   }
+ 
+-  let has_rar_segment = path
+-    .components()
+-    .any(|c| c.as_os_str().to_string_lossy().to_lowercase().starts_with("rar$"));
++  // Windows paths may be imported from a launcher config on macOS.
++  let has_rar_segment = normalized.split('\\').any(|part| part.starts_with("rar$"));
+   if has_rar_segment {
+     codes.push(TEMP_PATH_CODE_RAR_TEMP);
+   }
+diff --git a/src-tauri/src/utils/video.rs b/src-tauri/src/utils/video.rs
+index ec6c628..81b4511 100644
+--- a/src-tauri/src/utils/video.rs
++++ b/src-tauri/src/utils/video.rs
+@@ -1,12 +1,16 @@
++#[cfg(not(target_os = "macos"))]
+ use winit::dpi::PhysicalSize;
++#[cfg(not(target_os = "macos"))]
+ use winit::monitor::VideoMode;
+ 
+ // Вспомогательная функция для вычисления площади разрешения
++#[cfg(not(target_os = "macos"))]
+ fn resolution_area(size: PhysicalSize<u32>) -> u64 {
+   (size.width as u64) * (size.height as u64)
+ }
+ 
+ // Сравнение двух видеорежимов: сначала по площади (убывание), потом по частоте (убывание)
++#[cfg(not(target_os = "macos"))]
+ fn compare_video_modes(a: &VideoMode, b: &VideoMode) -> std::cmp::Ordering {
+   let area_a = resolution_area(a.size());
+   let area_b = resolution_area(b.size());
+@@ -17,6 +21,7 @@ fn compare_video_modes(a: &VideoMode, b: &VideoMode) -> std::cmp::Ordering {
+ }
+ 
+ /// Получает все разрешения основного монитора, отсортированные по убыванию качества
++#[cfg(not(target_os = "macos"))]
+ pub fn get_available_resolutions() -> Result<Vec<String>, String> {
+   let event_loop = winit::event_loop::EventLoop::new().map_err(|e| format!("Не удалось создать EventLoop: {}", e))?;
+ 
+@@ -46,3 +51,41 @@ pub fn get_available_resolutions() -> Result<Vec<String>, String> {
+   let resolutions: Vec<String> = resolutions_with_data.into_iter().map(|(_, s)| s).collect();
+   Ok(resolutions)
+ }
++
++// Tauri owns the Cocoa event loop. A second winit EventLoop (especially from
++// an IPC thread or a repeated config load) cannot be created on macOS.
++#[cfg(target_os = "macos")]
++pub fn get_available_resolutions() -> Result<Vec<String>, String> {
++  use std::ffi::c_void;
++  #[link(name = "CoreGraphics", kind = "framework")]
++  unsafe extern "C" {
++    fn CGMainDisplayID() -> u32;
++    fn CGDisplayCopyAllDisplayModes(display: u32, options: *const c_void) -> *const c_void;
++    fn CGDisplayModeGetWidth(mode: *const c_void) -> usize;
++    fn CGDisplayModeGetHeight(mode: *const c_void) -> usize;
++    fn CGDisplayModeGetRefreshRate(mode: *const c_void) -> f64;
++  }
++  #[link(name = "CoreFoundation", kind = "framework")]
++  unsafe extern "C" {
++    fn CFArrayGetCount(array: *const c_void) -> isize;
++    fn CFArrayGetValueAtIndex(array: *const c_void, index: isize) -> *const c_void;
++    fn CFRelease(object: *const c_void);
++  }
++  let mut modes = std::collections::BTreeSet::new();
++  unsafe {
++    let array = CGDisplayCopyAllDisplayModes(CGMainDisplayID(), std::ptr::null());
++    if array.is_null() { return Err("Cannot query macOS display modes".to_string()); }
++    for index in 0..CFArrayGetCount(array) {
++      let mode = CFArrayGetValueAtIndex(array, index);
++      if mode.is_null() { continue; }
++      let width = CGDisplayModeGetWidth(mode);
++      let height = CGDisplayModeGetHeight(mode);
++      let hz = CGDisplayModeGetRefreshRate(mode).round() as u32;
++      if width > 0 && height > 0 { modes.insert((width, height, if hz == 0 { 60 } else { hz })); }
++    }
++    CFRelease(array);
++  }
++  // Also offer a conservative window size, independent of Retina pixel size.
++  modes.insert((1280, 800, 60));
++  Ok(modes.into_iter().rev().map(|(w, h, hz)| format!("{w}x{h} ({hz}Hz)")).collect())
++}
+diff --git a/src-tauri/tauri.conf.json b/src-tauri/tauri.conf.json
+index ff7b368..4c6d447 100644
+--- a/src-tauri/tauri.conf.json
++++ b/src-tauri/tauri.conf.json
+@@ -63,7 +63,7 @@
+   "bundle": {
+     "publisher": "Global War Developers",
+     "shortDescription": "GWD Launcher",
+-    "copyright": "Copyright (C) 2025 Global War Developers, GSC Game World",
++    "copyright": "MIT License — Chugunov Roman / Global War Developers & Zone Tactics (ZT) contributors. Unofficial fan project, not affiliated with GSC Game World.",
+     "category": "Game",
+     "homepage": "https://vk.com/wargreat",
+     "active": false,
+@@ -72,6 +72,10 @@
+     "icon": [
+       "icons/icon.png"
+     ],
++    "resources": {
++      "../LICENSE": "LICENSE",
++      "../THIRD-PARTY-LICENSES.txt": "THIRD-PARTY-LICENSES.txt"
++    },
+     "windows": {
+       "webviewInstallMode": {
+         "type": "embedBootstrapper"
+diff --git a/src/App.svelte b/src/App.svelte
+index 1fde862..d771f0b 100644
+--- a/src/App.svelte
++++ b/src/App.svelte
+@@ -7,8 +7,6 @@
+   import { quintOut } from "svelte/easing";
+ 
+   import Header from "./Components/Header.svelte";
+-  import MenuBar from "./Components/MenuBar.svelte";
+-  import LinksBar from "./Components/LinksBar.svelte";
+ 
+   import Dialogs from "./Dialogs/index.svelte";
+ 
+@@ -23,14 +21,15 @@
+   import TokensView from "./Views/Tokens.svelte";
+   import FactionSettingsView from "./Views/FactionSettings.svelte";
+   import { onMount } from "svelte";
++  import { prefersReducedMotion } from "svelte/motion";
+   import { invoke } from "@tauri-apps/api/core";
+ 
+   import { configReady, startupState, configLoadError } from "./store/main";
+   import { _ } from "svelte-i18n";
+   import { currentView, previousView } from "./store/menu";
+ 
+-  let bgUrl = "/static/bg.jpg";
+-  let flyOffset: number = 500;
++  let bgUrl = $state("/static/bg.jpg");
++  let activeBlobUrl: string | null = null;
+   let bgLoadFailed = false;
+   const VIEW_ORDER: string[] = [
+     "home",
+@@ -74,27 +73,24 @@
+     }
+   });
+ 
+-  // Обработчик выбора view
+-  function handleSelect(view: string) {
+-    currentView.select(view);
+-  }
+   function getDirection(): "forward" | "backward" {
+     if (!$previousView) return "forward";
+ 
+     const currentIndex = VIEW_ORDER.indexOf($currentView);
+     const prevIndex = VIEW_ORDER.indexOf($previousView);
+ 
+-    if (currentIndex > prevIndex) return "forward"; // вперёд → снизу
+-    if (currentIndex < prevIndex) return "backward"; // назад → сверху
++    if (currentIndex > prevIndex) return "forward";
++    if (currentIndex < prevIndex) return "backward";
+     return "forward";
+   }
++
+   function getFlyParams() {
+     const dir = getDirection();
+     return {
+-      duration: 500,
++      duration: prefersReducedMotion.current ? 0 : 210,
+       easing: quintOut,
+-      y: dir === "forward" ? flyOffset : -flyOffset,
+-      opacity: 0.8,
++      x: dir === "forward" ? 12 : -12,
++      opacity: 0,
+     };
+   }
+ 
+@@ -102,7 +98,12 @@
+     try {
+       const bytes = await invoke<number[]>("get_launcher_bg");
+       const blob = new Blob([new Uint8Array(bytes)], { type: "image/jpeg" });
+-      bgUrl = URL.createObjectURL(blob);
++      const nextUrl = URL.createObjectURL(blob);
++      if (activeBlobUrl) {
++        URL.revokeObjectURL(activeBlobUrl);
++      }
++      activeBlobUrl = nextUrl;
++      bgUrl = nextUrl;
+       bgLoadFailed = false;
+     } catch (err) {
+       console.error("Failed to load background:", err);
+@@ -111,42 +112,32 @@
+   }
+ 
+   onMount(() => {
+-    flyOffset = Math.round(window.innerHeight);
+-
+-    const handleResize = () => {
+-      flyOffset = Math.round(window.innerHeight);
+-    };
+-    window.addEventListener("resize", handleResize);
+-
+     return () => {
+-      window.removeEventListener("resize", handleResize);
++      if (activeBlobUrl) {
++        URL.revokeObjectURL(activeBlobUrl);
++        activeBlobUrl = null;
++      }
+     };
+   });
+ </script>
+ 
+ <main class="container">
+-  <!-- svelte-ignore element_invalid_self_closing_tag -->
+-  <div class="bgimg" style="background-image: url({bgUrl})" />
++  <div class="bgimg" style="background-image: url('{bgUrl}')"></div>
++  <div class="bg-vignette"></div>
++  <div class="bg-scrim" class:scrim-active={$currentView !== "home"}></div>
+   <Header />
+   {#if $configLoadError}
+     <div class="config-error-banner">
+       {$_("app.dlg.configLoadError")}{$configLoadError}
+     </div>
+   {/if}
+-  <div class="appbody">
+-    <div class="menubar">
+-      <MenuBar onSelect={handleSelect} />
+-    </div>
+-    <div class="main" data-tauri-drag-region>
+-      {#each [$currentView] as view (view)}
+-        <div in:fly={getFlyParams()} style="width: 100%; height: 100%;">
+-          <svelte:component this={views[view]} />
+-        </div>
+-      {/each}
+-    </div>
+-    <div class="bar">
+-      <LinksBar />
+-    </div>
++  <div class="main" data-tauri-drag-region>
++    {#each [$currentView] as view (view)}
++      {@const View = views[view]}
++      <div class="view-frame" in:fly={getFlyParams()}>
++        <View />
++      </div>
++    {/each}
+   </div>
+ 
+   <Dialogs />
+@@ -154,13 +145,32 @@
+ 
+ <style>
+   :root {
+-    font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
+-    font-size: 16px;
+-    line-height: 24px;
++    --zt-accent: #e09b37;
++    --zt-accent-bright: #f2b856;
++    --zt-accent-deep: #b86f16;
++    --zt-accent-soft: rgba(224, 155, 55, 0.16);
++    --zt-accent-border: rgba(224, 155, 55, 0.36);
++    --zt-accent-glow: rgba(224, 155, 55, 0.34);
++
++    --zt-surface: rgba(13, 15, 19, 0.78);
++    --zt-surface-elevated: rgba(20, 23, 29, 0.86);
++    --zt-surface-hover: rgba(28, 32, 40, 0.88);
++    --zt-border: rgba(255, 255, 255, 0.08);
++    --zt-border-strong: rgba(255, 255, 255, 0.16);
++
++    --zt-text: #f3efe7;
++    --zt-text-muted: rgba(235, 229, 218, 0.64);
++    --zt-success: #5cd67d;
++    --zt-danger: #d9534f;
++    --zt-danger-hover: #e8625e;
++
++    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter, sans-serif;
++    font-size: 14px;
++    line-height: 1.45;
+     font-weight: 400;
+ 
+-    color: #f6f6f6;
+-    background-color: #f6f6f6;
++    color: var(--zt-text);
++    background-color: #0b0d10;
+ 
+     width: 100vw;
+     height: 100vh;
+@@ -174,9 +184,18 @@
+     user-select: none;
+   }
+ 
++  :global(*),
++  :global(*::before),
++  :global(*::after) {
++    box-sizing: border-box;
++  }
++
+   :global(body) {
+     height: 100%;
++    margin: 0;
++    color: var(--zt-text);
+   }
++
+   :global(#app) {
+     height: 100%;
+   }
+@@ -184,68 +203,100 @@
+   .container {
+     margin: 0;
+     display: grid;
+-    grid-template-rows: 42px 1fr;
+-    justify-content: center;
+-    text-align: center;
+-    height: 100%;
+-  }
+-  .bgimg {
+-    position: absolute;
+-    top: 0px;
+-    left: 0px;
++    --header-height: 62px;
++    --chrome: rgba(15, 16, 16, 0.88);
++    --amber: #ffc25c;
++    --muted: #b6b5ae;
++    --divider: rgba(255, 249, 226, 0.14);
++    grid-template-rows: var(--header-height) minmax(0, 1fr);
+     width: 100vw;
+     height: 100vh;
++    position: relative;
++    overflow: hidden;
++    isolation: isolate;
++  }
++
++  .bgimg {
++    position: fixed;
++    inset: 0;
+     background-repeat: no-repeat;
+-    background-position: center center;
++    background-position: 0% center;
+     background-size: cover;
+     transition: background-image 0.5s ease;
+-    z-index: -1;
++    z-index: 0;
+   }
+ 
+-  .appbody {
+-    display: grid;
+-    grid-template-columns: 80px 1fr 80px;
++  .bg-vignette {
++    position: fixed;
++    inset: 0;
++    pointer-events: none;
++    z-index: 1;
++    background:
++      linear-gradient(to bottom, rgba(8, 10, 13, 0.52) 0%, transparent 16%, transparent 62%, rgba(8, 10, 13, 0.84) 100%),
++      linear-gradient(to right, rgba(8, 10, 13, 0.45) 0%, transparent 14%);
+   }
++
++  .bg-scrim {
++    position: fixed;
++    inset: 0;
++    pointer-events: none;
++    z-index: 2;
++    background: rgba(9, 11, 15, 0.74);
++    backdrop-filter: blur(12px);
++    -webkit-backdrop-filter: blur(12px);
++    opacity: 0;
++    transition: opacity 0.28s ease;
++  }
++
++  .bg-scrim.scrim-active {
++    opacity: 1;
++  }
++
+   .main {
++    z-index: 10;
+     -webkit-app-region: drag;
+     position: relative;
+-    /* overflow: auto;
+-    height: 95vh; */
++    min-width: 0;
++    min-height: 0;
++    overflow: hidden;
+   }
++
++  .view-frame {
++    width: 100%;
++    height: 100%;
++  }
++
+   .main::-webkit-scrollbar {
+-    width: 12px;
++    width: 8px;
+   }
+   .main::-webkit-scrollbar-track {
+     background: transparent;
+   }
+   .main::-webkit-scrollbar-thumb {
+-    background-color: rgba(61, 93, 236, 0.8);
+-    border-radius: 6px;
+-    border: 3px solid transparent;
++    background-color: rgba(224, 155, 55, 0.55);
++    border-radius: 999px;
++    border: 2px solid transparent;
+     background-clip: content-box;
+   }
+   .main::-webkit-scrollbar-thumb:hover {
+-    background-color: rgba(61, 93, 236, 1);
++    background-color: rgba(224, 155, 55, 0.85);
+   }
+   .main::-webkit-scrollbar-button {
+     display: none;
+   }
+-  .bar {
+-    /* background-color: rgba(0, 0, 0, 0.5); */
+-  }
+ 
+   .config-error-banner {
+-    background-color: rgba(200, 60, 60, 0.85);
++    position: fixed;
++    top: var(--header-height);
++    left: 0;
++    right: 0;
++    background-color: rgba(185, 52, 48, 0.9);
++    border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+     color: #fff;
+     padding: 8px 16px;
+-    font-size: 0.85rem;
++    font-size: 12.5px;
+     text-align: center;
+     z-index: 100;
+-  }
+-
+-  @media (max-width: 1920px) and (max-height: 1080px) {
+-    .container {
+-      background-size: 1920px 1080px;
+-    }
++    backdrop-filter: blur(12px);
+   }
+ </style>
+diff --git a/src/Components/Bg.svelte b/src/Components/Bg.svelte
+index 5ecc0f3..532769c 100644
+--- a/src/Components/Bg.svelte
++++ b/src/Components/Bg.svelte
+@@ -8,15 +8,21 @@
+ 
+ <style>
+   .bg-item {
+-    padding: 12px 12px;
++    padding: 16px 18px;
+     -webkit-app-region: no-drag;
+-    background-color: rgba(40, 40, 40, 0.6);
+-    border-radius: 6px;
++    background-color: rgba(15, 18, 23, 0.74);
++    border: 1px solid rgba(255, 255, 255, 0.08);
++    border-radius: 12px;
+     margin-bottom: 1rem;
+     overflow: hidden;
+-    transition: background-color 0.2s ease;
++    backdrop-filter: blur(12px);
++    -webkit-backdrop-filter: blur(12px);
++    transition:
++      background-color 0.2s ease,
++      border-color 0.2s ease;
+   }
+   .bg-item:hover {
+-    background-color: rgba(50, 50, 50, 0.7);
++    background-color: rgba(22, 26, 33, 0.82);
++    border-color: rgba(255, 255, 255, 0.12);
+   }
+ </style>
+diff --git a/src/Components/Button.svelte b/src/Components/Button.svelte
+index 8e8da90..bb6f8d5 100644
+--- a/src/Components/Button.svelte
++++ b/src/Components/Button.svelte
+@@ -29,36 +29,57 @@
+ 
+ <style>
+   .btn {
+-    color: white;
+-    background-color: rgba(61, 93, 236, 0.8);
+-    transition: background-color 0.15s ease;
+-    border-radius: 3px;
++    display: inline-flex;
++    align-items: center;
++    justify-content: center;
++    color: #f7ead1;
++    background-color: rgba(224, 155, 55, 0.16);
++    border: 1px solid rgba(224, 155, 55, 0.36);
++    font-weight: 500;
++    transition:
++      background-color 0.15s ease,
++      border-color 0.15s ease,
++      color 0.15s ease;
++    border-radius: 8px;
+     -webkit-app-region: no-drag;
+   }
+   .btn:hover {
+     cursor: pointer;
+-    background-color: rgba(61, 93, 236, 1);
++    background-color: rgba(224, 155, 55, 0.28);
++    border-color: rgba(242, 184, 86, 0.65);
+   }
+ 
+   .btn_inactive {
+     cursor: default;
+-    background-color: rgba(0, 0, 0, 0.8);
++    opacity: 0.5;
++    background-color: rgba(255, 255, 255, 0.05);
++    border-color: rgba(255, 255, 255, 0.1);
++    color: rgba(235, 229, 218, 0.6);
+   }
+   .btn_inactive:hover {
+-    background-color: rgba(0, 0, 0, 0.8);
++    cursor: default;
++    background-color: rgba(255, 255, 255, 0.05);
++    border-color: rgba(255, 255, 255, 0.1);
+   }
+ 
+   .btn_red {
+-    background-color: rgba(251, 50, 0, 0.8);
++    color: #f7b3b0;
++    background-color: rgba(217, 83, 79, 0.22);
++    border-color: rgba(217, 83, 79, 0.5);
+   }
+   .btn_red:hover {
+-    background-color: rgba(251, 50, 0, 1);
++    color: #fff;
++    background-color: rgba(217, 83, 79, 0.85);
++    border-color: rgba(232, 98, 94, 0.9);
+   }
+ 
+   .btn_yellow {
+-    background-color: rgba(236, 180, 61, 0.9);
++    color: #141009;
++    background-color: rgba(235, 176, 77, 0.92);
++    border-color: rgba(242, 184, 86, 0.9);
++    font-weight: 600;
+   }
+   .btn_yellow:hover {
+-    background-color: rgba(236, 180, 61, 1);
++    background-color: rgba(242, 184, 86, 1);
+   }
+ </style>
+diff --git a/src/Components/Checkbox.svelte b/src/Components/Checkbox.svelte
+index 266eca5..96a12a3 100644
+--- a/src/Components/Checkbox.svelte
++++ b/src/Components/Checkbox.svelte
+@@ -48,36 +48,38 @@
+     cursor: pointer;
+   }
+ 
+-  /* Скрыть стандартный чекбокс */
+   .checkbox-label input[type="checkbox"] {
+     -webkit-app-region: no-drag;
+     appearance: none;
+-    width: 20px;
+-    height: 20px;
+-    border: 2px solid white;
++    width: 18px;
++    height: 18px;
++    border: 1.5px solid rgba(235, 229, 218, 0.45);
+     border-radius: 50%;
+-    background: rgba(30, 30, 30, 0.8);
++    background: rgba(15, 18, 23, 0.85);
+     outline: none;
+     cursor: pointer;
+     position: relative;
+-    transition: background 0.2s ease;
++    transition: background 0.2s ease, border-color 0.2s ease;
++  }
++
++  .checkbox-label input[type="checkbox"]:checked {
++    border-color: #e09b37;
+   }
+ 
+-  /* Синий кружок внутри */
+   .checkbox-label input[type="checkbox"]::after {
+     content: "";
+     position: absolute;
+     top: 50%;
+     left: 50%;
+-    width: 10px;
+-    height: 10px;
++    width: 8px;
++    height: 8px;
+     border-radius: 50%;
+-    background: #007acc; /* Синий цвет */
++    background: #f2b856;
+     opacity: 0;
+     transform: translate(-50%, -50%) scale(0.8);
+     transition:
+-      opacity 0.25s ease,
+-      transform 0.25s ease;
++      opacity 0.2s ease,
++      transform 0.2s ease;
+   }
+ 
+   /* Показываем кружок, когда чекбокс checked */
+diff --git a/src/Components/Header.svelte b/src/Components/Header.svelte
+index 0b5b9c0..aad1219 100644
+--- a/src/Components/Header.svelte
++++ b/src/Components/Header.svelte
+@@ -4,14 +4,14 @@
+   import { getVersion } from "@tauri-apps/api/app";
+   import { getCurrentWindow } from "@tauri-apps/api/window";
+   import { saveWindowState, StateFlags } from "@tauri-apps/plugin-window-state";
+-  import { _ } from "svelte-i18n";
+-  import { locale } from "svelte-i18n";
++  import { _, locale } from "svelte-i18n";
+ 
+-  import { X, Minus, Minimize2, Maximize2, RefreshCw } from "lucide-svelte";
++  import { Check, Globe, RefreshCw, Settings } from "lucide-svelte";
++  import MenuBar from "./MenuBar.svelte";
++  import { currentView } from "../store/menu";
+   import { Lang } from "../consts";
+   import {
+     connectStatus,
+-    fontColor,
+     launcherDwnNeedUpdate,
+     launcherDwnProgress,
+     launcherDwnVersion,
+@@ -22,12 +22,11 @@
+   import Spin from "./Spin.svelte";
+ 
+   let isMaximized = $state(false);
+-  let version = $state("0.1.0");
++  let version = $state("");
+ 
+   let langs = $state([Lang.Ru, Lang.En]);
+   let currentLangIndex = $state(0);
+-  let langIconPath = $derived(`/static/lang/${langs[currentLangIndex]}.png`);
+-
++  let langCode = $derived(langs[currentLangIndex].toUpperCase());
+   const window = getCurrentWindow();
+ 
+   const windowMoveHandler = async () => {
+@@ -43,9 +42,7 @@
+   const minimizeWindowHandler = () => window.minimize();
+   const toggleMaximizeHandler = async () => {
+     await window.toggleMaximize();
+-
+     isMaximized = await window.isMaximized();
+-
+     await saveWindowState(StateFlags.ALL);
+   };
+   const toggleLang = async () => {
+@@ -60,9 +57,9 @@
+ 
+   async function loadLang() {
+     const lang = await invoke<Lang>("get_lang");
+-    currentLangIndex = langs.indexOf(lang);
+-    $locale = lang;
+-    console.log("loadLang: ", lang, currentLangIndex);
++    const idx = langs.indexOf(lang);
++    currentLangIndex = idx >= 0 ? idx : 0;
++    $locale = langs[currentLangIndex];
+   }
+ 
+   function restartAppHandler() {
+@@ -71,121 +68,313 @@
+ 
+   onMount(async () => {
+     version = await getVersion();
+-    console.log("version: ", version);
+     loadLang();
+   });
+ 
+   $effect(() => {
+-    if ($newLauncherVersionDownloaded !== "" && version !== "0.1.0" && version === $newLauncherVersionDownloaded) {
++    if ($newLauncherVersionDownloaded !== "" && version && version === $newLauncherVersionDownloaded) {
+       launcherDwnNeedUpdate.set(false);
+       launcherDwnVersion.set(version);
+     }
+   });
+ </script>
+ 
+-<header>
+-  <h5 class="title" role="button" tabindex="0" ondblclick={toggleMaximizeHandler}>
+-    <span>GWD Launcher {version}</span> <span style="color: {$fontColor}; font-size: 0.7rem">{$_(`app.h.${$connectStatus}`)}</span>
+-    {#if $launcherDwnNeedUpdate && $launcherDwnVersion}
+-      <div style="width: 20px;"></div>
+-      {#if $launcherDwnProgress !== 100}
+-        <span>{$_(`app.h.download`)} {$launcherDwnVersion}</span>
++<header data-tauri-drag-region>
++  <div class="brand-area" data-tauri-drag-region>
++    <div class="traffic-lights">
++      <button
++        type="button"
++        class="tl-btn tl-close"
++        aria-label="Close"
++        onclick={closeWindowHandler}
++      >
++        <span class="tl-glyph">×</span>
++      </button>
++      <button
++        type="button"
++        class="tl-btn tl-min"
++        aria-label="Minimize"
++        onclick={minimizeWindowHandler}
++      >
++        <span class="tl-glyph">−</span>
++      </button>
++      <button
++        type="button"
++        class="tl-btn tl-max"
++        aria-label={isMaximized ? "Restore" : "Maximize"}
++        onclick={toggleMaximizeHandler}
++      >
++        <span class="tl-glyph">{isMaximized ? "⤡" : "+"}</span>
++      </button>
++    </div>
++
++    <div
++      class="identity"
++      title={!$launcherDwnNeedUpdate && $launcherDwnVersion ? $_("app.h.latest") : undefined}
++      data-tauri-drag-region
++      role="button"
++      tabindex="0"
++      ondblclick={toggleMaximizeHandler}
++      onkeydown={(e) => e.key === "Enter" && toggleMaximizeHandler()}
++    >
++      <svg class="mark" width="31" height="31" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true">
++        <circle cx="16" cy="16" r="2.6" />
++        {#each [0, 120, 240] as angle}
++          <g transform="rotate({angle} 16 16)">
++            <path d="M5 16a11 11 0 0 1 5.5-9.526l3.35 5.803A4.3 4.3 0 0 0 11.7 16Z" />
++            <path d="M2 16a14 14 0 0 1 11.57-13.79" fill="none" stroke="currentColor" stroke-width="1.5" />
++          </g>
++        {/each}
++      </svg>
++      <div class="brand">
++        <strong>Global War</strong>
++        <span class="version">
++          Launcher {version}
++          {#if !$launcherDwnNeedUpdate && $launcherDwnVersion}
++            <Check size={11} strokeWidth={2.2} aria-label={$_("app.h.latest")} />
++          {/if}
++        </span>
++      </div>
++    </div>
++  </div>
++
++  <MenuBar />
++
++  <div class="utilities" data-tauri-drag-region>
++    <span
++      class="connection"
++      class:offline={$startupState.providers.status === "error"}
++      title={$startupState.providers.status === "error" ? $_("app.h.updatesUnavailable") : undefined}
++      role="status"
++    >
++      {#if $startupState.providers.status === "pending"}
++        <Spin size={12} />
+       {:else}
+-        <span role="button" class="restart" onclick={restartAppHandler}>{$_(`app.h.restartApp`)}</span>
++        <span class="status-dot"></span>
+       {/if}
+-      <div style="width: 10px;"></div>
++      {$_(`app.h.${$connectStatus}`)}
++    </span>
++    <span class="divider"></span>
++    <button type="button" class="utility" onclick={toggleLang} title={$_("app.h.language")} aria-label={$_("app.h.language")}>
++      <Globe size={16} strokeWidth={1.7} />{langCode}
++    </button>
++    <button
++      type="button"
++      class="utility"
++      aria-current={$currentView === "settings" ? "page" : undefined}
++      aria-label={$_("app.menu.settings")}
++      title={$_("app.menu.settings")}
++      onclick={() => currentView.select("settings")}
++    >
++      <Settings size={19} strokeWidth={1.8} />
++    </button>
++  </div>
++
++  {#if $launcherDwnNeedUpdate && $launcherDwnVersion}
++    <div class="update">
+       {#if $launcherDwnProgress !== 100}
+-        <span>
+-          <Progress width={160} height={4} progress={$launcherDwnProgress} showPercents={false} />
+-        </span>
++        <span>{$_("app.h.download")}{$launcherDwnVersion}</span>
++        <Progress width={104} height={4} progress={$launcherDwnProgress} showPercents={false} style="margin: 0;" />
+       {:else}
+-        <div role="button" onclick={restartAppHandler} class="btn"><RefreshCw size={16} /></div>
++        <button type="button" class="utility" onclick={restartAppHandler}>
++          <RefreshCw size={14} />{$_("app.h.restartApp")}
++        </button>
+       {/if}
+-    {:else if !$launcherDwnNeedUpdate && $launcherDwnVersion}
+-      <div style="width: 20px;"></div>
+-      <span>{$_(`app.h.latest`)}</span>
+-    {:else if $startupState.providers.status === "pending"}
+-      <div style="width: 20px;"></div>
+-      <span>{$_(`app.h.updateChecking`)}</span>
+-      <div style="width: 10px;"></div>
+-      <span>
+-        <Spin size={16} />
+-      </span>
+-    {:else if $startupState.providers.status === "error"}
+-      <div style="width: 20px;"></div>
+-      <span>{$_(`app.h.updatesUnavailable`)}</span>
+-    {/if}
+-  </h5>
+-
+-  <div role="button" onclick={toggleLang} class="btn">
+-    <img class="langicon" src={langIconPath} alt={langs[currentLangIndex]} />
+-  </div>
+-  <div></div>
+-  <div role="button" onclick={toggleMaximizeHandler} class="btn">
+-    {#if isMaximized}
+-      <Minimize2 size={16} />
+-    {:else}
+-      <Maximize2 size={16} />
+-    {/if}
+-  </div>
+-  <div role="button" onclick={minimizeWindowHandler} class="btn"><Minus size={16} /></div>
+-  <div role="button" onclick={closeWindowHandler} class="btn close"><X size={16} /></div>
++    </div>
++  {/if}
+ </header>
+ 
+ <style>
+   header {
+     display: grid;
+-    grid-template-columns: 1fr 48px 10px 48px 48px 48px;
++    grid-template-columns: 1fr auto 1fr;
+     align-items: center;
+-    background-color: rgba(51, 219, 79, 0);
+-    width: 100vw;
+-  }
+-  h5 {
++    background: var(--chrome);
++    backdrop-filter: blur(26px);
++    -webkit-backdrop-filter: blur(26px);
++    border-bottom: 1px solid var(--divider);
+     -webkit-app-region: drag;
++    position: relative;
++    z-index: 40;
+   }
+-  span {
+-    padding-top: 4px;
++
++  .brand-area {
++    display: flex;
++    height: 100%;
++    align-items: center;
+   }
+-  .restart {
+-    -webkit-app-region: drag;
++
++  .traffic-lights {
++    display: flex;
++    align-items: center;
++    justify-content: center;
++    gap: 8px;
++    width: 86px;
++    flex-shrink: 0;
++    -webkit-app-region: no-drag;
+   }
+-  .restart:hover {
++
++  .tl-btn {
++    width: 12px;
++    height: 12px;
++    padding: 0;
++    border-radius: 50%;
++    border: 1px solid rgba(0, 0, 0, 0.28);
++    display: inline-flex;
++    align-items: center;
++    justify-content: center;
+     cursor: pointer;
++    transition: filter 0.12s ease, transform 0.12s ease;
++    -webkit-app-region: no-drag;
++  }
++
++  .tl-btn:hover {
++    filter: brightness(1.08);
++  }
++
++  .tl-btn:active {
++    transform: scale(0.92);
++  }
++
++  .tl-close {
++    background: #ff5f57;
++  }
++  .tl-min {
++    background: #febc2e;
++  }
++  .tl-max {
++    background: #28c840;
++  }
++
++  .tl-glyph {
++    font-size: 9px;
++    font-weight: 800;
++    line-height: 1;
++    color: rgba(30, 12, 10, 0.72);
++    opacity: 0;
++    transition: opacity 0.12s ease;
++    margin-top: -0.5px;
++    pointer-events: none;
++  }
++
++  .traffic-lights:hover .tl-glyph {
++    opacity: 1;
+   }
+ 
+-  .title {
++  .identity {
+     display: flex;
++    align-items: center;
++    height: 100%;
++    gap: 10px;
++    min-width: max-content;
++    padding-right: 14px;
++    -webkit-app-region: drag;
++  }
++
++  .identity > * {
++    pointer-events: none;
++  }
++
++  .mark { color: var(--amber); }
++
++  .brand {
++    display: flex;
++    flex-direction: column;
++    gap: 4px;
++    line-height: 1;
+     white-space: nowrap;
+-    text-align: left;
+-    text-indent: 3%;
+-    padding: 0;
+-    margin: 4px 0;
+-    padding-left: 20px;
+   }
+-  .langicon {
+-    width: 18px;
++
++  strong {
++    font-size: 14px;
++    letter-spacing: 0.095em;
++    font-weight: 800;
++    text-transform: uppercase;
+   }
+ 
+-  .btn {
+-    display: inline-flex;
++  .version {
++    color: var(--muted);
++    display: flex;
+     align-items: center;
+-    justify-content: center;
+-    width: 32px;
+-    height: 32px;
+-    border-radius: 4px;
+-    color: var(--text-color, white);
+-    transition:
+-      color 0.15s ease,
+-      background-color 0.15s ease;
+-    outline: none;
+-    -webkit-app-region: no-drag;
++    gap: 4px;
++    font-size: 10.5px;
++    letter-spacing: 0.035em;
++    font-variant-numeric: tabular-nums;
+   }
+ 
+-  .btn:hover {
+-    color: rgba(197, 228, 254, 0.9);
++  .utilities,
++  .utility,
++  .connection,
++  .update {
++    display: flex;
++    align-items: center;
++  }
++
++  .utilities {
++    height: 100%;
++    justify-content: flex-end;
++    padding: 0 16px 0 10px;
++    gap: 6px;
++  }
++
++  .connection {
++    gap: 8px;
++    font-size: 12px;
++    white-space: nowrap;
++    color: #d3d4ce;
++    font-weight: 500;
++  }
++
++  .status-dot {
++    color: var(--zt-success);
++    height: 7px;
++    width: 7px;
++    border-radius: 50%;
++    background: currentColor;
++    box-shadow: 0 0 9px color-mix(in srgb, currentColor 50%, transparent);
++  }
++
++  .offline .status-dot { color: #ff9776; }
++
++  .divider {
++    width: 1px;
++    height: 18px;
++    margin: 0 5px 0 14px;
++    background: var(--divider);
++  }
++
++  .utility {
++    background: transparent;
++    color: #d2d0c8;
++    font-size: 12px;
++    letter-spacing: 0.045em;
++    font-weight: 600;
++    gap: 7px;
++    height: 34px;
++    padding: 0 9px;
+     cursor: pointer;
++    -webkit-app-region: no-drag;
++    border: 0;
++    border-radius: 6px;
++    transition: background-color 150ms ease, color 150ms ease;
+   }
+-  .close:hover {
+-    color: rgba(254, 197, 208, 0.9);
++
++  .utility:hover, .utility:focus-visible, .utility[aria-current] {
++    color: var(--amber);
++    background-color: var(--zt-accent-soft);
++  }
++
++  .update {
++    position: absolute;
++    top: calc(100% + 10px);
++    right: 18px;
++    gap: 12px;
++    padding: 8px 12px;
++    border-radius: 8px;
++    border: 1px solid var(--zt-accent-border);
++    font-size: 12px;
++    background: #191915;
++    color: var(--amber);
++    -webkit-app-region: no-drag;
+   }
+ </style>
+diff --git a/src/Components/LaunchBtn.svelte b/src/Components/LaunchBtn.svelte
+index 0d4e108..17040f7 100644
+--- a/src/Components/LaunchBtn.svelte
++++ b/src/Components/LaunchBtn.svelte
+@@ -1,15 +1,55 @@
+ <script lang="ts">
+   import { _ } from "svelte-i18n";
+   import { invoke } from "@tauri-apps/api/core";
+-  import { gameStatus, launchError, localVersions, showDlgLaunchError } from "../store/main";
++  import { Play } from "lucide-svelte";
++  import {
++    appConfig,
++    configReady,
++    gameStatus,
++    launchError,
++    localVersions,
++    showDlgLaunchError,
++  } from "../store/main";
+   import { currentView } from "../store/menu";
+   import { mainVersion, selectedVersion } from "../store/upload";
+   import { normalizeLaunchError } from "../lib/main";
+ 
+-  // Game liveness is owned by the backend GameTracker ($gameStatus mirrors it);
+-  // the button only sends run_game and shows errors.
+-  // All startup state (selected version, main version, upload restore) is
+-  // filled by bootstrap() in lib/bootstrap.ts.
++  let debugEnabled = $state(false);
++  let debugBusy = $state(false);
++
++  $effect(() => {
++    if (!$configReady) return;
++    invoke<AppConfig>("get_config")
++      .then((cfg) => {
++        debugEnabled = !!cfg.run_params?.check_spawner;
++      })
++      .catch((e) => {
++        console.error("Failed to read check_spawner:", e);
++      });
++  });
++
++  async function toggleDebugMode(event: Event) {
++    const input = event.currentTarget as HTMLInputElement;
++    const desired = input.checked;
++    debugBusy = true;
++    try {
++      const saved = await invoke<boolean>("set_debug_spawner", { enabled: desired });
++      debugEnabled = saved;
++      appConfig.update((cfg) => {
++        if (cfg?.run_params) {
++          cfg.run_params.check_spawner = saved;
++        }
++        return cfg;
++      });
++    } catch (e) {
++      input.checked = !desired;
++      debugEnabled = !desired;
++      console.error("set_debug_spawner failed:", e);
++    } finally {
++      debugBusy = false;
++    }
++  }
++
+   const launchApp = async () => {
+     if (!$mainVersion && !$selectedVersion) {
+       currentView.select("versions");
+@@ -17,8 +57,6 @@
+     }
+     if ($gameStatus.running) return;
+ 
+-    // Only treat the launch as "main version" when the selection IS the main
+-    // version — otherwise run the explicitly selected installed version.
+     const useMain = !!$mainVersion && $selectedVersion === $mainVersion.name;
+     const versionName = useMain ? null : $selectedVersion;
+     if (!useMain && !versionName) {
+@@ -39,38 +77,179 @@
+   };
+ </script>
+ 
+-<span role="button" tabindex="0" class="launchbtn" class:launchbtn_inactive={$gameStatus.running} onclick={launchApp}>
+-  {#if !$gameStatus.running}
+-    {#if $selectedVersion}
+-      {$_("app.launch.start")} {$selectedVersion}
+-    {:else}
+-      {$_("app.launch.download")}
+-    {/if}
+-  {:else}
++<label
++  class="debug-row"
++  class:disabled={debugBusy || $gameStatus.running}
++  title={$_("app.launch.debugHint") + " (-dbg)"}
++>
++  <span class="debug-text">
++    <strong>
++      {$_("app.launch.debugMode")}
++      {#if debugEnabled}<span class="flag">-dbg</span>{/if}
++    </strong>
++    <span class="debug-hint">{$_("app.launch.debugHint")}</span>
++  </span>
++  <input
++    type="checkbox"
++    role="switch"
++    checked={debugEnabled}
++    disabled={debugBusy || $gameStatus.running}
++    onchange={toggleDebugMode}
++  />
++</label>
++
++<button
++  type="button"
++  class="launch"
++  disabled={$gameStatus.running}
++  onclick={launchApp}
++>
++  {#if $gameStatus.running}
++    <span class="running-dot" aria-hidden="true"></span>
+     {$_("app.launch.inGame")}
++  {:else}
++    <Play size={20} fill="currentColor" strokeWidth={0} aria-hidden="true" />
++    {$_($selectedVersion ? "app.launch.start" : "app.launch.download")}
+   {/if}
+-</span>
++</button>
+ 
+ <style>
+-  .launchbtn {
+-    position: absolute;
+-    bottom: 50px;
+-    right: 140px;
+-    padding: 10px 40px;
+-    background-color: rgba(61, 93, 236, 0.8);
+-    transition: background-color 0.15s ease;
+-    border-radius: 3px;
+-    -webkit-app-region: no-drag;
+-  }
+-  .launchbtn:hover {
++  .debug-row {
++    display: flex;
++    align-items: center;
++    gap: 20px;
++    min-height: 52px;
+     cursor: pointer;
+-    background-color: rgba(61, 93, 236, 1);
++    padding: 0 6px;
+   }
+-  .launchbtn_inactive {
++
++  .debug-row.disabled {
++    opacity: 0.6;
+     cursor: default;
+-    background-color: rgba(0, 0, 0, 0.8);
+   }
+-  .launchbtn_inactive:hover {
+-    background-color: rgba(0, 0, 0, 0.8);
++
++  .debug-text {
++    display: grid;
++    min-width: 164px;
++    gap: 4px;
++    line-height: 1.25;
++  }
++
++  strong {
++    font-size: 14px;
++    font-weight: 600;
++  }
++
++  .debug-hint {
++    font-size: 12px;
++    color: var(--muted);
++  }
++
++  .flag {
++    font: 11px ui-monospace, Menlo, monospace;
++    margin-left: 3px;
++    color: var(--amber);
++  }
++
++  input {
++    appearance: none;
++    -webkit-appearance: none;
++    display: grid;
++    align-items: center;
++    margin: 0;
++    width: 37px;
++    height: 21px;
++    padding: 3px;
++    border-radius: 20px;
++    background-color: #595a56;
++    cursor: inherit;
++    transition: background-color 160ms ease;
++  }
++
++  input::before {
++    content: "";
++    height: 15px;
++    width: 15px;
++    background-color: white;
++    box-shadow: 0 1px 3px #0005;
++    border-radius: 50%;
++    transition: transform 160ms ease;
++  }
++
++  input:checked { background-color: #f3b34d; }
++  input:checked::before { transform: translateX(16px); background-color: #211b11; }
++  .debug-row:hover input:enabled { filter: brightness(1.12); }
++  input:focus-visible { outline: 2px solid var(--amber); outline-offset: 3px; }
++
++  .launch {
++    position: relative;
++    display: inline-flex;
++    align-items: center;
++    justify-content: center;
++    gap: 12px;
++    border: 0;
++    padding: 0 20px 0 12px;
++    width: clamp(246px, 21vw, 320px);
++    height: 56px;
++    color: #20170a;
++    background: linear-gradient(105deg, #ffca6c 0%, #f5ad3a 84%);
++    border-radius: 6px;
++    clip-path: polygon(0 0, 100% 0, 100% calc(100% - 13px), calc(100% - 13px) 100%, 0 100%);
++    font-size: 16px;
++    font-weight: 800;
++    text-transform: uppercase;
++    letter-spacing: 0.09em;
++    box-shadow: inset 0 1px 0 #fff6;
++    cursor: pointer;
++    transition: filter 160ms ease, transform 150ms ease;
++  }
++
++  .launch::after {
++    content: "";
++    position: absolute;
++    top: 0;
++    right: -4px;
++    width: 34px;
++    height: 100%;
++    transform: skewX(-24deg);
++    background: repeating-linear-gradient(to right, #462b081f 0 6px, transparent 6px 12px);
++    transition: transform 200ms ease;
++  }
++
++  .launch:enabled:hover {
++    filter: brightness(1.09);
++  }
++
++  .launch:enabled:hover::after {
++    transform: translateX(-6px) skewX(-24deg);
++  }
++
++  .launch:enabled:active {
++    transform: scale(0.985);
++    filter: brightness(0.96);
++  }
++
++  .launch:focus-visible {
++    outline: 2px solid #342208;
++    outline-offset: -5px;
++  }
++
++  .launch:disabled {
++    cursor: default;
++    color: var(--zt-text);
++    background: #2a332c;
++    box-shadow: none;
++  }
++
++  .running-dot {
++    width: 8px;
++    height: 8px;
++    border-radius: 50%;
++    background: var(--zt-success);
++  }
++
++  @media (prefers-reduced-motion: reduce) {
++    .launch, .launch::after, input::before { transition: none; }
++    .launch:enabled:hover::after { transform: skewX(-24deg); }
+   }
+ </style>
+diff --git a/src/Components/LinksBar.svelte b/src/Components/LinksBar.svelte
+index 0c69447..519987e 100644
+--- a/src/Components/LinksBar.svelte
++++ b/src/Components/LinksBar.svelte
+@@ -1,24 +1,64 @@
+ <script lang="ts">
+-  import { open } from '@tauri-apps/plugin-shell';
+-
++  import { _ } from "svelte-i18n";
++  import { open } from "@tauri-apps/plugin-shell";
+   import { Discord, Boosty, Steam, Tg, Vk, Youtube } from "../Icons";
++
++  const links = [
++    { name: "VK", component: Vk, size: 19, url: "https://vk.com/wargreat" },
++    { name: "Discord", component: Discord, size: 18, url: "https://discord.com/servers/s-t-a-l-k-e-r-global-war-454947294027055114" },
++    { name: "Telegram", component: Tg, size: 22, url: "https://t.me/wargreat" },
++    { name: "Steam", component: Steam, size: 18, url: "https://steamcommunity.com/groups/wargreat" },
++    { name: "YouTube", component: Youtube, size: 19, url: "https://www.youtube.com/channel/UCz0iDM0TfhtxerHenIXTRuA" },
++    { name: "Boosty", component: Boosty, size: 18, url: "https://boosty.to/globalwar" },
++  ];
+ </script>
+ 
+-<div class="linksbar">
+-  <Vk size={46} onclick={() => open("https://vk.com/wargreat") } />
+-  <Discord size={40} onclick={() => open("https://discord.com/servers/s-t-a-l-k-e-r-global-war-454947294027055114") } />
+-  <Tg size={60} onclick={() => open("https://t.me/wargreat") } />
+-  <Steam size={40} onclick={() => open("https://steamcommunity.com/groups/wargreat") } />
+-  <Youtube size={40} onclick={() => open("https://www.youtube.com/channel/UCz0iDM0TfhtxerHenIXTRuA") } />
+-  <Boosty size={40} onclick={() => open("https://boosty.to/globalwar") } />
++<div class="community">
++  <span class="label">{$_("app.menu.community")}</span>
++  <div class="linksbar">
++    {#each links as link (link.name)}
++      {@const Icon = link.component}
++      <div class="link-item" title={link.name}>
++        <Icon size={link.size} color="currentColor" onclick={() => open(link.url)} />
++      </div>
++    {/each}
++  </div>
+ </div>
+ 
+ <style>
+-  .linksbar {
+-    margin-top: 20px;
++  .community {
+     display: grid;
+-    grid-template-rows: 80px 80px 80px 80px 80px 80px 1fr;
++    gap: 5px;
++    padding-top: 4px;
++  }
++
++  .label {
++    text-transform: uppercase;
++    font-size: 10px;
++    font-weight: 650;
++    letter-spacing: 0.16em;
++    color: #a7a69f;
++  }
++
++  .linksbar {
++    display: flex;
+     align-items: center;
+-    justify-items: anchor-center;
++    gap: 7px;
++    margin-left: -8px;
++  }
++
++  .link-item :global(.btn) {
++    height: 32px;
++    width: 34px;
++    color: #d3d1c9;
++    border-radius: 6px;
++    transition: color 150ms ease, background-color 150ms ease;
++  }
++
++  .link-item :global(.btn:hover),
++  .link-item :global(.btn:focus-visible) {
++    filter: none;
++    color: var(--amber);
++    background: var(--zt-accent-soft);
+   }
+ </style>
+diff --git a/src/Components/MenuBar.svelte b/src/Components/MenuBar.svelte
+index 7391bc9..9b8743c 100644
+--- a/src/Components/MenuBar.svelte
++++ b/src/Components/MenuBar.svelte
+@@ -1,121 +1,127 @@
+ <script lang="ts">
+-  import { Home, Settings, RunParams, Keybindings, Pack, Unpack, Releases, Versions, Tokens, FactionEditor } from "../Icons";
++  import { _ } from "svelte-i18n";
++  import {
++    House, SlidersHorizontal, Keyboard, Layers, Shield,
++    Package, PackageOpen, Tag, KeyRound,
++  } from "lucide-svelte";
+   import { allowPackMod } from "../store/main";
+   import { currentView } from "../store/menu";
+ 
+-  const { onSelect } = $props<{ onSelect: (view: string) => void }>();
++  const primaryItems = $derived([
++    { id: "home", label: $_("app.menu.main"), title: $_("app.menu.main"), icon: House },
++    { id: "runParams", label: $_("app.menu.paramsShort"), title: $_("app.menu.runparams"), icon: SlidersHorizontal },
++    { id: "keybindings", label: $_("app.menu.controlsShort"), title: $_("app.menu.keybindings"), icon: Keyboard },
++    { id: "versions", label: $_("app.menu.versionsShort"), title: $_("app.menu.versions"), icon: Layers },
++    { id: "factionSettings", label: $_("app.menu.factionsShort"), title: $_("app.menu.factionSettings"), icon: Shield },
++  ]);
++
++  const devItems = $derived([
++    { id: "pack", title: $_("app.labels.pack"), icon: Package },
++    { id: "unpack", title: $_("app.labels.unpack"), icon: PackageOpen },
++    { id: "releases", title: $_("app.labels.releases"), icon: Tag },
++    { id: "tokens", title: $_("app.labels.tokens"), icon: KeyRound },
++  ]);
+ </script>
+ 
+-<div class="menubar">
+-  <div class="baritem" class:active={$currentView === "home"}>
+-    <Home
+-      size={40}
+-      onclick={() => {
+-        onSelect("home");
+-      }} />
+-  </div>
+-  <div class="baritem" class:active={$currentView === "runParams"}>
+-    <RunParams
+-      size={40}
+-      onclick={() => {
+-        onSelect("runParams");
+-      }} />
+-  </div>
+-  <div class="baritem" class:active={$currentView === "keybindings"}>
+-    <Keybindings
+-      size={40}
+-      onclick={() => {
+-        onSelect("keybindings");
+-      }} />
+-  </div>
+-  <div class="baritem" class:active={$currentView === "versions"}>
+-    <Versions
+-      size={54}
+-      onclick={() => {
+-        onSelect("versions");
+-      }} />
+-  </div>
+-  <div class="baritem" class:active={$currentView === "factionSettings"}>
+-    <FactionEditor
+-      size={40}
+-      onclick={() => {
+-        onSelect("factionSettings");
+-      }} />
+-  </div>
++<nav class:developer={$allowPackMod} aria-label={$_("app.menu.nav")}>
++  {#each primaryItems as item (item.id)}
++    {@const Icon = item.icon}
++    <button
++      type="button"
++      title={item.title}
++      aria-current={$currentView === item.id ? "page" : undefined}
++      onclick={() => currentView.select(item.id)}
++    >
++      <Icon size={17} strokeWidth={1.8} aria-hidden="true" />
++      {item.label}
++    </button>
++  {/each}
+   {#if $allowPackMod}
+-    <div class="baritem" class:active={$currentView === "pack"}>
+-      <Pack
+-        size={40}
+-        onclick={() => {
+-          onSelect("pack");
+-        }} />
+-    </div>
+-    <div class="baritem" class:active={$currentView === "unpack"}>
+-      <Unpack
+-        size={40}
+-        onclick={() => {
+-          onSelect("unpack");
+-        }} />
+-    </div>
+-    <div class="baritem" class:active={$currentView === "releases"}>
+-      <Releases
+-        size={40}
+-        onclick={() => {
+-          onSelect("releases");
+-        }} />
+-    </div>
+-    <div class="baritem" class:active={$currentView === "tokens"}>
+-      <Tokens
+-        size={40}
+-        onclick={() => {
+-          onSelect("tokens");
+-        }} />
+-    </div>
+-  {:else}
+-    <div></div>
+-    <div></div>
+-    <div></div>
+-    <div></div>
++    <span class="divider"></span>
++    {#each devItems as item (item.id)}
++      {@const Icon = item.icon}
++      <button
++        type="button"
++        class="tool"
++        aria-label={item.title}
++        title={item.title}
++        aria-current={$currentView === item.id ? "page" : undefined}
++        onclick={() => currentView.select(item.id)}
++      >
++        <Icon size={17} strokeWidth={1.8} aria-hidden="true" />
++      </button>
++    {/each}
+   {/if}
+-  <div class="baritem baritem__latest" class:active={$currentView === "settings"}>
+-    <Settings
+-      size={40}
+-      onclick={() => {
+-        onSelect("settings");
+-      }} />
+-  </div>
+-</div>
++</nav>
+ 
+ <style>
+-  .menubar {
+-    margin-top: 20px;
++  nav {
+     display: flex;
+-    flex-direction: column;
+     align-items: center;
+-    background-color: rgba(0, 0, 0, 0);
+-    justify-items: anchor-center;
+     height: 100%;
++    -webkit-app-region: no-drag;
+   }
+ 
+-  .baritem {
+-    position: relative;
+-    display: flex;
++  button {
++    display: inline-flex;
+     align-items: center;
+-    padding-left: 16px; /* отступ для места под кружок */
+-    height: 72px;
++    justify-content: center;
++    position: relative;
++    height: 100%;
++    gap: 8px;
++    padding: 0 clamp(12px, 1.35vw, 23px);
++    border: 0;
++    font-size: 13.5px;
++    font-weight: 550;
++    color: #c1c0b9;
++    background: transparent;
++    cursor: pointer;
++    white-space: nowrap;
++    transition: color 150ms ease, background 150ms ease;
++  }
++
++  button:hover,
++  button:focus-visible {
++    color: var(--zt-text);
++    background-color: rgba(255, 255, 255, 0.045);
++  }
++
++  button[aria-current] {
++    color: var(--amber);
++    background: linear-gradient(0deg, rgba(246, 178, 62, 0.11), transparent 88%);
+   }
+-  .baritem.active::before {
++
++  button::after {
+     content: "";
+     position: absolute;
+-    left: 0;
+-    width: 8px;
+-    height: 8px;
+-    border-radius: 50%;
+-    background-color: white;
++    inset: auto 0 -1px;
++    height: 2px;
++    background: var(--amber);
++    transform: scaleX(0);
++    transition: transform 180ms ease;
++  }
++
++  button[aria-current]::after {
++    transform: scaleX(1);
++  }
++
++  .divider {
++    width: 1px;
++    height: 20px;
++    background: var(--divider);
++    margin: 0 8px;
++  }
++
++  .tool {
++    padding: 0 10px;
++  }
++
++  @media (max-width: 1400px) {
++    .developer button { padding: 0 10px; }
++    .developer button:not(.tool) :global(svg) { display: none; }
+   }
+ 
+-  .baritem__latest {
+-    margin-top: auto;
+-    margin-bottom: 40px;
++  @media (prefers-reduced-motion: reduce) {
++    button::after { transition: none; }
+   }
+ </style>
+diff --git a/src/Components/Progress.svelte b/src/Components/Progress.svelte
+index 306f719..848e72c 100644
+--- a/src/Components/Progress.svelte
++++ b/src/Components/Progress.svelte
+@@ -19,16 +19,17 @@
+ <style>
+   .progress-container {
+     width: 100%;
+-    height: 24px;
+-    background-color: #e0e0e0;
+-    border-radius: 4px;
++    height: 22px;
++    background-color: rgba(255, 255, 255, 0.1);
++    border-radius: 999px;
+     overflow: hidden;
+     position: relative;
+     margin: 8px 0;
+   }
+   .progress-bar {
+     height: 100%;
+-    background: linear-gradient(to right, #2196f3, #4caf50);
++    background: linear-gradient(90deg, #c97f20, #f2b856);
++    border-radius: 999px;
+     transition: width 0.2s ease;
+   }
+   .progress-text {
+@@ -36,11 +37,9 @@
+     top: 50%;
+     left: 50%;
+     transform: translate(-50%, -50%);
+-    font-size: 14px;
+-    font-weight: 500;
+-    color: #333;
+-    text-shadow:
+-      0 0 2px #fff,
+-      0 0 2px #fff;
++    font-size: 12px;
++    font-weight: 600;
++    color: #f3efe7;
++    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+   }
+ </style>
+diff --git a/src/Components/Radio.svelte b/src/Components/Radio.svelte
+index f777850..34852db 100644
+--- a/src/Components/Radio.svelte
++++ b/src/Components/Radio.svelte
+@@ -24,33 +24,32 @@
+   .radio-variant input[type="radio"] {
+     -webkit-app-region: no-drag;
+     appearance: none;
+-    width: 20px;
+-    height: 20px;
+-    border: 10px solid #007acc;
++    width: 18px;
++    height: 18px;
++    border: 2px solid #e09b37;
+     border-radius: 50%;
+-    background: rgba(30, 30, 30, 0.8);
++    background: rgba(15, 18, 23, 0.85);
+     outline: none;
+     cursor: pointer;
+     position: relative;
+-    transition: background 0.2s ease;
++    transition: background 0.2s ease, border-color 0.2s ease;
+     margin-left: 10px;
+   }
+ 
+-  /* Синий кружок внутри */
+   .radio-variant input[type="radio"]::after {
+     content: "";
+     position: absolute;
+     top: 50%;
+     left: 50%;
+-    width: 10px;
+-    height: 10px;
++    width: 8px;
++    height: 8px;
+     border-radius: 50%;
+-    background: white; /* Синий цвет */
++    background: #f2b856;
+     opacity: 0;
+     transform: translate(-50%, -50%) scale(0.8);
+     transition:
+-      opacity 0.25s ease,
+-      transform 0.25s ease;
++      opacity 0.2s ease,
++      transform 0.2s ease;
+   }
+ 
+   /* Показываем кружок, когда чекбокс checked */
+@@ -61,11 +60,11 @@
+ 
+   /* Опционально: hover-эффект */
+   .radio-variant input[type="radio"]:hover {
+-    background: rgba(40, 40, 40, 0.7);
++    background: rgba(224, 155, 55, 0.14);
+   }
+ 
+   .radio-disabled input[type="radio"] {
+-    background: rgba(40, 40, 40, 0.7);
+-    border: 10px solid #3e515d;
++    background: rgba(15, 18, 23, 0.5);
++    border: 2px solid rgba(255, 255, 255, 0.22);
+   }
+ </style>
+diff --git a/src/Components/Scroll.svelte b/src/Components/Scroll.svelte
+index ac2d1d1..6bb849d 100644
+--- a/src/Components/Scroll.svelte
++++ b/src/Components/Scroll.svelte
+@@ -13,19 +13,19 @@
+     padding-right: 20px;
+   }
+   .scroll::-webkit-scrollbar {
+-    width: 12px;
++    width: 8px;
+   }
+   .scroll::-webkit-scrollbar-track {
+     background: transparent;
+   }
+   .scroll::-webkit-scrollbar-thumb {
+-    background-color: rgba(61, 93, 236, 0.8);
+-    border-radius: 6px;
+-    border: 3px solid transparent;
++    background-color: rgba(224, 155, 55, 0.5);
++    border-radius: 999px;
++    border: 2px solid transparent;
+     background-clip: content-box;
+   }
+   .scroll::-webkit-scrollbar-thumb:hover {
+-    background-color: rgba(61, 93, 236, 1);
++    background-color: rgba(224, 155, 55, 0.85);
+   }
+   .scroll::-webkit-scrollbar-button {
+     display: none;
+diff --git a/src/Components/SelectGroup.svelte b/src/Components/SelectGroup.svelte
+index 922580e..af2f7c2 100644
+--- a/src/Components/SelectGroup.svelte
++++ b/src/Components/SelectGroup.svelte
+@@ -54,36 +54,39 @@
+     opacity: 0.8;
+   }
+ 
+-  /* Стилизация под ваши чекбоксы */
+   .radio-wrapper input[type="radio"] {
+     -webkit-app-region: no-drag;
+     appearance: none;
+-    width: 20px;
+-    height: 20px;
+-    border: 2px solid white;
++    width: 18px;
++    height: 18px;
++    border: 1.5px solid rgba(235, 229, 218, 0.45);
+     border-radius: 50%;
+-    background: rgba(30, 30, 30, 0.8);
++    background: rgba(15, 18, 23, 0.85);
+     outline: none;
+     cursor: pointer;
+     position: relative;
+-    transition: background 0.2s ease;
++    transition: background 0.2s ease, border-color 0.2s ease;
+     display: block;
+   }
+ 
++  .radio-wrapper input[type="radio"]:checked {
++    border-color: #e09b37;
++  }
++
+   .radio-wrapper input[type="radio"]::after {
+     content: "";
+     position: absolute;
+     top: 50%;
+     left: 50%;
+-    width: 10px;
+-    height: 10px;
++    width: 8px;
++    height: 8px;
+     border-radius: 50%;
+-    background: #007acc; /* Ваш синий цвет */
++    background: #f2b856;
+     opacity: 0;
+     transform: translate(-50%, -50%) scale(0.8);
+     transition:
+-      opacity 0.25s ease,
+-      transform 0.25s ease;
++      opacity 0.2s ease,
++      transform 0.2s ease;
+   }
+ 
+   .radio-wrapper input[type="radio"]:checked::after {
+diff --git a/src/Components/TrackBar.svelte b/src/Components/TrackBar.svelte
+index 5408764..9630e3e 100644
+--- a/src/Components/TrackBar.svelte
++++ b/src/Components/TrackBar.svelte
+@@ -67,29 +67,30 @@
+     position: absolute;
+     width: 100%;
+     height: 100%;
+-    background-color: white;
+-    border-radius: 2px;
+-    /* Можно добавить легкую тень, чтобы белое было видно на светлом фоне */
+-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
++    background-color: rgba(255, 255, 255, 0.2);
++    border-radius: 999px;
+   }
+ 
+   .track-thumb {
+     position: absolute;
+-    width: 16px;
+-    height: 16px;
+-    background-color: rgba(61, 93, 236, 1);
++    width: 15px;
++    height: 15px;
++    background-color: #e09b37;
++    border: 2px solid #f7ead1;
+     border-radius: 50%;
+-    transform: translate(-50%, 0); /* Центрируем относительно точки left */
++    transform: translate(-50%, 0);
+     transition:
+       transform 0.1s ease,
+-      box-shadow 0.1s ease;
++      box-shadow 0.1s ease,
++      background-color 0.1s ease;
+     z-index: 2;
+-    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
++    box-shadow: 0 2px 8px rgba(224, 155, 55, 0.45);
+   }
+ 
+   .track-thumb:hover,
+   .track-thumb.active {
+-    transform: translate(-50%, 0) scale(1.2);
+-    box-shadow: 0 0 8px rgba(61, 93, 236, 0.5);
++    background-color: #f2b856;
++    transform: translate(-50%, 0) scale(1.18);
++    box-shadow: 0 0 12px rgba(242, 184, 86, 0.65);
+   }
+ </style>
+diff --git a/src/Dialogs/Base.svelte b/src/Dialogs/Base.svelte
+index 37d1345..9138cad 100644
+--- a/src/Dialogs/Base.svelte
++++ b/src/Dialogs/Base.svelte
+@@ -58,31 +58,48 @@
+   }
+ 
+   dialog::backdrop {
+-    background: rgba(0, 0, 0, 0.6);
+-    backdrop-filter: blur(2px);
++    background: rgba(5, 7, 10, 0.68);
++    backdrop-filter: blur(6px);
++    -webkit-backdrop-filter: blur(6px);
+   }
+ 
+   .modal-content {
+-    background: rgba(46, 39, 63, 0.8);
+-    padding: 20px;
+-    border-radius: 12px;
+-    box-shadow: 0 15px 35px rgba(0, 0, 0, 0.2);
++    background: rgba(16, 19, 25, 0.92);
++    border: 1px solid rgba(255, 255, 255, 0.12);
++    padding: 20px 22px;
++    border-radius: 14px;
++    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
++    color: var(--zt-text, #f3efe7);
++    backdrop-filter: blur(22px);
++    -webkit-backdrop-filter: blur(22px);
++    text-align: left;
+   }
+ 
+   header {
+     display: flex;
+     justify-content: space-between;
+     align-items: center;
+-    margin-bottom: 15px;
+-    font-weight: bold;
++    margin-bottom: 14px;
++    font-weight: 600;
++    color: var(--zt-text, #f3efe7);
+   }
+ 
+   .close-btn {
+-    background: none;
+-    border: none;
+-    font-size: 1.5rem;
++    display: inline-flex;
++    align-items: center;
++    justify-content: center;
++    width: 28px;
++    height: 28px;
++    border-radius: 8px;
++    background: rgba(255, 255, 255, 0.04);
++    border: 1px solid transparent;
+     cursor: pointer;
+-    color: white;
++    color: rgba(235, 229, 218, 0.72);
++    transition: background-color 0.15s ease, color 0.15s ease;
++  }
++  .close-btn:hover {
++    background: rgba(255, 255, 255, 0.1);
++    color: #fff;
+   }
+ 
+   footer {
+diff --git a/src/Dialogs/PatchNotes.svelte b/src/Dialogs/PatchNotes.svelte
+index 9c5cccd..0bb4ad0 100644
+--- a/src/Dialogs/PatchNotes.svelte
++++ b/src/Dialogs/PatchNotes.svelte
+@@ -65,25 +65,25 @@
+     text-align: left;
+   }
+   .patch-notes-body::-webkit-scrollbar {
+-    width: 12px;
++    width: 8px;
+   }
+   .patch-notes-body::-webkit-scrollbar-track {
+     background: transparent;
+   }
+   .patch-notes-body::-webkit-scrollbar-thumb {
+-    background-color: rgba(61, 93, 236, 0.8);
+-    border-radius: 6px;
+-    border: 3px solid transparent;
++    background-color: rgba(224, 155, 55, 0.5);
++    border-radius: 999px;
++    border: 2px solid transparent;
+     background-clip: content-box;
+   }
+   .patch-notes-body::-webkit-scrollbar-thumb:hover {
+-    background-color: rgba(61, 93, 236, 1);
++    background-color: rgba(224, 155, 55, 0.85);
+   }
+   .patch-notes-body::-webkit-scrollbar-button {
+     display: none;
+   }
+   .patch-name-title {
+-    color: #4caf50;
++    color: #f2b856;
+     margin: 0 0 1rem;
+     font-size: 1.1rem;
+     text-align: left;
+@@ -150,11 +150,11 @@
+   }
+ 
+   .markdown-body :global(a) {
+-    color: #6db3f2;
++    color: #f2b856;
+     text-decoration: underline;
+   }
+   .markdown-body :global(a:hover) {
+-    color: #90c8ff;
++    color: #ffd07a;
+   }
+ 
+   .markdown-body :global(blockquote) {
+diff --git a/src/Icons/wrap.svelte b/src/Icons/wrap.svelte
+index 7519206..49396bd 100644
+--- a/src/Icons/wrap.svelte
++++ b/src/Icons/wrap.svelte
+@@ -4,9 +4,26 @@
+   export let onclick = () => {};
+ </script>
+ 
+-<span class:btn={isButton} role="button" tabindex="0" {onclick}>
+-  <slot />
+-</span>
++{#if isButton}
++  <span
++    class="btn"
++    style:min-width="{size}px"
++    role="button"
++    tabindex="0"
++    {onclick}
++    onkeydown={(event) => {
++      if (event.key === "Enter" || event.key === " ") {
++        event.preventDefault();
++        event.stopPropagation();
++        event.currentTarget.click();
++      }
++    }}
++  >
++    <slot />
++  </span>
++{:else}
++  <span><slot /></span>
++{/if}
+ 
+ <style>
+   .btn {
+@@ -17,7 +34,7 @@
+   }
+ 
+   .btn:hover {
+-    filter: drop-shadow(0 0 10px rgba(61, 93, 236, 0.993));
++    filter: drop-shadow(0 0 8px rgba(224, 155, 55, 0.85));
+     cursor: pointer;
+   }
+ </style>
+diff --git a/src/Views/FactionSettings.svelte b/src/Views/FactionSettings.svelte
+index 0a9d365..e9bf7c1 100644
+--- a/src/Views/FactionSettings.svelte
++++ b/src/Views/FactionSettings.svelte
+@@ -265,7 +265,7 @@
+         <p class="muted">{$_("app.factionSettings.noProfiles")}</p>
+       {/if}
+       {#each $factionProfiles as item (item.id)}
+-        <Bg style={$factionSelectedId === item.id ? "outline: 2px solid rgba(61,93,236,0.9); cursor: pointer;" : "cursor: pointer;"}>
++        <Bg style={$factionSelectedId === item.id ? "outline: 1.5px solid rgba(224,155,55,0.75); background-color: rgba(224,155,55,0.1); cursor: pointer;" : "cursor: pointer;"}>
+           <div
+             role="button"
+             tabindex="0"
+@@ -317,18 +317,22 @@
+ 
+ <style>
+   .faction_view {
+-    padding: 1.5rem;
+-    font-family: system-ui, sans-serif;
++    padding: 1.5rem 2rem;
++    height: 100%;
++    text-align: left;
+   }
+ 
+   h2,
+   p,
+   div {
+-    color: white;
++    color: var(--zt-text, #f3efe7);
+   }
+ 
+   h2 {
+-    margin: 0 0 1.5rem 0;
++    margin: 0 0 1.25rem 0;
++    font-size: 1.35rem;
++    font-weight: 600;
++    text-align: left;
+   }
+ 
+   .version-row {
+@@ -342,15 +346,23 @@
+   }
+   .version-select {
+     -webkit-app-region: no-drag;
+-    padding: 0.4rem 0.6rem;
+-    font-size: 1rem;
+-    border: 1px solid #ccc;
+-    border-radius: 4px;
+-    background-color: rgba(255, 255, 255, 0.8);
++    padding: 0.45rem 0.7rem;
++    font-size: 0.92rem;
++    border: 1px solid rgba(255, 255, 255, 0.14);
++    border-radius: 8px;
++    background-color: rgba(10, 12, 16, 0.72);
++    color: var(--zt-text, #f3efe7);
+     min-width: 240px;
++    outline: none;
++    transition: border-color 0.15s ease, background-color 0.15s ease;
+   }
+   .version-select:focus {
+-    background-color: rgba(255, 255, 255, 1);
++    background-color: rgba(10, 12, 16, 0.9);
++    border-color: rgba(224, 155, 55, 0.6);
++  }
++  .version-select option {
++    background-color: #14171d;
++    color: #f3efe7;
+   }
+   .version-select:disabled {
+     opacity: 0.6;
+diff --git a/src/Views/Keybindings.svelte b/src/Views/Keybindings.svelte
+index 5bba132..6204518 100644
+--- a/src/Views/Keybindings.svelte
++++ b/src/Views/Keybindings.svelte
+@@ -528,7 +528,11 @@
+ 
+ <style>
+   h2 {
+-    margin-bottom: 4rem;
++    margin: 0 0 1.25rem 0;
++    font-size: 1.35rem;
++    font-weight: 600;
++    text-align: left;
++    color: var(--zt-text, #f3efe7);
+   }
+ 
+   .cols {
+@@ -556,9 +560,10 @@
+   }
+ 
+   .launch-params-view {
+-    padding: 1.5rem;
++    padding: 1.5rem 2rem;
+     margin: 0 auto;
+-    font-family: system-ui, sans-serif;
++    height: 100%;
++    text-align: left;
+   }
+ 
+   .input-row {
+@@ -580,20 +585,24 @@
+   .launch-args-input {
+     -webkit-app-region: no-drag;
+     flex: 1;
+-    padding: 0.5rem;
+-    border: 1px solid #ccc;
+-    border-radius: 4px;
+-    background-color: rgba(255, 255, 255, 0.8);
++    padding: 0.55rem 0.75rem;
++    border: 1px solid rgba(255, 255, 255, 0.14);
++    border-radius: 8px;
++    background-color: rgba(10, 12, 16, 0.72);
++    color: var(--zt-text, #f3efe7);
++    outline: none;
++    transition: border-color 0.15s ease, background-color 0.15s ease;
+   }
+   .launch-args-input:focus {
+-    background-color: rgba(255, 255, 255, 1);
++    background-color: rgba(10, 12, 16, 0.9);
++    border-color: rgba(224, 155, 55, 0.6);
+   }
+ 
+   .btn-bar {
+     display: flex;
+     position: absolute;
+-    bottom: 50px;
+-    right: 40px;
++    bottom: 28px;
++    right: 28px;
+   }
+ 
+   .bind-cell {
+@@ -611,7 +620,8 @@
+ 
+   .blinking {
+     animation: blinker 1s linear infinite;
+-    background: rgba(61, 93, 236, 0.3) !important;
++    background: rgba(224, 155, 55, 0.28) !important;
++    border-color: rgba(224, 155, 55, 0.6) !important;
+     color: #fff;
+   }
+   .disabled {
+@@ -634,20 +644,29 @@
+ 
+   .save-btn {
+     -webkit-app-region: no-drag;
+-    padding: 10px 40px;
+-    color: white;
+-    border-radius: 3px;
+-    background-color: rgba(61, 93, 236, 0.8);
+-    transition: background-color 0.15s ease;
++    padding: 10px 32px;
++    color: #141009;
++    font-weight: 700;
++    border-radius: 10px;
++    border: 1px solid rgba(255, 224, 155, 0.42);
++    background: linear-gradient(135deg, #ebb04d 0%, #cf8221 100%);
++    box-shadow: 0 8px 22px rgba(207, 130, 33, 0.3);
++    cursor: pointer;
++    transition:
++      filter 0.15s ease,
++      transform 0.15s ease;
+   }
+   .save-btn:hover {
+-    background-color: rgba(61, 93, 236, 1);
++    filter: brightness(1.07);
++    transform: translateY(-1px);
+   }
+   .save-btn__saving {
+-    background-color: rgba(61, 236, 128, 0.8);
++    color: #0d1a11;
++    background: rgba(92, 214, 125, 0.92);
++    border-color: rgba(92, 214, 125, 0.9);
+   }
+   .save-btn__saving:hover {
+-    background-color: rgba(61, 236, 128, 0.8);
++    background: rgba(92, 214, 125, 1);
+   }
+   .long_t {
+     transition: background-color 1s ease;
+diff --git a/src/Views/Main.svelte b/src/Views/Main.svelte
+index a8efb09..c939a0c 100644
+--- a/src/Views/Main.svelte
++++ b/src/Views/Main.svelte
+@@ -1,13 +1,58 @@
+ <script lang="ts">
++  import AddonCard from "../Components/AddonCard.svelte";
+   import LaunchBtn from "../Components/LaunchBtn.svelte";
++  import LinksBar from "../Components/LinksBar.svelte";
+ </script>
+ 
+-<div class="main_view">
+-  <LaunchBtn />
++<div class="home" data-tauri-drag-region>
++  <footer>
++    <LinksBar />
++    <div class="actions">
++      <AddonCard />
++      <span class="divider"></span>
++      <LaunchBtn />
++    </div>
++  </footer>
+ </div>
+ 
+ <style>
+-  .main_view {
+-    display: grid;
++  .home {
++    display: flex;
++    align-items: flex-end;
++    height: 100%;
++  }
++
++  footer {
++    display: flex;
++    justify-content: space-between;
++    align-items: center;
++    width: 100%;
++    padding: 20px clamp(26px, 2.5vw, 48px);
++    border-top: 1px solid var(--divider);
++    background-color: var(--chrome);
++    backdrop-filter: blur(26px);
++    -webkit-backdrop-filter: blur(26px);
++    -webkit-app-region: no-drag;
++    animation: enter 280ms ease-out;
++  }
++
++  .actions {
++    display: flex;
++    align-items: center;
++    gap: clamp(18px, 1.8vw, 32px);
++  }
++
++  .divider {
++    width: 1px;
++    height: 36px;
++    background: var(--divider);
++  }
++
++  @keyframes enter {
++    from { transform: translateY(8px); opacity: 0; }
++  }
++
++  @media (prefers-reduced-motion: reduce) {
++    footer { animation: none; }
+   }
+ </style>
+diff --git a/src/Views/RunParams.svelte b/src/Views/RunParams.svelte
+index 9c38887..623e059 100644
+--- a/src/Views/RunParams.svelte
++++ b/src/Views/RunParams.svelte
+@@ -14,11 +14,13 @@
+     [LangType.Eng, "English"],
+   ]);
+   const renderersMap = new BiMap<RenderType, string>([
+-    [RenderType.RendererR2, "renderer_r2"],
+-    [RenderType.RendererR25, "renderer_r2_5"],
+-    [RenderType.RendererR3, "renderer_r3"],
+-    [RenderType.RendererR4, "renderer_r4"],
+-    [RenderType.RendererRgl, "renderer_rgl"],
++    ...(__GW_MACOS__ ? [] : [
++      [RenderType.RendererR2, "renderer_r2"],
++      [RenderType.RendererR25, "renderer_r2_5"],
++      [RenderType.RendererR3, "renderer_r3"],
++      [RenderType.RendererR4, "renderer_r4"],
++    ] as [RenderType, string][]),
++    [RenderType.RendererRgl, __GW_MACOS__ ? "renderer_rgl_apple" : "renderer_rgl"],
+   ]);
+   const scopesMap = new BiMap<ScopeType, string>([
+     [ScopeType.Scopes2dStatic, "g_3d_scopes_0"],
+@@ -601,7 +603,11 @@
+ 
+ <style>
+   h2 {
+-    margin-bottom: 4rem;
++    margin: 0 0 1.25rem 0;
++    font-size: 1.35rem;
++    font-weight: 600;
++    text-align: left;
++    color: var(--zt-text, #f3efe7);
+   }
+ 
+   .optview {
+@@ -648,9 +654,10 @@
+   }
+ 
+   .launch-params-view {
+-    padding: 1.5rem;
++    padding: 1.5rem 2rem;
+     margin: 0 auto;
+-    font-family: system-ui, sans-serif;
++    height: 100%;
++    text-align: left;
+   }
+ 
+   .input-row {
+@@ -662,28 +669,36 @@
+   .launch-args-input {
+     -webkit-app-region: no-drag;
+     flex: 1;
+-    padding: 0.5rem;
+-    border: 1px solid #ccc;
+-    border-radius: 4px;
+-    background-color: rgba(255, 255, 255, 0.8);
++    padding: 0.55rem 0.75rem;
++    border: 1px solid rgba(255, 255, 255, 0.14);
++    border-radius: 8px;
++    background-color: rgba(10, 12, 16, 0.72);
++    color: var(--zt-text, #f3efe7);
++    outline: none;
++    transition: border-color 0.15s ease, background-color 0.15s ease;
+   }
+   .launch-args-input:focus {
+-    background-color: rgba(255, 255, 255, 1);
++    background-color: rgba(10, 12, 16, 0.9);
++    border-color: rgba(224, 155, 55, 0.6);
+   }
+ 
+   .clear-btn {
+     -webkit-app-region: no-drag;
+-    padding: 0.6rem 1.6rem;
+-    color: #fff;
+-    background-color: rgba(61, 93, 236, 0.8);
+-    border: 0px solid #ccc;
+-    border-radius: 3px;
++    padding: 0.55rem 1.35rem;
++    color: #f7ead1;
++    background-color: rgba(224, 155, 55, 0.18);
++    border: 1px solid rgba(224, 155, 55, 0.4);
++    border-radius: 8px;
++    font-weight: 500;
+     cursor: pointer;
+-    transition: background-color 0.15s ease;
++    transition:
++      background-color 0.15s ease,
++      border-color 0.15s ease;
+   }
+ 
+   .clear-btn:hover {
+-    background-color: rgba(61, 93, 236, 1);
++    background-color: rgba(224, 155, 55, 0.3);
++    border-color: rgba(242, 184, 86, 0.7);
+   }
+ 
+   .warntext {
+@@ -719,14 +734,22 @@
+ 
+   .options-row select {
+     -webkit-app-region: no-drag;
+-    padding: 0.4rem 0.6rem;
+-    font-size: 1rem;
+-    border: 1px solid #ccc;
+-    border-radius: 4px;
+-    background-color: rgba(255, 255, 255, 0.8);
++    padding: 0.45rem 0.7rem;
++    font-size: 0.92rem;
++    border: 1px solid rgba(255, 255, 255, 0.14);
++    border-radius: 8px;
++    background-color: rgba(10, 12, 16, 0.72);
++    color: var(--zt-text, #f3efe7);
++    outline: none;
++    transition: border-color 0.15s ease, background-color 0.15s ease;
+   }
+   .options-row select:focus {
+-    background-color: rgba(255, 255, 255, 1);
++    background-color: rgba(10, 12, 16, 0.9);
++    border-color: rgba(224, 155, 55, 0.6);
++  }
++  .options-row select option {
++    background-color: #14171d;
++    color: #f3efe7;
+   }
+ 
+   .tracks-row {
+@@ -750,36 +773,38 @@
+     margin-bottom: 14px;
+   }
+ 
+-  /* Скрыть стандартный чекбокс */
+   .checkbox-label input[type="checkbox"] {
+     -webkit-app-region: no-drag;
+     appearance: none;
+-    width: 20px;
+-    height: 20px;
+-    border: 2px solid white;
++    width: 18px;
++    height: 18px;
++    border: 1.5px solid rgba(235, 229, 218, 0.45);
+     border-radius: 50%;
+-    background: rgba(30, 30, 30, 0.8);
++    background: rgba(15, 18, 23, 0.85);
+     outline: none;
+     cursor: pointer;
+     position: relative;
+-    transition: background 0.2s ease;
++    transition: background 0.2s ease, border-color 0.2s ease;
++  }
++
++  .checkbox-label input[type="checkbox"]:checked {
++    border-color: #e09b37;
+   }
+ 
+-  /* Синий кружок внутри */
+   .checkbox-label input[type="checkbox"]::after {
+     content: "";
+     position: absolute;
+     top: 50%;
+     left: 50%;
+-    width: 10px;
+-    height: 10px;
++    width: 8px;
++    height: 8px;
+     border-radius: 50%;
+-    background: #007acc; /* Синий цвет */
++    background: #f2b856;
+     opacity: 0;
+     transform: translate(-50%, -50%) scale(0.8);
+     transition:
+-      opacity 0.25s ease,
+-      transform 0.25s ease;
++      opacity 0.2s ease,
++      transform 0.2s ease;
+   }
+ 
+   /* Показываем кружок, когда чекбокс checked */
+@@ -801,32 +826,42 @@
+      so the line never pushes the layout or lands under the button. */
+   .apply-status {
+     position: absolute;
+-    bottom: 100px;
+-    right: 140px;
++    bottom: 84px;
++    right: 28px;
+     max-width: 60vw;
+     text-align: right;
+-    color: #f5a623;
++    color: #f2b856;
++    font-size: 12.5px;
+   }
+ 
+   .save-btn {
+     -webkit-app-region: no-drag;
+     position: absolute;
+-    bottom: 50px;
+-    right: 140px;
+-    padding: 10px 40px;
+-    color: white;
+-    border-radius: 3px;
+-    background-color: rgba(61, 93, 236, 0.8);
+-    transition: background-color 0.15s ease;
++    bottom: 28px;
++    right: 28px;
++    padding: 10px 32px;
++    color: #141009;
++    font-weight: 700;
++    border-radius: 10px;
++    border: 1px solid rgba(255, 224, 155, 0.42);
++    background: linear-gradient(135deg, #ebb04d 0%, #cf8221 100%);
++    box-shadow: 0 8px 22px rgba(207, 130, 33, 0.3);
++    cursor: pointer;
++    transition:
++      filter 0.15s ease,
++      transform 0.15s ease;
+   }
+   .save-btn:hover {
+-    background-color: rgba(61, 93, 236, 1);
++    filter: brightness(1.07);
++    transform: translateY(-1px);
+   }
+   .save-btn__saving {
+-    background-color: rgba(61, 236, 128, 0.8);
++    color: #0d1a11;
++    background: rgba(92, 214, 125, 0.92);
++    border-color: rgba(92, 214, 125, 0.9);
+   }
+   .save-btn__saving:hover {
+-    background-color: rgba(61, 236, 128, 0.8);
++    background: rgba(92, 214, 125, 1);
+   }
+   .long_t {
+     transition: background-color 1s ease;
+diff --git a/src/Views/Settings.svelte b/src/Views/Settings.svelte
+index 684bd62..c55aa96 100644
+--- a/src/Views/Settings.svelte
++++ b/src/Views/Settings.svelte
+@@ -235,13 +235,18 @@
+ 
+ <style>
+   h2 {
+-    margin-bottom: 4rem;
++    margin: 0 0 1.25rem 0;
++    font-size: 1.35rem;
++    font-weight: 600;
++    text-align: left;
++    color: var(--zt-text, #f3efe7);
+   }
+ 
+   .settings_view {
+-    padding: 1.5rem;
++    padding: 1.5rem 2rem;
+     margin: 0 auto;
+-    font-family: system-ui, sans-serif;
++    height: 100%;
++    text-align: left;
+   }
+ 
+   .input-row {
+@@ -286,32 +291,42 @@
+   .uuid-input {
+     -webkit-app-region: no-drag;
+     flex: 1;
+-    padding: 0.5rem;
+-    border: 1px solid #ccc;
+-    border-radius: 4px;
+-    background-color: rgba(255, 255, 255, 0.8);
++    padding: 0.55rem 0.75rem;
++    border: 1px solid rgba(255, 255, 255, 0.14);
++    border-radius: 8px;
++    background-color: rgba(10, 12, 16, 0.72);
++    color: var(--zt-text, #f3efe7);
++    outline: none;
++    transition: border-color 0.15s ease, background-color 0.15s ease;
+   }
+   .uuid-input:focus {
+-    background-color: rgba(255, 255, 255, 1);
++    background-color: rgba(10, 12, 16, 0.9);
++    border-color: rgba(224, 155, 55, 0.6);
+   }
+   .copy-btn {
+     -webkit-app-region: no-drag;
+-    padding: 0.6rem 1.6rem;
+-    color: #fff;
+-    background-color: rgba(61, 93, 236, 0.8);
+-    border: 0px solid #ccc;
+-    border-radius: 3px;
++    padding: 0.55rem 1.35rem;
++    color: #f7ead1;
++    background-color: rgba(224, 155, 55, 0.18);
++    border: 1px solid rgba(224, 155, 55, 0.4);
++    border-radius: 8px;
++    font-weight: 500;
+     cursor: pointer;
+-    transition: background-color 0.15s ease;
++    transition:
++      background-color 0.15s ease,
++      border-color 0.15s ease;
+   }
+   .copy-btn:hover {
+-    background-color: rgba(61, 93, 236, 1);
++    background-color: rgba(224, 155, 55, 0.3);
++    border-color: rgba(242, 184, 86, 0.7);
+   }
+   .copy-btn__coping {
+-    background-color: rgba(61, 236, 128, 0.8);
++    color: #0e1a12;
++    background-color: rgba(92, 214, 125, 0.9);
++    border-color: rgba(92, 214, 125, 0.9);
+   }
+   .copy-btn__coping:hover {
+-    background-color: rgba(61, 236, 128, 0.8);
++    background-color: rgba(92, 214, 125, 1);
+   }
+   .long_t {
+     transition: background-color 1s ease;
+diff --git a/src/Views/Versions.svelte b/src/Views/Versions.svelte
+index 7707e50..cb0997c 100644
+--- a/src/Views/Versions.svelte
++++ b/src/Views/Versions.svelte
+@@ -1379,33 +1379,37 @@
+ 
+ <style>
+   h2 {
+-    margin-bottom: 2rem;
++    margin: 0 0 1.25rem 0;
++    font-size: 1.35rem;
++    font-weight: 600;
++    text-align: left;
++    color: var(--zt-text, #f3efe7);
+   }
+ 
+   .releases-view {
+     display: flex;
+     flex-direction: column;
+-    padding: 1.5rem;
++    padding: 1.5rem 2rem;
+     margin: 0 auto;
+-    font-family: system-ui, sans-serif;
+     overflow: auto;
+-    height: 77vh;
++    height: calc(100% - 64px);
++    text-align: left;
+     -webkit-app-region: no-drag;
+   }
+   .releases-view::-webkit-scrollbar {
+-    width: 12px;
++    width: 8px;
+   }
+   .releases-view::-webkit-scrollbar-track {
+     background: transparent;
+   }
+   .releases-view::-webkit-scrollbar-thumb {
+-    background-color: rgba(61, 93, 236, 0.8);
+-    border-radius: 6px;
+-    border: 3px solid transparent;
++    background-color: rgba(224, 155, 55, 0.5);
++    border-radius: 999px;
++    border: 2px solid transparent;
+     background-clip: content-box;
+   }
+   .releases-view::-webkit-scrollbar-thumb:hover {
+-    background-color: rgba(61, 93, 236, 1);
++    background-color: rgba(224, 155, 55, 0.85);
+   }
+   .releases-view::-webkit-scrollbar-button {
+     display: none;
+@@ -1414,28 +1418,28 @@
+   .btn-bar {
+     display: flex;
+     position: absolute;
+-    bottom: 50px;
+-    right: 40px;
++    bottom: 28px;
++    right: 28px;
+   }
+ 
+   .releases-scroll {
+     -webkit-app-region: no-drag;
+-    padding-right: 20px;
++    padding-right: 14px;
+   }
+   .releases-scroll::-webkit-scrollbar {
+-    width: 12px;
++    width: 8px;
+   }
+   .releases-scroll::-webkit-scrollbar-track {
+     background: transparent;
+   }
+   .releases-scroll::-webkit-scrollbar-thumb {
+-    background-color: rgba(61, 93, 236, 0.8);
+-    border-radius: 6px;
+-    border: 3px solid transparent;
++    background-color: rgba(224, 155, 55, 0.5);
++    border-radius: 999px;
++    border: 2px solid transparent;
+     background-clip: content-box;
+   }
+   .releases-scroll::-webkit-scrollbar-thumb:hover {
+-    background-color: rgba(61, 93, 236, 1);
++    background-color: rgba(224, 155, 55, 0.85);
+   }
+   .releases-scroll::-webkit-scrollbar-button {
+     display: none;
+@@ -1443,15 +1447,21 @@
+ 
+   .release-item {
+     -webkit-app-region: no-drag;
+-    background-color: rgba(40, 40, 40, 0.6);
+-    border-radius: 6px;
++    background-color: rgba(15, 18, 23, 0.74);
++    border: 1px solid rgba(255, 255, 255, 0.08);
++    border-radius: 12px;
+     margin-bottom: 1rem;
+     overflow: hidden;
+     cursor: pointer;
+-    transition: background-color 0.2s ease;
++    backdrop-filter: blur(12px);
++    -webkit-backdrop-filter: blur(12px);
++    transition:
++      background-color 0.2s ease,
++      border-color 0.2s ease;
+   }
+   .release-item:hover {
+-    background-color: rgba(50, 50, 50, 0.7);
++    background-color: rgba(22, 26, 33, 0.84);
++    border-color: rgba(255, 255, 255, 0.14);
+   }
+   .content-row {
+     display: flex;
+@@ -1540,67 +1550,77 @@
+   .path-input {
+     -webkit-app-region: no-drag;
+     flex: 1;
+-    padding: 0.5rem;
+-    border: 1px solid #555;
+-    border-radius: 4px;
+-    background-color: rgba(255, 255, 255, 0.8);
++    padding: 0.55rem 0.75rem;
++    border: 1px solid rgba(255, 255, 255, 0.14);
++    border-radius: 8px;
++    background-color: rgba(10, 12, 16, 0.72);
++    color: var(--zt-text, #f3efe7);
+     width: 95%;
++    outline: none;
++    transition: border-color 0.15s ease, background-color 0.15s ease;
+   }
+   .path-input:focus {
+-    background-color: rgba(255, 255, 255, 1);
+-    outline: none;
++    background-color: rgba(10, 12, 16, 0.9);
++    border-color: rgba(224, 155, 55, 0.6);
+   }
+ 
+   .choose-btn {
+     -webkit-app-region: no-drag;
+     padding: 0.5rem 1rem;
+-    color: #fff;
+-    background-color: rgba(61, 93, 236, 0.8);
+-    border: none;
+-    border-radius: 3px;
++    color: #f7ead1;
++    background-color: rgba(224, 155, 55, 0.18);
++    border: 1px solid rgba(224, 155, 55, 0.38);
++    border-radius: 8px;
++    font-weight: 500;
+     cursor: pointer;
+-    transition: background-color 0.15s ease;
++    transition:
++      background-color 0.15s ease,
++      border-color 0.15s ease;
+   }
+   .choose-btn:hover {
+-    background-color: rgba(61, 93, 236, 1);
++    background-color: rgba(224, 155, 55, 0.3);
++    border-color: rgba(242, 184, 86, 0.7);
+   }
+   .choose-btn.choose-btn-inactive {
+     cursor: default;
+-    background-color: rgba(0, 0, 0, 0.8);
++    opacity: 0.55;
++    background-color: rgba(255, 255, 255, 0.06);
++    border-color: rgba(255, 255, 255, 0.12);
+     pointer-events: none;
+   }
+   .choose-btn.choose-btn-inactive:hover {
+-    background-color: rgba(0, 0, 0, 0.8);
++    background-color: rgba(255, 255, 255, 0.06);
+   }
+   .choose-btn:disabled {
+     cursor: default;
+-    opacity: 0.5;
+-    background-color: rgba(0, 0, 0, 0.8);
++    opacity: 0.45;
++    background-color: rgba(255, 255, 255, 0.05);
++    border-color: rgba(255, 255, 255, 0.1);
+   }
+   .choose-btn:disabled:hover {
+-    background-color: rgba(0, 0, 0, 0.8);
++    background-color: rgba(255, 255, 255, 0.05);
+   }
+ 
+   .expanded-content {
+     padding: 1rem 1.25rem 1.25rem;
+-    border-top: 1px solid rgba(255, 255, 255, 0.1);
++    border-top: 1px solid rgba(255, 255, 255, 0.08);
+     overflow-y: auto;
+     max-height: 800px;
+   }
+   .expanded-content::-webkit-scrollbar {
+-    width: 12px;
++    width: 8px;
+   }
+   .expanded-content::-webkit-scrollbar-track {
+     background: transparent;
+   }
+   .expanded-content::-webkit-scrollbar-thumb {
+-    background-color: rgba(61, 93, 236, 0.8);
+-    border-radius: 6px;
+-    border: 3px solid transparent;
++    background-color: rgba(224, 155, 55, 0.5);
++    border-radius: 999px;
++    border: 2px solid transparent;
+     background-clip: content-box;
+   }
+   .expanded-content::-webkit-scrollbar-thumb:hover {
+-    background-color: rgba(61, 93, 236, 1);
++    background-color: rgba(224, 155, 55, 0.85);
+   }
+   .expanded-content::-webkit-scrollbar-button {
+     display: none;
+@@ -1662,36 +1682,38 @@
+     cursor: pointer;
+   }
+ 
+-  /* Скрыть стандартный чекбокс */
+   .checkbox-label input[type="checkbox"] {
+     -webkit-app-region: no-drag;
+     appearance: none;
+-    width: 20px;
+-    height: 20px;
+-    border: 2px solid white;
++    width: 18px;
++    height: 18px;
++    border: 1.5px solid rgba(235, 229, 218, 0.45);
+     border-radius: 50%;
+-    background: rgba(30, 30, 30, 0.8);
++    background: rgba(15, 18, 23, 0.85);
+     outline: none;
+     cursor: pointer;
+     position: relative;
+-    transition: background 0.2s ease;
++    transition: background 0.2s ease, border-color 0.2s ease;
++  }
++
++  .checkbox-label input[type="checkbox"]:checked {
++    border-color: #e09b37;
+   }
+ 
+-  /* Синий кружок внутри */
+   .checkbox-label input[type="checkbox"]::after {
+     content: "";
+     position: absolute;
+     top: 50%;
+     left: 50%;
+-    width: 10px;
+-    height: 10px;
++    width: 8px;
++    height: 8px;
+     border-radius: 50%;
+-    background: #007acc; /* Синий цвет */
++    background: #f2b856;
+     opacity: 0;
+     transform: translate(-50%, -50%) scale(0.8);
+     transition:
+-      opacity 0.25s ease,
+-      transform 0.25s ease;
++      opacity 0.2s ease,
++      transform 0.2s ease;
+   }
+ 
+   /* Показываем кружок, когда чекбокс checked */
+diff --git a/src/locales/en.json b/src/locales/en.json
+index e89d4b7..d66ae61 100644
+--- a/src/locales/en.json
++++ b/src/locales/en.json
+@@ -1,22 +1,24 @@
+ {
+   "app": {
+     "h": {
+-      "connnecting": "(connecting to server...)",
+-      "connnected": "(connection to server established)",
+-      "connnect_error": "(connection error. Functionality is limited.)",
++      "connnecting": "Connecting…",
++      "connnected": "Online",
++      "connnect_error": "Offline",
+       "error": "Server connection error",
+       "updateChecking": "Checking for launcher updates",
+       "latest": "Using the latest version",
+       "restartApp": "Restart the launcher",
+       "download": "Downloading a new version of the launcher: ",
+-      "updatesUnavailable": "Updates unavailable"
++      "updatesUnavailable": "Updates unavailable",
++      "language": "Switch language"
+     },
+     "renderer": {
+       "renderer_r2": "DirectX 9 (Basic)",
+       "renderer_r2_5": "DirectX 9 (Normal)",
+       "renderer_r3": "DirectX 10 (Enhanced)",
+       "renderer_r4": "DirectX 11 (Enhanced)",
+-      "renderer_rgl": "OpenGL"
++      "renderer_rgl": "OpenGL",
++      "renderer_rgl_apple": "OpenGL (Apple)"
+     },
+     "scopes": {
+       "g_3d_scopes_0": "2D static texture",
+@@ -61,6 +63,7 @@
+       "exited_immediately": "The game process exited right after launch. See the game log (appdata/logs) for details.",
+       "ltx_prepare_failed": "Failed to prepare user.ltx for launch.",
+       "config_locked": "The launcher configuration is unavailable. Try restarting the launcher.",
++      "original_game_required": "Original S.T.A.L.K.E.R.: Call of Pripyat installation was not detected. Launching Zone Tactics (ZT) requires a valid copy of the original game (Steam / GOG / retail). On macOS, pick your original Call of Pripyat folder in the addon card.",
+       "unknown": "Unknown launch error."
+     },
+     "input": {
+@@ -76,12 +79,18 @@
+       }
+     },
+     "menu": {
+-      "main": "Main",
++      "main": "Home",
+       "runparams": "Mod Launch Parameters",
+       "keybindings": "Keybindings Profile Manager",
+       "versions": "Version Management",
+       "factionSettings": "Faction Editor",
+-      "settings": "Launcher Settings"
++      "settings": "Launcher Settings",
++      "nav": "Menu",
++      "paramsShort": "Launch options",
++      "controlsShort": "Controls",
++      "versionsShort": "Versions",
++      "factionsShort": "Factions",
++      "community": "Community"
+     },
+     "settings": {
+       "clientUuid": "Client ID",
+@@ -99,8 +108,38 @@
+     },
+     "launch": {
+       "start": "Launch",
+-      "download": "Download version",
+-      "inGame": "In Game..."
++      "download": "Download game",
++      "inGame": "In Game...",
++      "debugMode": "Debug mode",
++      "debugHint": "Spawner and extended logs"
++    },
++    "addon": {
++      "title": "Zone Tactics",
++      "notInstalled": "Not installed — pick an addon .zip archive",
++      "builtinStatus": "Combat AI is built into Global War",
++      "activeBadge": "Active",
++      "inactiveBadge": "Off",
++      "notInstalledBadge": "Not installed",
++      "enabled": "On (addon)",
++      "disabled": "Off (vanilla Global War)",
++      "install": "Install from ZIP",
++      "update": "Update from ZIP",
++      "remove": "Remove",
++      "installing": "Installing...",
++      "installedOk": "Addon installed and enabled",
++      "removedOk": "Addon removed; vanilla game files untouched",
++      "noVersion": "Select or add a Global War folder first",
++      "missingEngine": "Missing engine binary for this platform in addons/zonetactics/bin/",
++      "zipFilterName": "Zone Tactics (ZT) addon archive",
++      "copFound": "Original Call of Pripyat detected",
++      "copMissing": "Original Call of Pripyat not found",
++      "pickCop": "Select CoP folder",
++      "changeCop": "Change",
++      "copSavedOk": "Original Call of Pripyat folder saved",
++      "combatActive": "Combat AI active",
++      "checking": "Checking…",
++      "failed": "Add-on error",
++      "engineWarning": "Missing engine"
+     },
+     "save": {
+       "1": "Save",
+diff --git a/src/locales/ru.json b/src/locales/ru.json
+index c881dac..e13a869 100644
+--- a/src/locales/ru.json
++++ b/src/locales/ru.json
+@@ -1,22 +1,24 @@
+ {
+   "app": {
+     "h": {
+-      "connnecting": "(устанавливается соединение с сервером…)",
+-      "connnected": "(соединение с сервером успешно установлено)",
+-      "connnect_error": "(ошибка подключения к серверу. Функциональность ограничена.)",
++      "connnecting": "Подключение…",
++      "connnected": "В сети",
++      "connnect_error": "Нет связи",
+       "error": "Ошибка подключения к серверу",
+       "updateChecking": "Проверка обновлений лаунчера",
+       "latest": "Используется последняя версия",
+       "restartApp": "Перезапустить лаунчер",
+       "download": "Загрузка новой версии лаунчера: ",
+-      "updatesUnavailable": "Обновления недоступны"
++      "updatesUnavailable": "Обновления недоступны",
++      "language": "Сменить язык"
+     },
+     "renderer": {
+       "renderer_r2": "DirectX 9 (Базовый)",
+       "renderer_r2_5": "DirectX 9 (Нормальный)",
+       "renderer_r3": "DirectX 10 (Улучшенный)",
+       "renderer_r4": "DirectX 11 (Улучшенный)",
+-      "renderer_rgl": "OpenGL"
++      "renderer_rgl": "OpenGL",
++      "renderer_rgl_apple": "OpenGL (Apple)"
+     },
+     "scopes": {
+       "g_3d_scopes_0": "2D статичная текстура",
+@@ -61,6 +63,7 @@
+       "exited_immediately": "Процесс игры завершился сразу после запуска. Подробности в логе игры (appdata/logs).",
+       "ltx_prepare_failed": "Не удалось подготовить файл user.ltx к запуску.",
+       "config_locked": "Конфигурация лаунчера недоступна. Попробуйте перезапустить лаунчер.",
++      "original_game_required": "Не найдена оригинальная игра S.T.A.L.K.E.R.: Зов Припяти. Для запуска аддона требуется установленная копия оригинала (Steam / GOG / коробочная версия). На macOS укажите папку оригинала в карточке аддона.",
+       "unknown": "Неизвестная ошибка запуска."
+     },
+     "input": {
+@@ -81,7 +84,13 @@
+       "keybindings": "Менеджер профилей управления",
+       "versions": "Управление версиями игры",
+       "factionSettings": "Редактор фракций",
+-      "settings": "Настройки лаунчера"
++      "settings": "Настройки лаунчера",
++      "nav": "Меню",
++      "paramsShort": "Параметры",
++      "controlsShort": "Управление",
++      "versionsShort": "Версии",
++      "factionsShort": "Фракции",
++      "community": "Сообщество"
+     },
+     "settings": {
+       "clientUuid": "Уникальный ID клиента",
+@@ -99,8 +108,38 @@
+     },
+     "launch": {
+       "start": "Запустить",
+-      "download": "Загрузить версию",
+-      "inGame": "В игре…"
++      "download": "Загрузить игру",
++      "inGame": "В игре…",
++      "debugMode": "Режим отладки",
++      "debugHint": "Спавнер и расширенные логи"
++    },
++    "addon": {
++      "title": "Тактика Зоны",
++      "notInstalled": "Не установлен — выберите .zip архив аддона",
++      "builtinStatus": "Боевой ИИ встроен в Global War",
++      "activeBadge": "Активен",
++      "inactiveBadge": "Выкл",
++      "notInstalledBadge": "Не установлен",
++      "enabled": "Вкл (аддон)",
++      "disabled": "Выкл (чистый Global War)",
++      "install": "Установить из ZIP",
++      "update": "Обновить из ZIP",
++      "remove": "Удалить",
++      "installing": "Установка…",
++      "installedOk": "Аддон установлен и включён",
++      "removedOk": "Аддон удалён, файлы игры не затронуты",
++      "noVersion": "Сначала выберите или добавьте папку Global War",
++      "missingEngine": "Нет бинарника движка для этой платформы в addons/zonetactics/bin/",
++      "zipFilterName": "Архив аддона Тактика Зоны (ZT)",
++      "copFound": "Оригинал Зов Припяти найден",
++      "copMissing": "Не найден оригинал S.T.A.L.K.E.R.: Зов Припяти",
++      "pickCop": "Указать папку CoP",
++      "changeCop": "Сменить",
++      "copSavedOk": "Папка оригинального Зова Припяти сохранена",
++      "combatActive": "Боевой ИИ активен",
++      "checking": "Проверка…",
++      "failed": "Ошибка аддона",
++      "engineWarning": "Нет движка"
+     },
+     "save": {
+       "1": "Сохранить",
+diff --git a/src/typing.d.ts b/src/typing.d.ts
+index dcebde2..ec3fbec 100644
+--- a/src/typing.d.ts
++++ b/src/typing.d.ts
+@@ -1,3 +1,5 @@
++declare const __GW_MACOS__: boolean;
++
+ declare enum LogLevel {
+   Debug = "debug",
+   Info = "info",
+@@ -111,6 +113,20 @@ declare interface FileProgress {
+   verify_retries?: number;
+   last_error?: string | null;
+ }
++declare interface AddonStatus {
++  installed: boolean;
++  enabled: boolean;
++  builtin?: boolean;
++  version: string | null;
++  name: string | null;
++  platform: string | null;
++  compatGwVersion: string | null;
++  hasEngineBinary: boolean;
++  addonPath: string | null;
++  originalCopDetected: boolean;
++  originalCopPath: string | null;
++}
++
+ declare interface IndexPreset {
+   id: string;
+   options: Dict<string>;
+@@ -150,6 +166,7 @@ declare interface RunParams {
+   // Backend sets it to true on the first explicit save; false keeps
+   // preset-only writes into alife.ltx.
+   alife_overrides_initialized: boolean;
++  zt_enabled?: boolean;
+   [index: string]: unknown;
+ }
+ // Game process tracking (backend GameTracker).
+diff --git a/vite.config.js b/vite.config.js
+index d484505..07d3ad0 100644
+--- a/vite.config.js
++++ b/vite.config.js
+@@ -6,6 +6,9 @@ import { viteStaticCopy } from 'vite-plugin-static-copy';
+ const host = process.env.TAURI_DEV_HOST;
+ 
+ export default defineConfig({
++  define: {
++    __GW_MACOS__: JSON.stringify(process.env.VITE_GW_TARGET_OS === 'macos' || process.env.TAURI_ENV_PLATFORM === 'darwin'),
++  },
+   plugins: [
+     svelte(),
+     viteStaticCopy({

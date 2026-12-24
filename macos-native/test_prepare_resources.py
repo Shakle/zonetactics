@@ -1,0 +1,42 @@
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+spec = importlib.util.spec_from_file_location("prepare_resources", Path(__file__).with_name("prepare-resources.py"))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+
+class ResourceUpdates(unittest.TestCase):
+    def test_updates_preserve_local_settings_and_remove_only_unchanged_files(self):
+        with tempfile.TemporaryDirectory(prefix="gw path.with spaces ") as tmp:
+            game, runtime = Path(tmp) / "game", Path(tmp) / "runtime"
+            for folder in ("configs", "shaders/gl", "scripts", "fonts"):
+                (game / "gamedata" / folder).mkdir(parents=True)
+            source = game / "gamedata/configs"
+            (source / "alife.ltx").write_text("budget=8\n")
+            (source / "delete.ltx").write_text("original\n")
+            (source / "fonts.ltx").write_text("[font_default]\nname = Arial\n[hud_font_di]:font_default\n")
+            (game / "gamedata/shaders/gl/common.h").write_text("// common\n")
+            (game / "gamedata/scripts/_g.script").write_text("-- globals\n")
+            (runtime / "gamedata").mkdir(parents=True)
+            module.prepare(game, runtime)
+            target = runtime / "gamedata/configs"
+            (target / "alife.ltx").write_text("budget=12\n")
+            (source / "alife.ltx").write_text("budget=10\n")
+            (source / "delete.ltx").unlink()
+            (source / "new.ltx").write_text("new resource\n")
+            module.prepare(game, runtime)
+            self.assertEqual((target / "alife.ltx").read_text(), "budget=12\n")
+            self.assertFalse((target / "delete.ltx").exists())
+            self.assertEqual((target / "new.ltx").read_text(), "new resource\n")
+            self.assertEqual((runtime / ".native-updates/configs/alife.ltx").read_text(), "budget=10\n")
+            module.prepare(game, runtime)
+            self.assertIn("configs/alife.ltx", (runtime / "resource-update-conflicts.txt").read_text())
+            self.assertEqual((runtime / "gamedata/scripts/_g.script").read_text().count("package.path ="), 1)
+            self.assertEqual((target / "fonts.ltx").read_text().count("[hud_font_menu]"), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

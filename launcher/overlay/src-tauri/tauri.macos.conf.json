@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "GWD Launcher Mac",
+  "identifier": "com.ruut.stalker.macpreview",
+  "bundle": {
+    "active": true,
+    "icon": [
+      "icons/icon.icns"
+    ],
+    "copyright": "MIT License — Chugunov Roman / Global War Developers, OpenXRay & Zone Tactics (ZT) contributors. Unofficial fan project, not affiliated with GSC Game World.",
+    "targets": [
+      "app"
+    ],
+    "createUpdaterArtifacts": false,
+    "macOS": {
+      "minimumSystemVersion": "14.0"
+    },
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "../THIRD-PARTY-LICENSES.txt": "THIRD-PARTY-LICENSES.txt",
+      "native/prepare-runtime.sh": "native/prepare-runtime.sh",
+      "../../macos-common.sh": "native/macos-common.sh",
+      "../../fsgame-macos.ltx": "native/fsgame-macos.ltx",
+      "../../user-macos.seed.ltx": "native/user-macos.seed.ltx",
+      "../../prebuilt/bin/xr_3da": "native/prebuilt/bin/xr_3da",
+      "../../prebuilt/bin/crashpad_handler": "native/prebuilt/bin/crashpad_handler.disabled",
+      "../../prepare-resources.py": "native/prepare-resources.py"
+    }
+  }
+}

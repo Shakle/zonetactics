@@ -1,0 +1,24 @@
+{
+  "repository": "https://github.com/ChugunovRoman/xray-16",
+  "branch": "globalwar",
+  "commit": "dc4d8a9ab9999ed4abc042946a214c8ff1cb7246",
+  "workflow_run_id": 41071759998,
+  "artifact_id": 12985521927,
+  "configuration": "ReleaseMasterGold",
+  "platform": "macOS",
+  "architecture": "arm64",
+  "minimum_macos": "14.0",
+  "artifact_sha256": "3dc71a4be41ef6dfdf66e8e2742f5206f55e2229ffe378a6375f9886f84a2a1d",
+  "engine_sha256": "96e67b278bfbde32cdd2ee36591f948881341579db2f337760f4e5097a6c53bd",
+  "runtime_tested_on_macos": true,
+  "test_macos": "26.7.1",
+  "test_hardware": "MacBook Pro Apple M2 Pro",
+  "test_save": "221",
+  "test_level": "k00_marsh",
+  "observed_fps": "~59 on one observed gameplay frame at 1280x800; not a benchmark",
+  "known_limitations": [
+    "Rendering artifacts need player verification; existing session retained at player request",
+    "Fresh download and live update via GUI not yet end-to-end tested",
+    "Crashpad helper isolated because startup deadlocks"
+  ]
+}
