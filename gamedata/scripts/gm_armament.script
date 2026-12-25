@@ -16,6 +16,38 @@ function getFilePath(faction)
   return strformat(FILE_NAME, faction)
 end
 
+local function is_valid_attachable_scope(ini, sec)
+  if not sec or sec == "" or not ini:section_exist(sec) then
+    return false
+  end
+  if string.find(sec, "^wpn_addon_scope") then
+    return false
+  end
+  local slot_raw = nil
+  if type(ini.r_string_ex) == "function" then
+    slot_raw = ini:r_string_ex(sec, "slot_type")
+  end
+  if slot_raw == nil and type(ini.r_float_ex) == "function" then
+    slot_raw = ini:r_float_ex(sec, "slot_type")
+  end
+  local slot_type = tonumber(slot_raw)
+  if slot_type == 99999 or slot_type == 65545 then
+    return false
+  end
+  if ini:section_exist("addons_table") then
+    if type(ini.line_exist) ~= "function" or not ini:line_exist("addons_table", sec) then
+      return false
+    end
+    if type(ini.r_string_ex) == "function" then
+      local kind = ini:r_string_ex("addons_table", sec)
+      if kind ~= nil and kind ~= "scope" then
+        return false
+      end
+    end
+  end
+  return true
+end
+
 local function spawn_wpn(section, npc, item, faction)
   local ini = system_ini()
   local wpn_section = section
@@ -27,7 +59,7 @@ local function spawn_wpn(section, npc, item, faction)
 
   if not wpn_section or not ini:section_exist(wpn_section) then
     utils.error("Section is not exist: [%s] faction: %s, section: %s", wpn_section, faction, item.section)
-    return
+    return false
   end
 
   if wpn_section then
@@ -54,8 +86,73 @@ local function spawn_wpn(section, npc, item, faction)
   if item.silencer == 1 then
     local silencer_name = alun_utils.parse_list(ini, wpn_section, "silencer_name")
     local silencer_status = alun_utils.parse_list(ini, wpn_section, "silencer_status")
-    if tonumber(silencer_status[1]) == 2 and silencer_name[1] then
+    if tonumber(silencer_status[1]) == 2 and silencer_name[1] and ini:section_exist(silencer_name[1]) then
       utils.spawn_item(silencer_name[1], npc)
+    end
+  end
+
+  local has_explicit_scope = false
+  if string.find(section, "|") then
+    local tbl = alun_utils.split(section, "|")
+    for i = 2, #tbl do
+      local sect = tbl[i]
+      if sect and ini:section_exist(sect) then
+        local addon_type = ini:r_string_ex(sect, "addon_type")
+        local repair_type = ini:r_string_ex(sect, "repair_type")
+        if ini:line_exist(sect, "scope_texture") or
+            addon_type == "base_scope" or addon_type == "colim_scope" or
+            addon_type == "scope" or addon_type == "optic" or
+            repair_type == "scope" then
+          has_explicit_scope = true
+          break
+        end
+      end
+    end
+  end
+
+  local scope_want = item.scope == 1
+  if faction ~= "zombied" and not has_explicit_scope and not scope_want and item.scope ~= -1 and ranks and ranks.get_obj_rank_name then
+    local scope_rates = {professional = 25, veteran = 35, expert = 45, master = 55, legend = 55, leader = 55}
+    local chance = scope_rates[ranks.get_obj_rank_name(npc)]
+    if chance and math.random(100) <= chance then
+      scope_want = true
+    end
+  end
+  if scope_want and not has_explicit_scope then
+    local scope_status = alun_utils.parse_list(ini, wpn_section, "scope_status")
+    if tonumber(scope_status and scope_status[1]) == 2 then
+      local scope_choices = alun_utils.parse_list(ini, wpn_section, "scopes_sect")
+      if not scope_choices or #scope_choices == 0 then
+        scope_choices = alun_utils.parse_list(ini, wpn_section, "scope_name")
+      end
+      if scope_choices and #scope_choices > 0 then
+        local valid_scopes = {}
+        for i = 1, #scope_choices do
+          local sec = scope_choices[i]
+          if is_valid_attachable_scope(ini, sec) then
+            valid_scopes[#valid_scopes + 1] = sec
+          end
+        end
+        if #valid_scopes > 0 then
+          local picked = valid_scopes[math.random(#valid_scopes)]
+          if type(npc.object) ~= "function" or not npc:object(picked) then
+            utils.spawn_item(picked, npc)
+          end
+        end
+      end
+    end
+  end
+
+  if item.grenade_launcher == 1 then
+    local gl_name = alun_utils.parse_list(ini, wpn_section, "grenade_launcher_name")
+    local gl_status = alun_utils.parse_list(ini, wpn_section, "grenade_launcher_status")
+    if tonumber(gl_status and gl_status[1]) == 2 and gl_name and gl_name[1] and ini:section_exist(gl_name[1]) then
+      utils.spawn_item(gl_name[1], npc)
+      local gl_ammo = alun_utils.parse_list(ini, wpn_section, "grenade_class")
+      if gl_ammo and gl_ammo[1] and ini:section_exist(gl_ammo[1]) then
+        utils.spawn_item(gl_ammo[1], npc)
+        utils.spawn_item(gl_ammo[1], npc)
+      end
     end
   end
 
@@ -101,6 +198,7 @@ local function spawn_wpn(section, npc, item, faction)
       utils.spawn_item(lsa[i], npc)
     end
   end
+  return true
 end
 
 local function armament(faction, npc)
@@ -194,10 +292,6 @@ local function npc_on_net_spawn(npc, se_obj)
 
   local is_armament = utils.se_obj_load_var(npc:id(), npc:name(), "is_armament")
 
-  if is_armament then
-    return
-  end
-
   local npc_squad = get_object_squad(npc)
   local faction = npc:character_community()
 
@@ -213,6 +307,10 @@ local function npc_on_net_spawn(npc, se_obj)
         end
       end
     end
+  end
+
+  if is_armament then
+    return
   end
 
   armament(faction, npc)
@@ -272,6 +370,7 @@ local function initializeSpawnPropsFile(faction)
       elseif string.find(id, "random") then
         local random_tbl = alun_utils.parse_list_str(value)
         item.random[#item.random+1] = random_tbl
+        if id == "random_0" then item.primary = random_tbl end
         local sum = 0
         for _, wpn_chance in pairs(random_tbl) do
           if not g_tonumber(wpn_chance.value) then

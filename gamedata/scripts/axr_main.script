@@ -244,7 +244,7 @@ function make_callback(name, ...)
       end
       -- One pcall per entry: bad bucket keys (true/__size/number) make func_or_userdata[name] throw "attempt to index";
       -- luabind method is type "function" on userdata/table once resolved.
-      local ok, err = pcall(function()
+      local ok, err = xpcall(function()
         if type(func_or_userdata) == "function" then
           func_or_userdata(unpack(argv, 1, argc))
           return
@@ -256,6 +256,8 @@ function make_callback(name, ...)
         if type(fn) == "function" then
           fn(func_or_userdata, unpack(argv, 1, argc))
         end
+      end, function(e)
+        return debug and type(debug.traceback) == "function" and debug.traceback(tostring(e), 2) or tostring(e)
       end)
       if hprof and ab_end then
         ab_end(hprof)

@@ -21,13 +21,20 @@ local ssfx_inter_mutants = 0
 
 local ssfx_inter_anomalies = 0
 
+local function exec_if_known(c, name, full)
+	if c and (type(c.get_string) ~= "function" or c:get_string(name) ~= nil) then
+		c:execute(full)
+	end
+end
+
 local function apply_interactive_grass_settings()
 
+	local c = get_console()
 	local p_en = (ssfx_inter_grass_player == true or ssfx_inter_grass_player == 1) and 1 or 0
 	local m_en = (ssfx_inter_mutants == true or ssfx_inter_mutants == 1) and 1 or 0
-	get_console():execute("ssfx_grass_interactive (" .. p_en .. "," .. ssfx_inter_grass_max_entities .. "," .. ssfx_inter_grass_maxdistance .. "," .. m_en .. ")")
-	get_console():execute("ssfx_int_grass_params_1 (" .. ssfx_inter_grass_radius .. "," .. ssfx_inter_grass_x_str .. "," .. ssfx_inter_grass_y_str .. "," .. ssfx_inter_anomalies .. ")")
-	get_console():execute("ssfx_int_grass_params_2 (" .. ssfx_inter_explosions_str .. "," .. ssfx_inter_explosions_speed .. "," .. ssfx_inter_shooting_str .."," .. ssfx_inter_shooting_range .. ")")
+	exec_if_known(c, "ssfx_grass_interactive", "ssfx_grass_interactive (" .. p_en .. "," .. ssfx_inter_grass_max_entities .. "," .. ssfx_inter_grass_maxdistance .. "," .. m_en .. ")")
+	exec_if_known(c, "ssfx_int_grass_params_1", "ssfx_int_grass_params_1 (" .. ssfx_inter_grass_radius .. "," .. ssfx_inter_grass_x_str .. "," .. ssfx_inter_grass_y_str .. "," .. ssfx_inter_anomalies .. ")")
+	exec_if_known(c, "ssfx_int_grass_params_2", "ssfx_int_grass_params_2 (" .. ssfx_inter_explosions_str .. "," .. ssfx_inter_explosions_speed .. "," .. ssfx_inter_shooting_str .."," .. ssfx_inter_shooting_range .. ")")
 
 end
 

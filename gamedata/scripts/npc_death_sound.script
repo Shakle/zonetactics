@@ -1,6 +1,9 @@
 --возвращение озвучки смерти НПС
 
 local function npc_on_death_callback(victim)
+  if not (victim and (type(IsStalker) ~= "function" or IsStalker(victim))) then
+    return
+  end
   --в 50% случаев озвучку не воспроизводим - для разнообразия
   if math.random(0, 1) < 1 then
     return
@@ -35,7 +38,11 @@ local function npc_on_death_callback(victim)
   local file_name = string.format("%s%s", basepath, string.gsub(file:NameShort(), ".ogg", ""))
 
   --играем звук
-  sound_object(file_name):play_at_pos(actor, vector():set(npc_pos.x, npc_pos.y, npc_pos.z), 0, sound_object.s2d)
+  local snd = sound_object(file_name)
+  snd:play_at_pos(actor, vector():set(npc_pos.x, npc_pos.y, npc_pos.z), 0, sound_object.s2d)
+  if xr_sound and type(xr_sound.retain_sound) == "function" then
+    xr_sound.retain_sound(snd)
+  end
 end
 
 function on_game_start()

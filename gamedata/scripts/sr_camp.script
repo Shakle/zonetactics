@@ -3,6 +3,62 @@ local camp_ini = ini_file("scripts\\camp.ltx")
 local story_table = parse_names(camp_ini:r_string_ex("camp", "stories") or "test_story")
 local guitar_table = parse_names(camp_ini:r_string_ex("camp", "guitar_themes") or "test_guitar")
 local harmonica_table = parse_names(camp_ini:r_string_ex("camp", "harmonica_themes") or "test_harmonica")
+local smart_camps = {}
+
+local function sm_has_npc(sm, id)
+  if not (sm and sm.npc) then return false end
+  for _, v in pairs(sm.npc) do
+    if v and v.npc_id == id then return true end
+  end
+  return false
+end
+
+local function sync_nearby_listeners(camp)
+  camp.extra_listeners = camp.extra_listeners or {}
+  local sole_npc, n = nil, 0
+  for k, _ in pairs(camp.npc) do
+    local npc = db.storage[k] and db.storage[k].object
+    if npc and npc:alive() and not IsWounded(npc) and not npc:best_enemy() and not xr_meet.is_meet(npc) then
+      sole_npc = npc
+      n = n + 1
+    end
+  end
+  local spos = sole_npc and sole_npc:position()
+  for oid, _ in pairs(camp.extra_listeners) do
+    local ost = db.storage[oid]
+    local onpc = ost and ost.object
+    local keep = n == 1 and spos and onpc and onpc:alive() and not IsWounded(onpc) and
+      not onpc:best_enemy() and not xr_meet.is_meet(onpc) and camp.npc[oid] == nil and
+      onpc:position():distance_to_sqr(spos) <= 576
+    if not keep then
+      camp.extra_listeners[oid] = nil
+      camp.sound_manager:unregister_npc(oid)
+    end
+  end
+  if n ~= 1 or not sole_npc or not spos then return end
+  local smart = xr_gulag and xr_gulag.get_npc_smart and xr_gulag.get_npc_smart(sole_npc)
+  if not (smart and smart.npc_info) then return end
+  local added = 0
+  for _, _ in pairs(camp.extra_listeners) do added = added + 1 end
+  if added >= 2 then return end
+  if type(IsStalker) == "function" and not IsStalker(sole_npc) then return end
+  local comm = sole_npc:character_community()
+  for oid, _ in pairs(smart.npc_info) do
+    if camp.npc[oid] == nil and not camp.extra_listeners[oid] then
+      local onpc = db.storage[oid] and db.storage[oid].object
+      if onpc and (type(IsStalker) ~= "function" or IsStalker(onpc)) and onpc:alive() and not IsWounded(onpc) and not onpc:best_enemy() and
+          not xr_meet.is_meet(onpc) and onpc:character_community() == comm and
+          onpc:position():distance_to_sqr(spos) <= 484 then
+        camp.extra_listeners[oid] = true
+        if not sm_has_npc(camp.sound_manager, oid) then
+          camp.sound_manager:register_npc(oid)
+        end
+        added = added + 1
+        if added >= 2 then break end
+      end
+    end
+  end
+end
 local sr_camp_states = {
   trans_0 = {
     director_state = "trans_0",
@@ -29,8 +85,8 @@ local sr_camp_states = {
   idle = {
     director_state = nil,
     general_state = "idle",
-    min_time = 30000,
-    max_time = 30000,
+    min_time = 25000,
+    max_time = 40000,
     timeout = 0,
     transitions = {"harmonica", "guitar", "story"},
     precondition = function(camp)
@@ -50,13 +106,13 @@ local sr_camp_states = {
         for k, v in pairs(camp.npc) do
           n = n + 1
         end
-        if (n > 1) then
+        if (n >= 1) then
           for k, v in pairs(camp.npc) do
             local scheme = db.storage[k] and db.storage[k].active_scheme and db.storage[k][db.storage[k].active_scheme]
             local npc = db.storage[k] and db.storage[k].object
             if (npc) then
               if
-                (v.harmonica == npc_role.director) and (scheme ~= nil and scheme.base_action == scheme.description) and
+                (v.harmonica == npc_role.director) and (scheme ~= nil and (scheme.description == nil or scheme.base_action == scheme.description)) and
                   not xr_meet.is_meet(npc)
                then
                 return true
@@ -81,13 +137,13 @@ local sr_camp_states = {
         for k, v in pairs(camp.npc) do
           n = n + 1
         end
-        if (n > 1) then
+        if (n >= 1) then
           for k, v in pairs(camp.npc) do
             local scheme = db.storage[k] and db.storage[k].active_scheme and db.storage[k][db.storage[k].active_scheme]
             local npc = db.storage[k] and db.storage[k].object
             if (npc) then
               if
-                (v.guitar == npc_role.director) and (scheme ~= nil and scheme.base_action == scheme.description) and
+                (v.guitar == npc_role.director) and (scheme ~= nil and (scheme.description == nil or scheme.base_action == scheme.description)) and
                   not xr_meet.is_meet(npc)
                then
                 return true
@@ -105,7 +161,7 @@ local sr_camp_states = {
     min_time = 30000,
     max_time = 120000,
     timeout = 0,
-    transitions = {"idle", "harmonica", "guitar", "story"},
+    transitions = {"idle", "idle", "harmonica", "guitar"},
     precondition = function(camp)
       if (#story_table > 0) then
         local n = 0
@@ -115,7 +171,12 @@ local sr_camp_states = {
             n = n + 1
           end
         end
-        if (n > 1) then
+        if n == 1 then
+          sync_nearby_listeners(camp)
+          if camp.extra_listeners and next(camp.extra_listeners) ~= nil then
+            return true
+          end
+        elseif (n > 1) then
           return true
         end
       end
@@ -147,6 +208,7 @@ function CCampManager:__init(object)
   self.active_state_time = 0
   self.timeout = 0
   self.idle_talker = nil
+  self.next_idle_talk_tg = 0
 end
 -- Переключает состояния кемпа
 function CCampManager:update()
@@ -156,12 +218,21 @@ function CCampManager:update()
     return
   end
 
+  -- 2026-11-15: костёр замирал навсегда. Флаг снимается, пока ждут, что режиссёр достанет инструмент, и когда
+  -- режиссёр ушёл от костра (бой, тревога, разговор с игроком, смена работы - unregister_npc). Вернуть его мог только
+  -- сам режиссёр, поэтому после первого же прерванного выступления лагерь молчал до перезагрузки уровня: ни гитары,
+  -- ни историй, ни болтовни ("на базах тихо и безжизненно", игрок, 15 ноября). Теперь ожидание длится не дольше
+  -- времени состояния, дальше костёр выбирает следующее.
   if self.sound_manager_started == false then
-    return
+    if self.active_state_time >= time_global() then
+      return
+    end
+    self.sound_manager_started = true
   end
 
-  -- To stop air guitar
-  if (self.active_state == "guitar" or self.active_state == "harmonica") then
+  -- To stop air guitar. 2026-11-15: и рассказ - история или анекдот кончились, а состояние держалось ещё до двух
+  -- минут в тишине
+  if (self.active_state == "guitar" or self.active_state == "harmonica" or self.active_state == "story") then
     self.director = nil
     self.active_state_time = 0
   end
@@ -172,6 +243,7 @@ function CCampManager:update()
       return
     else
       self.idle_talker = nil
+      self.next_idle_talk_tg = time_global() + math.random(12000, 22000)
     end
   end
 
@@ -181,6 +253,7 @@ function CCampManager:update()
     self:set_next_state()
     if not self:get_director() then
       self.active_state = "idle"
+      self.next_idle_talk_tg = time_global() + math.random(4000, 10000)
       for k, v in pairs(self.npc) do
         v.state = self.active_state
       end
@@ -207,31 +280,40 @@ function CCampManager:update()
 
   -- Болтовня в айдле
   if (self.active_state == "idle") then
-    local npc_count = 0
-    local talkers = {}
-    for k, v in pairs(self.npc) do
-      npc_count = npc_count + 1
-      talkers[#talkers+1] = k
-    end
-    if (npc_count ~= 0) then
-      self.idle_talker = talkers[math.random(#talkers)]
-      xr_sound.set_sound_play(self.idle_talker, "state")
+    local tg = time_global()
+    if not (self.next_idle_talk_tg and tg < self.next_idle_talk_tg and (self.next_idle_talk_tg - tg) <= 30000) then
+      local npc_count = 0
+      local talkers = {}
+      for k, v in pairs(self.npc) do
+        npc_count = npc_count + 1
+        talkers[#talkers+1] = k
+      end
+      if (npc_count ~= 0) then
+        self.idle_talker = talkers[math.random(#talkers)]
+        xr_sound.set_sound_play(self.idle_talker, "state")
+        self.next_idle_talk_tg = tg + math.random(12000, 22000)
+      end
     end
   end
 end
 function CCampManager:set_next_state()
-  -- altered to just be completely random choice, the old way just skews chance to whatever was first in table
   local transitions = sr_camp_states[self.active_state].transitions
-  local new_state = transitions[math.random(#transitions)]
-
-  -- We could technically check precondition for each state before choosing,
-  -- but it is very likely if one precondition fails the others will too (xr_meet) so it would be a waste
-  self.active_state = sr_camp_states[new_state].precondition(self) and new_state or "idle"
+  local avail = {}
+  for _, st_name in ipairs(transitions) do
+    local st_cfg = sr_camp_states[st_name]
+    if st_cfg and st_cfg.precondition(self) then
+      avail[#avail + 1] = st_name
+    end
+  end
+  self.active_state = #avail > 0 and avail[math.random(#avail)] or "idle"
+  if self.active_state == "idle" then
+    self.next_idle_talk_tg = time_global() + math.random(4000, 10000)
+  end
 
   for k, v in pairs(self.npc) do
     local npc = db.storage[k] and db.storage[k].object
 
-    if npc and (npc:character_community() == "monolith" or npc:character_community() == "deathsquadron") then
+    if npc and (type(IsStalker) ~= "function" or IsStalker(npc)) and (npc:character_community() == "monolith" or npc:character_community() == "deathsquadron") then
       v.state = "trans_" .. math.random(0, 1)
     else
       v.state = self.active_state
@@ -256,7 +338,7 @@ function CCampManager:get_director()
       local scheme = storage.active_scheme and storage[storage.active_scheme]
       local npc = storage.object
       if
-        (v[self.active_state] == npc_role.director) and (scheme ~= nil and scheme.base_action == scheme.description) and
+        (v[self.active_state] == npc_role.director) and (scheme ~= nil and (scheme.description == nil or scheme.base_action == scheme.description)) and
           npc and not xr_meet.is_meet(npc)
        then
         directors[#directors+1] = k
@@ -279,7 +361,15 @@ end
 function CCampManager:set_story()
   if (self.active_state == "story") then
     self.sound_manager:set_storyteller(self.director)
-    self.sound_manager:set_story(story_table[math.random(#story_table)])
+    -- 2026-11-15: длинные истории озвучены только у одиночек (avail_communities = stalker, файлов у других
+    -- группировок нет), а выпадают 11 раз из 12: "Чистое небо" и прочие по полторы минуты сидели в тишине. Кто
+    -- историю рассказать не может, травит анекдот (test_story: intro_joke, joke - есть у всех).
+    local story = story_table[math.random(#story_table)]
+    local voiced = sound_theme.theme["strange_story_1_0"]
+    if not (self.director and voiced and voiced.npc and voiced.npc[self.director]) or math.random() < 0.55 then
+      story = "test_story"
+    end
+    self.sound_manager:set_story(story)
     self.sound_manager_started = true
   elseif (self.active_state == "idle") then
     self.sound_manager_started = true
@@ -304,7 +394,7 @@ function CCampManager:register_npc(npc_id)
   local npc = db.storage[npc_id].object
 
   -- При регистрации персонажа, проверяем какие роли он может выполнять.
-  if npc:character_community() == "monolith" or npc:character_community() == "deathsquadron" then
+  if npc and (type(IsStalker) ~= "function" or IsStalker(npc)) and (npc:character_community() == "monolith" or npc:character_community() == "deathsquadron") then
     self.active_state = "trans_0"
     self.npc[npc_id] = {state = self.active_state}
     local role = self:get_npc_role(npc_id, "trans_0")
@@ -330,7 +420,7 @@ end
 function CCampManager:unregister_npc(npc_id)
   -- Если удаляется режиссер лагеря
   if self.director == npc_id then
-    self.sound_manager_started = false
+    self.sound_manager_started = true -- 2026-11-15: было false - костёр без режиссёра замирал навсегда (см. update)
     self.active_state_time = 0
     self.director = nil
 
@@ -340,11 +430,20 @@ function CCampManager:unregister_npc(npc_id)
     end
   end
 
+  if self.extra_listeners and self.extra_listeners[npc_id] then
+    self.extra_listeners[npc_id] = nil
+  end
   if db.storage[npc_id] then
     db.storage[npc_id].registred_camp = nil
   end
   self.npc[npc_id] = nil
   self.sound_manager:unregister_npc(npc_id)
+  if next(self.npc) == nil and self.extra_listeners then
+    for oid, _ in pairs(self.extra_listeners) do
+      self.extra_listeners[oid] = nil
+      self.sound_manager:unregister_npc(oid)
+    end
+  end
 end
 function CCampManager:get_npc_role(npc_id, state)
   local st = db.storage[npc_id]
@@ -359,18 +458,26 @@ function CCampManager:get_npc_role(npc_id, state)
   end
 
   local descr = scheme.description
+  local npc = st.object
   if (state == "harmonica") or (state == "guitar") then
-    descr = descr and descr .. "_" .. state or state
-    for i = 1, #npc_actions do
-      --printf("check action [%s]", npc_actions[i].name)
-      if (npc_actions[i].name == descr) then
-        return npc_role.director
+    local target_anim = descr and (descr .. "_" .. state) or ("play_" .. state)
+    local has_item = descr ~= nil or (npc and type(npc.object) == "function" and npc:object(state == "guitar" and "guitar_a" or "harmonica_a") ~= nil)
+    if has_item then
+      for i = 1, #npc_actions do
+        local act_name = type(npc_actions[i]) == "table" and npc_actions[i].name or npc_actions[i]
+        if (act_name == target_anim) then
+          return npc_role.director
+        end
       end
     end
     return npc_role.listener
   elseif (state == "story") then
+    if descr == nil then
+      return npc_role.director
+    end
     for i = 1, #npc_actions do
-      if (npc_actions[i].name == descr) or (npc_actions[i].name == descr .. "_weapon") then
+      local act_name = type(npc_actions[i]) == "table" and npc_actions[i].name or npc_actions[i]
+      if (act_name == descr) or (act_name == descr .. "_weapon") then
         --printf("DIRECTOR FOUND story")
         return npc_role.director
       end
@@ -391,12 +498,49 @@ function get_current_camp(position)
   return nil
 end
 
+function get_or_create_smart_camp(npc, position)
+  local real = position and get_current_camp(position) or nil
+  if real then
+    return real
+  end
+  local smart = npc and xr_gulag and xr_gulag.get_npc_smart and xr_gulag.get_npc_smart(npc) or nil
+  if not smart then
+    return nil
+  end
+  local cid = "smart_camp_" .. tostring(type(smart.name) == "function" and smart:name() or smart.id)
+  local holder = smart_camps[cid]
+  if not holder then
+    local fake_obj = {
+      id = function() return cid end,
+      name = function() return cid end
+    }
+    holder = {object = fake_obj, camp = CCampManager(fake_obj), virtual = true}
+    smart_camps[cid] = holder
+  end
+  return holder.camp
+end
+
+function tick_camp_if_virtual(camp)
+  if not camp then return end
+  local cid = camp.object and camp.object:id()
+  local holder = cid and smart_camps[cid] or nil
+  if holder and holder.camp == camp then
+    local tg = time_global()
+    if tg >= (camp.__virt_tick_at or 0) then
+      camp.__virt_tick_at = tg + 250
+      camp:update()
+    end
+  end
+end
+
 function start_guitar(npc)
   local camp_id = db.storage[npc:id()].registred_camp
   if camp_id == nil then
     return
   end
-  local camp = bind_camp.camps[camp_id].camp
+  local holder = (bind_camp.camps and bind_camp.camps[camp_id]) or smart_camps[camp_id]
+  if not (holder and holder.camp) then return end
+  local camp = holder.camp
 
   camp.sound_manager:set_storyteller(camp.director)
   camp.sound_manager:set_story(guitar_table[math.random(#guitar_table)])
@@ -409,7 +553,9 @@ function start_harmonica(npc)
   if camp_id == nil then
     return
   end
-  local camp = bind_camp.camps[camp_id].camp
+  local holder = (bind_camp.camps and bind_camp.camps[camp_id]) or smart_camps[camp_id]
+  if not (holder and holder.camp) then return end
+  local camp = holder.camp
 
   camp.sound_manager:set_storyteller(camp.director)
   camp.sound_manager:set_story(harmonica_table[math.random(#harmonica_table)])

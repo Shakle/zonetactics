@@ -533,10 +533,10 @@ function cycle_companions_stealth_mode()
           if (member and member:alive()) then
             if (_current_stealth_mode) then
               member:give_info_portion("npcx_beh_substate_stealth")
-              SetHudMsg(GetString("st_companion_state_stealth_disabled"), 8)
+              SetHudMsg(GetString("st_companion_state_stealth_enabled"), 8)
             else
               member:disable_info_portion("npcx_beh_substate_stealth")
-              SetHudMsg(GetString("st_companion_state_stealth_enabled"), 8)
+              SetHudMsg(GetString("st_companion_state_stealth_disabled"), 8)
             end
           end
         end

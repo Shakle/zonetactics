@@ -58,10 +58,6 @@ local function actor_on_info_callback(actor, info, obj)
     xr_logic.pick_section_from_condlist(actor, actor, alun_utils.parse_condlist(info_switches[info]))
   end
 
-  if (info == "ui_pda") then
-    pda.calculate_rankings()
-  end
-
   proceed()
 end
 

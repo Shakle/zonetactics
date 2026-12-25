@@ -695,6 +695,13 @@ function debug_ui:spawn_squad(section, smart_name)
         SIMBOARD:setup_squad_and_group(se_obj)
       end
     end
+    local squadFaction = type(squad.get_squad_community) == "function" and squad:get_squad_community() or nil
+    if squadFaction and squadFaction ~= "trader" and sim_tables and sim_tables.registered_squads then
+      if not sim_tables.registered_squads[squadFaction] then
+        sim_tables.registered_squads[squadFaction] = {}
+      end
+      sim_tables.registered_squads[squadFaction][squad.id] = sim_tables.registered_squads[squadFaction][squad.id] or {}
+    end
     self:SetMsg(
       strformat("Squad %s created as ID %s at %s.", squad:name(), squad.id, smart and smart_name or "actor"),
       5

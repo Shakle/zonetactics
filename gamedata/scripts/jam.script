@@ -83,10 +83,14 @@ function activate(mode)
   local sound_file_path =
     string.format("%s\\%s\\%s%s", mode, comm, this[mode][comm][math.random(#this[mode][comm])], is_mask)
 
-  local file_exist = getFS(sound_file_path):exist("$game_sounds$", strformat("%s.ogg", sound_file_path))
+  local file_exist = getFS():exist("$game_sounds$", strformat("%s.ogg", sound_file_path))
 
   if file_exist then
-    sound_object(sound_file_path):play(db.actor, 0, sound_object.s2d)
+    local snd = sound_object(sound_file_path)
+    snd:play(db.actor, 0, sound_object.s2d)
+    if xr_sound and type(xr_sound.retain_sound) == "function" then
+      xr_sound.retain_sound(snd)
+    end
   end
 end
 

@@ -3,6 +3,20 @@
 
 local ini = ini_file("sr_teleport_sections.ltx")
 
+-- 2026-11-05: a path named in sr_teleport_sections.ltx may be missing from all.spawn (mar_fromlc_esc_south_reject,
+-- mil_fromlc_red_reject). patrol() of such a name returns an object without a path, and its :point() crashes the
+-- engine (SIGSEGV on "Cancel" at the Marsh -> Cordon south crossing). A missing path counts as not set.
+local function teleport_patrol(section, key, name)
+  if not name then
+    return nil
+  end
+  if level.patrol_path_exists(name) then
+    return patrol(name)
+  end
+  printf("! ui_sr_teleport: [%s] %s = %s - no such patrol path, ignored", section, key, name)
+  return nil
+end
+
 class "msg_box_ui"(CUIScriptWnd)
 function msg_box_ui:__init(obj, disable_msg, item)
   super()
@@ -64,7 +78,7 @@ function msg_box_ui:OnMsgOk()
   local g_tonumber = tonumber
   local pos = ini:r_string_ex(self.name, "position")
   local path = pos == nil and ini:r_string_ex(self.name, "path")
-  local point = path and patrol(path)
+  local point = path and teleport_patrol(self.name, "path", path)
 
   if not (pos or point) then
     return
@@ -98,7 +112,7 @@ function msg_box_ui:OnMsgOk()
 
       local cpos = ini:r_string_ex(self.name, "reject")
       local cpath = cpos == nil and ini:r_string_ex(self.name, "reject_path")
-      local cpoint = cpath and patrol(cpath)
+      local cpoint = cpath and teleport_patrol(self.name, "reject_path", cpath)
 
       local cp = cpos and alun_utils.str_explode(cpos, ",")
       cpos = cp and vector():set(g_tonumber(cp[1]) or 0, g_tonumber(cp[2]) or 0, g_tonumber(cp[3]) or 0)
@@ -124,7 +138,7 @@ function msg_box_ui:OnMsgCancel()
   local g_tonumber = tonumber
   local pos = ini:r_string_ex(self.name, "reject")
   local path = pos == nil and ini:r_string_ex(self.name, "reject_path")
-  local point = path and patrol(path)
+  local point = path and teleport_patrol(self.name, "reject_path", path)
 
   if not (pos or point) then
     return

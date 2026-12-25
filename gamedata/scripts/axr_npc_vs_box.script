@@ -31,7 +31,7 @@ local function get_cached_box_target(npc, st, tg)
 
   local npc_pos = npc:position()
   local obj_pos = obj:position()
-  if obj_pos:distance_to_sqr(npc_pos) >= 3 then
+  if math.abs((obj_pos.y or 0) - (npc_pos.y or 0)) > 1.8 or obj_pos:distance_to_sqr(npc_pos) >= 3 then
     st.target_id = nil
     st.target_pos = nil
     st.target_valid_until = nil
@@ -53,7 +53,9 @@ local function find_box_target(npc, st, tg)
   local itr = function(id)
     if not (target_obj) then
       local obj = id and db.storage[id] and db.storage[id].object
-      if (obj and is_box[obj:get_visual_name()] and obj:position():distance_to_sqr(npc_pos) < 3) then
+      local obj_pos = obj and is_box[obj:get_visual_name()] and obj:position()
+      if obj_pos and math.abs((obj_pos.y or 0) - (npc_pos.y or 0)) <= 1.8 and
+          obj_pos:distance_to_sqr(npc_pos) < 3 then
         target_obj = obj
       end
     end
@@ -84,6 +86,99 @@ end
 -- TTL для кеша: 500ms (ящики рядом с НПС меняются редко)
 local EVAL_CACHE_TTL = 500
 
+local function is_service_pattern(str)
+  if type(str) ~= "string" then
+    return false
+  end
+  return str:find("_trader", 1, true) ~= nil or
+    str:find("_mechanic", 1, true) ~= nil or
+    str:find("_barmen", 1, true) ~= nil or
+    str:find("_medik", 1, true) ~= nil or
+    str:find("_medic", 1, true) ~= nil or
+    str:find("_doctor", 1, true) ~= nil or
+    str:find("_explorer", 1, true) ~= nil
+end
+
+local function is_peaceful_smart(smart, faction)
+  local props = smart and smart.props or nil
+  if not (props and ((props.base or 0) > 0 or (props.camp or 0) > 0 or (props.territory or 0) > 0)) then
+    return false
+  end
+  local owner = smart.owning_faction
+  if owner == nil or owner == "none" or faction == nil or owner == faction then
+    return true
+  end
+  if game_relations and type(game_relations.is_factions_enemies) == "function" then
+    return not game_relations.is_factions_enemies(faction, owner)
+  end
+  return false
+end
+
+local function is_camp_or_service_npc(npc, nid)
+  if type(npc.has_info) == "function" and npc:has_info("npcx_is_companion") then
+    return true
+  end
+
+  local npc_st = nid and db and db.storage and db.storage[nid] or nil
+  if npc_st then
+    if npc_st.registred_camp ~= nil then
+      return true
+    end
+    local scheme = npc_st.active_scheme
+    if scheme == "kamp" or scheme == "animpoint" or scheme == "campfire_point" or scheme == "sleeper" then
+      return true
+    end
+    local sm = npc_st.state_mgr
+    local cur_st = sm and sm.target_state
+    if type(cur_st) == "string" and (
+        cur_st:find("kamp", 1, true) ~= nil or
+        cur_st:find("animpoint", 1, true) ~= nil or
+        cur_st:find("sleep", 1, true) ~= nil or
+        cur_st == "sit" or cur_st == "sit_knee" or cur_st == "sit_ass") then
+      return true
+    end
+  end
+
+  if sr_camp and bind_camp and bind_camp.camps and type(sr_camp.get_current_camp) == "function" and
+      type(npc.position) == "function" and sr_camp.get_current_camp(npc:position()) ~= nil then
+    return true
+  end
+
+  local sec = type(npc.section) == "function" and npc:section() or nil
+  if is_service_pattern(sec) then
+    return true
+  end
+  local nm = type(npc.name) == "function" and npc:name() or nil
+  if is_service_pattern(nm) then
+    return true
+  end
+
+  local comm = (type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.character_community) == "function" and npc:character_community() or nil
+  local squad = type(get_object_squad) == "function" and get_object_squad(npc) or nil
+  if squad then
+    local ssec = type(squad.section_name) == "function" and squad:section_name() or nil
+    if is_service_pattern(ssec) then
+      return true
+    end
+    if squad.current_action == 1 and squad.assigned_target_id and SIMBOARD and SIMBOARD.smarts then
+      local smart_rec = SIMBOARD.smarts[squad.assigned_target_id]
+      local smart = smart_rec and smart_rec.smrt or nil
+      if is_peaceful_smart(smart, squad.player_id or comm) then
+        return true
+      end
+    end
+  end
+
+  if xr_gulag and type(xr_gulag.get_npc_smart) == "function" then
+    local smart = xr_gulag.get_npc_smart(npc)
+    if is_peaceful_smart(smart, comm) then
+      return true
+    end
+  end
+
+  return false
+end
+
 function evaluator_npc_vs_box:evaluate()
   --alun_utils.debug_write("eva_npc_vs_box")
   local npc = self.object
@@ -113,6 +208,22 @@ function evaluator_npc_vs_box:evaluate()
     return set_cache(false)
   end
 
+  if type(npc.best_enemy) == "function" and npc:best_enemy() ~= nil then
+    return set_cache(false)
+  end
+  if gw_squad_combat ~= nil and (
+      (type(gw_squad_combat.combat_active) == "function" and gw_squad_combat.combat_active(npc)) or
+      (type(gw_squad_combat.player_order_active) == "function" and gw_squad_combat.player_order_active(npc)) or
+      (type(gw_squad_combat.assault_march_active) == "function" and gw_squad_combat.assault_march_active(npc)) or
+      (type(gw_squad_combat.transit_march_active) == "function" and gw_squad_combat.transit_march_active(npc))) then
+    return set_cache(false)
+  end
+
+  local nid = type(npc.id) == "function" and npc:id() or nil
+  if is_camp_or_service_npc(npc, nid) then
+    return set_cache(false)
+  end
+
   local target_obj = find_box_target(npc, st, tg)
   return set_cache(target_obj ~= nil)
 end
@@ -136,6 +247,56 @@ function action_npc_vs_box:initialize()
   end
 end
 
+local function safe_box_fire(npc, box_pos, tg)
+  if not (npc and box_pos) then return true end
+  if gw_squad_tactics and type(gw_squad_tactics.safe_lane) == "function" and
+      not gw_squad_tactics.safe_lane(npc, box_pos, tg) then
+    return false
+  end
+  local npc_pos = npc:position()
+  local nid = type(npc.id) == "function" and npc:id() or nil
+  local dx, dz = box_pos.x - npc_pos.x, box_pos.z - npc_pos.z
+  local len = math.sqrt(dx * dx + dz * dz)
+  local ux, uz = len > 0.05 and (dx / len) or 0, len > 0.05 and (dz / len) or 0
+  local function blocks_line(op)
+    if not (op and math.abs((op.y or 0) - (npc_pos.y or 0)) <= 2.0) then
+      return false
+    end
+    local bdx, bdz = op.x - box_pos.x, op.z - box_pos.z
+    if bdx * bdx + bdz * bdz <= 1.2 ^ 2 then
+      return true
+    end
+    if len > 0.05 then
+      local rx, rz = op.x - npc_pos.x, op.z - npc_pos.z
+      local along = rx * ux + rz * uz
+      local perp = math.abs(rx * uz - rz * ux)
+      if along >= -0.25 and along <= len + 2.5 and perp <= 0.85 then
+        return true
+      end
+    end
+    return false
+  end
+  if db then
+    local actor = db.actor
+    if actor and (type(actor.alive) ~= "function" or actor:alive()) and
+        type(actor.position) == "function" and blocks_line(actor:position()) then
+      return false
+    end
+    if db.storage then
+      for oid, ost in pairs(db.storage) do
+        local obj = oid ~= nid and type(ost) == "table" and ost.object
+        if obj and type(IsStalker) == "function" and IsStalker(obj) and
+            (type(obj.alive) ~= "function" or obj:alive()) and
+            (type(npc.relation) ~= "function" or npc:relation(obj) < game_object.enemy) and
+            type(obj.position) == "function" and blocks_line(obj:position()) then
+          return false
+        end
+      end
+    end
+  end
+  return true
+end
+
 function action_npc_vs_box:execute()
   action_base.execute(self)
   if not (self.object:alive()) then
@@ -145,23 +306,36 @@ function action_npc_vs_box:execute()
   if not (storage and storage.state_mgr) then
     return
   end
-  local obj = find_box_target(self.object, self.st, time_global())
+  local tg = time_global()
+  local obj = find_box_target(self.object, self.st, tg)
 
   if not (obj) then
     return
   end
 
-  self.st.__tmr = self.st.__tmr or time_global() + 8000
-  if (time_global() > self.st.__tmr) then
+  local pos = vector():set(obj:position())
+  pos.y = pos.y + 0.4
+
+  local can_fire = safe_box_fire(self.object, pos, tg)
+  self.st.__tmr = self.st.__tmr or tg + 8000
+  if not can_fire then
+    self.st.__safe_clear = self.st.__safe_clear or (tg + 2000)
+  else
+    self.st.__safe_clear = nil
+  end
+  if (tg > self.st.__tmr) or (self.st.__safe_clear and tg >= self.st.__safe_clear) then
     local se_obj = alife_object(obj:id())
     if (se_obj) then
       alife_release(se_obj, true)
     end
     self.st.__tmr = nil
+    self.st.__safe_clear = nil
+    self.st.target_id = nil
+    self.st.target_pos = nil
+    self.st.target_valid_until = nil
+    self.st.eval_result = nil
+    self.st.eval_expire = nil
   end
-
-  local pos = vector():set(obj:position())
-  pos.y = pos.y + 0.4
 
   local st = storage.state_mgr
   self.object:clear_animations()
@@ -177,7 +351,7 @@ function action_npc_vs_box:execute()
   self.object:set_sight(look.fire_point, pos)
   local bw = self.object:best_weapon()
   if (bw) then
-    if (self.object:is_body_turning()) then
+    if not can_fire or self.object:is_body_turning() then
       self.object:set_item(object.aim1, bw)
     else
       self.object:set_item(object.fire1, bw, 1, 30)
@@ -192,9 +366,12 @@ function action_npc_vs_box:finalize()
     self.object:set_item(object.idle, bw)
   end
   self.st.__tmr = nil
+  self.st.__safe_clear = nil
   self.st.target_id = nil
   self.st.target_pos = nil
   self.st.target_valid_until = nil
+  self.st.eval_result = nil
+  self.st.eval_expire = nil
   self.st.eval_cache = nil
   self.object:set_sight(look.direction, self.object:direction(), 0)
   self.object:set_desired_position()
@@ -233,6 +410,9 @@ function configure_actions(npc, ini, scheme, section, stype, temp)
   --temp.action:add_precondition(world_property(xr_evaluators_id.state_mgr + 1,true))
   temp.action:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base, false))
   temp.action:add_precondition(world_property(xr_evaluators_id.wounded_exist, false))
+  if _G.schemes["gw_squad_combat"] and gw_squad_combat and gw_squad_combat.evaid then
+    temp.action:add_precondition(world_property(gw_squad_combat.evaid, false))
+  end
 
   --[[
 	if (_G.schemes["rx_ff"]) then 

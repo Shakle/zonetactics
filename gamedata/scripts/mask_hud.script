@@ -6,6 +6,12 @@ helmet_active = nil
 keep_helm = nil
 feature_is_active = nil
 
+local function retain_snd(snd)
+  if snd and xr_sound and type(xr_sound.retain_sound) == "function" then
+    xr_sound.retain_sound(snd)
+  end
+end
+
 function activate_hud()
   if (feature_is_active) then
     return
@@ -256,6 +262,7 @@ function DynamicHud:hud_condition()
           snd = sound_object("actor\\gasmask_off")
         end
         snd:play(db.actor, 0, sound_object.s2d)
+        retain_snd(snd)
         self.snd_tg = self.tg + snd:length() + 120
         self.gas_play = 0
         self.helmet_name = nil
@@ -299,6 +306,7 @@ function DynamicHud:hud_condition()
         snd = sound_object("actor\\gasmask_on")
       end
       snd:play(db.actor, 0, sound_object.s2d)
+      retain_snd(snd)
       self.snd_tg = self.tg + snd:length() + 120
       self.suitfirstrun = false
       self:set_blurs(false)
@@ -316,6 +324,7 @@ function DynamicHud:hud_condition()
       )
       self.snd_tg = self.tg + snd:length() * (2.8 - self.breath_speed / 4)
       snd:play(db.actor, 0, sound_object.s2d)
+      retain_snd(snd)
     end
     local cond = (helm_obj and helm_obj:condition()) or 0
     cond = self.cnt and math.floor(((1.0 - cond) * self.cnt) + 1) or 1
@@ -328,6 +337,7 @@ function DynamicHud:hud_condition()
       if self.suitfirstrun == false and cond > self.cond and helmet == self.helmet_name then --repaired
         local snd_obj = sound_object("material\\glass\\glass_fall03hl")
         snd_obj:play(db.actor, 0, sound_object.s2d)
+        retain_snd(snd_obj)
       elseif helmet ~= self.helmet_name then -- changed
         level.remove_pp_effector(3000)
         self:UseHelm(helmet)
@@ -366,6 +376,7 @@ function DynamicHud:mask_no_resp()
       local snd = sound_object("actor\\run_" .. math.ceil(3 * self.breath_speed / 8) .. "_" .. self.run_play)
       self.snd_tg = self.tg + snd:length() * (2.8 - self.breath_speed / 4)
       snd:play(db.actor, 0, sound_object.s2d)
+      retain_snd(snd)
     else
       self.run_play = 2
     end
@@ -392,6 +403,7 @@ function DynamicHud:mask_no_resp()
   local snd = sound_object("actor\\health_" .. health .. "_" .. self.health_play)
   self.snd_tg = self.tg + snd:length() * (2.8 - self.breath_speed / 4)
   snd:play(db.actor, 0, sound_object.s2d)
+  retain_snd(snd)
 end
 ------------------------------------------------------------------------------------------------
 function DynamicHud:HitEffect()
@@ -418,6 +430,7 @@ function DynamicHud:HitEffect()
       -- end --optional for recoil effects
       local snd_obj = sound_object("actor\\" .. sounds[math.random(#sounds)])
       snd_obj:play(db.actor, 0, sound_object.s2d)
+      retain_snd(snd_obj)
 
       if math.random(100) < (delta_health * opt.health.drop_wnp_prob) then
         local active_item = db.actor:active_item()
@@ -442,6 +455,7 @@ function DynamicHud:ActorRadiation()
       radiation = radiation > 0.5 and math.random() < radiation / 1.3 and "click3" or math.random(8)
       local snd = sound_object("detectors\\geiger_" .. radiation)
       snd:play(db.actor, 0, sound_object.s2d)
+      retain_snd(snd)
     end
   end
 end

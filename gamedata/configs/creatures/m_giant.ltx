@@ -13,7 +13,7 @@ Health                                              = 2500						; option for ALi
 MinSpeed                                            = 1.0						; option for ALife Simulator
 MaxSpeed                                            = 5.0						; option for ALife Simulator
 going_speed                                         = 3;4.5                      ; option for ALife Simulator
-current_level_going_speed                           = 3;2					; option for ALife Simulator
+current_level_going_speed                           = 1.6;2					; option for ALife Simulator
 search_speed                                        = 1.5                       ; option for ALife Simulator
 visual                                              = monsters\psevdogigant\psevdogigant
 corpse_visual                                       = monsters\psevdogigant\psevdogigant_dead
@@ -116,8 +116,8 @@ as_step                                             = 0.3
 ;-----------------------------------------------------------------------
 ; Run Attack
 ;-----------------------------------------------------------------------
-Run_Attack_Dist                                     = 4.5,		8.0
-Run_Attack_Delay                                    = 3000,		6000
+Run_Attack_Dist                                      = 4.5,		8.0  ; kept defined for older binaries; C++ blocks missing stand_attack_run_0
+Run_Attack_Delay                                     = 3000,		6000
 
 ;-----------------------------------------------------------------------
 
