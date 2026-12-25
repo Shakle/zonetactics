@@ -1165,7 +1165,11 @@ function IsWounded(o)
     return false
   end
 
-  if (o:critically_wounded() or o:in_smart_cover()) then
+  local cw = xr_wounded and xr_wounded.critical_wound_blocking and xr_wounded.critical_wound_blocking(o) or
+    (not (xr_wounded and xr_wounded.critical_wound_blocking) and o:critically_wounded())
+  local sc = xr_wounded and xr_wounded.smart_cover_blocking and xr_wounded.smart_cover_blocking(o) or
+    (not (xr_wounded and xr_wounded.smart_cover_blocking) and o:in_smart_cover())
+  if cw or sc then
     return false
   end
 
