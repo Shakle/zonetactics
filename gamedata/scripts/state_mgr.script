@@ -7,6 +7,50 @@
 --function printf()
 --end
 
+-- The state manager owns this goal until another set_state call replaces it.
+local gw_fire_owners = setmetatable({}, {__mode = "v"})
+local gw_cease_state = {
+  threat_fire = "threat_na",
+  threat_sniper_fire = "threat_na",
+  hide_fire = "hide_na",
+  hide_sniper_fire = "hide_na",
+  raid_fire = "raid",
+  assault_fire = "assault",
+  sneak_fire = "sneak_run"
+}
+
+local function cease_gw_fire(manager)
+  local look = manager.look_position and {look_position = manager.look_position}
+  manager:set_state(gw_cease_state[manager.target_state] or "threat_na", nil, nil, look, {fast_set = true})
+end
+
+local function cease_if_gw_target_gone(manager)
+  local id = manager.gw_fire_target_id
+  if not id then return false end
+  local storage = db.storage[id]
+  local enemy = id == 0 and db.actor or (storage and storage.object)
+  if not enemy then enemy = level.object_by_id(id) end
+  if enemy and enemy:alive() then return false end
+  cease_gw_fire(manager)
+  return true
+end
+
+function cease_gw_fire_at(target_id)
+  local stopped = 0
+  for shooter_id, manager in pairs(gw_fire_owners) do
+    if manager.gw_fire_target_id == target_id then
+      local storage = db.storage[shooter_id]
+      if storage and storage.state_mgr == manager and manager.npc:alive() then
+        cease_gw_fire(manager)
+        stopped = stopped + 1
+      else
+        gw_fire_owners[shooter_id] = nil
+      end
+    end
+  end
+  return stopped
+end
+
 combat_action_ids = {
   -- basically if your scheme sets body/movement states manually and doesn't use set_state, then you need it here
   [stalker_ids.action_combat_planner] = true,
@@ -31,10 +75,30 @@ no_idle_alife_ids = {
 -- Кэшируем результаты проверок чтобы избежать повторных вызовов API
 -- ============================================================================
 
+local EVALUATOR_CACHE_ENABLED = true
+
+local function sync_eval_frame_cache(self)
+  self.__eval_cache = self.__eval_cache or {}
+  self.__api_cache = self.__api_cache or {}
+  if type(device) == "function" then
+    local dev = device()
+    local f = dev and dev.frame
+    if f and self.__eval_cache_frame ~= f then
+      self.__eval_cache_frame = f
+      self.__eval_cache = {}
+      self.__api_cache = {}
+      self._last_current_action_id = nil
+      self._last_current_action_frame = nil
+    end
+  end
+end
+
 local function cached_eval(self, key, func, ...)
   if not EVALUATOR_CACHE_ENABLED then
     return func(...)
   end
+
+  sync_eval_frame_cache(self)
 
   local cached = self.__eval_cache[key]
   if cached ~= nil then
@@ -53,6 +117,8 @@ local function cached_api_call(self, key, func, ...)
   if not EVALUATOR_CACHE_ENABLED then
     return func(...)
   end
+
+  sync_eval_frame_cache(self)
 
   local cached = self.__api_cache[key]
   if cached ~= nil then
@@ -77,7 +143,12 @@ local function eval_movement(mgr, npc)
     return true
   end
 
-  return state_data.movement == nil or state_data.movement == npc:target_movement_type() and not npc:is_body_turning()
+  local is_fire_state = state_data.weapon == "fire" or state_data.weapon == "sniper_fire"
+  local is_wounded_state = (type(state_data.animation) == "string" and state_data.animation:find("^wounded") ~= nil) or
+    (type(npc.wounded) == "function" and npc:wounded() == true)
+  return state_data.movement == nil or
+    (state_data.movement == npc:target_movement_type() and
+      (is_fire_state or is_wounded_state or not npc:is_body_turning()))
 end
 
 local function eval_animstate_locked(mgr)
@@ -321,6 +392,9 @@ function act_state_mgr_to_idle:initialize()
   action_base.initialize(self)
   self.object:inactualize_patrol_path()
   self.object:set_path_type(game_object.level_path)
+  if type(self.object.set_movement_type) == "function" and move and move.stand ~= nil then
+    self.object:set_movement_type(move.stand)
+  end
   utils.send_to_nearest_accessible_vertex(self.object, self.object:level_vertex_id(), "state_mgr_to_idle")
 end
 
@@ -329,12 +403,27 @@ function act_state_mgr_to_idle:execute()
   --alun_utils.debug_write(strformat("act_state_mgr_to_idle:execute %s",self.object:name()))
   action_base.execute(self)
   if (self.st.target_state ~= "idle") then
-    self.object:clear_animations()
+    if type(self.object.clear_animations) == "function" then
+      self.object:clear_animations()
+    end
     self.st:set_state("idle", nil, nil, nil, {fast_set = true})
     self.st.animation:set_state(nil, true)
     self.st.animation:set_control()
     self.st.animstate:set_state(nil, true)
     self.st.animstate:set_control()
+    self.st.__eval_cache = {}
+    self.st.__api_cache = {}
+  elseif eval_animation_locked(self.st) or eval_animstate_locked(self.st) or
+      self.st.animation.states.current_state ~= nil or self.st.animstate.states.current_state ~= nil then
+    if type(self.object.clear_animations) == "function" then
+      self.object:clear_animations()
+    end
+    self.st.animation:set_state(nil, true)
+    self.st.animation:set_control()
+    self.st.animstate:set_state(nil, true)
+    self.st.animstate:set_control()
+    self.st.__eval_cache = {}
+    self.st.__api_cache = {}
   end
 end
 
@@ -415,23 +504,28 @@ function eva_state_mgr_locked:evaluate()
   local npc = self.object
   local st = self.st
   local npc_id = npc:id()
+  local sd = state_lib_states[st.target_state]
+  local is_fire_state = sd and (sd.weapon == "fire" or sd.weapon == "sniper_fire")
+  local is_wounded_state = (sd and type(sd.animation) == "string" and sd.animation:find("^wounded") ~= nil) or
+    (type(npc.wounded) == "function" and npc:wounded() == true)
+  if is_wounded_state then
+    return false
+  end
 
-  return cached_eval(
-    st,
-    "state_mgr_locked_" .. npc_id,
-    function(obj)
-      if state_mgr_weapon.weapon_locked(obj) then
-        return true
-      end
+  if state_mgr_weapon.weapon_locked(npc) then
+    return true
+  end
 
-      if obj:is_body_turning() then
-        return true
-      end
+  -- В стрелковом состоянии наводку контролирует проверка перед выстрелом, не блокируем планировщик;
+  -- переход stand -> walk/run разрешаем сразу, но после включения бега/шага сохраняем штатную паузу на поворот
+  local need_move_start = move ~= nil and sd ~= nil and
+    (sd.movement == move.run or sd.movement == move.walk) and
+    type(npc.target_movement_type) == "function" and npc:target_movement_type() ~= sd.movement
+  if not is_fire_state and not need_move_start and npc:is_body_turning() then
+    return true
+  end
 
-      return false
-    end,
-    npc
-  )
+  return false
 end
 
 class "eva_state_mgr_locked_external"(property_evaluator)
@@ -445,6 +539,237 @@ function eva_state_mgr_locked_external:evaluate()
   end
 
   return false
+end
+
+local function resolve_fire_target_obj(id)
+  if type(id) == "number" then
+    return (id == 0 and db.actor) or (db.storage[id] and db.storage[id].object) or
+      (level and type(level.object_by_id) == "function" and level.object_by_id(id)) or nil
+  end
+  return (id and type(id.position) == "function") and id or nil
+end
+
+local function compute_fire_aim_dot(npc, st)
+  if not npc then
+    return nil
+  end
+  local aim = (type(npc.head_orientation) == "function" and npc:head_orientation()) or
+    (type(npc.direction) == "function" and npc:direction()) or nil
+  if not aim then
+    return false
+  end
+  local ax, ay, az = aim.x or 0, aim.y or 0, aim.z or 0
+  local alen_sqr = ax * ax + az * az
+  if alen_sqr < 0.000001 then
+    return false
+  end
+  local alen = math.sqrt(alen_sqr)
+  ax, az = ax / alen, az / alen
+  local a3 = math.sqrt(alen_sqr + ay * ay)
+  local ay_u = a3 > 0.001 and (ay / a3) or 0
+
+  local dx, dy, dz
+  if st and st.look_dir then
+    dx, dy, dz = st.look_dir.x or 0, st.look_dir.y or 0, st.look_dir.z or 0
+  else
+    local tobj = nil
+    local tpos = st and st.look_position or nil
+    if not tpos then
+      tobj = (st and resolve_fire_target_obj(st.look_object)) or
+        (st and resolve_fire_target_obj(st.gw_fire_target_id)) or
+        (type(npc.best_enemy) == "function" and npc:best_enemy()) or nil
+      if tobj and type(tobj.position) == "function" then
+        tpos = tobj:position()
+      end
+    end
+    local npos = type(npc.position) == "function" and npc:position() or nil
+    if tpos and npos then
+      dx, dz = (tpos.x or 0) - (npos.x or 0), (tpos.z or 0) - (npos.z or 0)
+      local from_y
+      if type(npc.bone_position) == "function" then
+        local bp = npc:bone_position("bip01_head")
+        if bp and type(bp.y) == "number" then from_y = bp.y end
+      end
+      if not from_y then
+        local crouch = type(npc.body_state) == "function" and move and npc:body_state() == move.crouch
+        from_y = (npos.y or 0) + (crouch and 1.0 or 1.55)
+      end
+      local tgt_y
+      if st and st.look_position then
+        tgt_y = tpos.y or 0
+      elseif tobj and type(tobj.bone_position) == "function" then
+        local tbp = tobj:bone_position("bip01_head")
+        if tbp and type(tbp.y) == "number" then tgt_y = tbp.y end
+      end
+      if not tgt_y then
+        local tcrouch = tobj and type(tobj.body_state) == "function" and move and tobj:body_state() == move.crouch
+        tgt_y = (tpos.y or 0) + (tcrouch and 1.0 or 1.55)
+      end
+      dy = tgt_y - from_y
+    end
+  end
+
+  if not dx then
+    return false
+  end
+  local dlen_sqr = dx * dx + dz * dz
+  if dlen_sqr < 0.04 then
+    return 1.0, dlen_sqr, 0
+  end
+  local dot = (ax * dx + az * dz) / math.sqrt(dlen_sqr)
+  local t3 = math.sqrt(dlen_sqr + (dy or 0) * (dy or 0))
+  local ty_u = t3 > 0.05 and ((dy or 0) / t3) or 0
+  local pitch_err = math.abs(ay_u - ty_u)
+  return dot, dlen_sqr, pitch_err
+end
+
+-- Пока боец разворачивается на далёкую или близкую цель (по курсу И по углу места),
+-- не запрещаем планировщику менять состояние, а придерживаем огонь до схождения ствола.
+local function is_fire_aim_ready(npc, st)
+  if not npc then
+    return true
+  end
+  local tg = time_global()
+  local turning = type(npc.is_body_turning) == "function" and npc:is_body_turning()
+  local retargeting = st and st._retarget_until and tg < st._retarget_until and
+    type(npc.head_orientation) == "function"
+  local has_head_target = type(npc.head_target_orientation) == "function" and
+    type(npc.head_orientation) == "function"
+  local dot, dlen_sqr, pitch_err
+  if turning or retargeting or has_head_target or type(npc.head_orientation) == "function" then
+    dot, dlen_sqr, pitch_err = compute_fire_aim_dot(npc, st)
+  end
+
+  -- Check A: exact C++ engine head_orientation vs head_target_orientation (yaw + pitch)
+  local active = type(npc.active_item) == "function" and npc:active_item() or nil
+  local active_firing = active ~= nil and (type(IsWeapon) ~= "function" or IsWeapon(active)) and
+    type(active.get_state) == "function" and active:get_state() == 12
+  local check_a_relaxed = false
+  if has_head_target then
+    local cur = npc:head_orientation()
+    local tgt = npc:head_target_orientation()
+    if cur and tgt then
+      local cx, cy, cz = cur.x or 0, cur.y or 0, cur.z or 0
+      local tx, ty, tz = tgt.x or 0, tgt.y or 0, tgt.z or 0
+      local clen2 = cx * cx + cz * cz
+      local tlen2 = tx * tx + tz * tz
+      local ht_pitch_err = math.abs(cy - ty)
+      local d = dlen_sqr or 400.0
+      local req_ht_dot, req_ht_pitch
+      if d < 1.44 then
+        req_ht_dot, req_ht_pitch = 0.90, 0.16
+      elseif d < 25.0 then
+        req_ht_dot, req_ht_pitch = 0.96, 0.11
+      elseif d < 100.0 then
+        req_ht_dot, req_ht_pitch = 0.985, 0.075
+      elseif d < 225.0 then
+        req_ht_dot, req_ht_pitch = 0.990, 0.06
+      else
+        req_ht_dot, req_ht_pitch = 0.992, 0.055
+      end
+      if active_firing then
+        req_ht_dot = math.min(req_ht_dot, 0.985)
+        req_ht_pitch = math.max(req_ht_pitch, 0.08)
+      end
+      if clen2 >= 0.000001 and tlen2 >= 0.000001 then
+        local ht_dot = (cx * tx + cz * tz) / math.sqrt(clen2 * tlen2)
+        if ht_dot < req_ht_dot or ht_pitch_err > req_ht_pitch then
+          if st then
+            st._aim_wait_since = st._aim_wait_since or tg
+            local waited = tg - st._aim_wait_since
+            if waited >= 350 and
+                ht_dot >= math.min(req_ht_dot, 0.985) and ht_pitch_err <= math.max(req_ht_pitch, 0.08) then
+              check_a_relaxed = true
+            elseif waited >= 750 and
+                ht_dot >= math.min(req_ht_dot, 0.95) and ht_pitch_err <= math.max(req_ht_pitch, 0.12) then
+              check_a_relaxed = true
+            else
+              return false
+            end
+          else
+            return false
+          end
+        end
+      elseif ht_pitch_err > 0.16 then
+        if st then
+          st._aim_wait_since = st._aim_wait_since or tg
+        end
+        return false
+      end
+    end
+  end
+
+  -- Check B: geometric 3D check (catches stale first-frame m_head.target & sky/floor pitch)
+  local pitch_bad = false
+  local coarse_yaw_bad = false
+  local req_dot, req_pitch = 0.992, 0.055
+  if dot and dlen_sqr then
+    if dlen_sqr < 1.44 then
+      req_dot, req_pitch = 0.50, 0.18
+    elseif dlen_sqr < 25.0 then
+      req_dot, req_pitch = 0.75, 0.14
+    elseif dlen_sqr < 100.0 then
+      req_dot, req_pitch = 0.88, 0.10
+    elseif dlen_sqr < 144.0 then
+      req_dot, req_pitch = 0.95, 0.075
+    elseif dlen_sqr < 400.0 then
+      req_dot, req_pitch = 0.97, 0.06
+    else
+      req_dot, req_pitch = 0.97, 0.055
+    end
+    if active_firing or check_a_relaxed then
+      req_pitch = math.max(req_pitch, 0.08)
+    end
+    pitch_bad = (pitch_err ~= nil and pitch_err > req_pitch)
+    coarse_yaw_bad = (dlen_sqr >= 400.0 and dot < 0.97) or
+      (dlen_sqr >= 100.0 and dot < 0.92) or
+      (dlen_sqr >= 25.0 and dot < 0.80)
+  end
+
+  if turning or retargeting or pitch_bad or coarse_yaw_bad then
+    if not dot then
+      return false
+    end
+    local aligned = dot >= req_dot and not pitch_bad
+    if aligned then
+      if st and not check_a_relaxed then st._aim_wait_since = nil end
+      return true
+    end
+    if st then
+      st._aim_wait_since = st._aim_wait_since or tg
+      local waited = tg - st._aim_wait_since
+      if (waited >= 550 and dot >= 0.95) or (waited >= 750 and dot >= 0.85) then
+        return true
+      end
+    end
+    return false
+  end
+
+  if st and not check_a_relaxed then st._aim_wait_since = nil end
+  return true
+end
+
+local function in_active_smartcover(npc, target_state)
+  if target_state ~= "smartcover" or not npc or type(npc.in_smart_cover) ~= "function" or not npc:in_smart_cover() then
+    return false
+  end
+  local id = type(npc.id) == "function" and npc:id() or nil
+  local st = id and db and db.storage and db.storage[id]
+  if st and st.rx_dont_shoot then
+    return false
+  end
+  return true
+end
+
+local function get_effective_best_weapon(npc)
+  if state_mgr_weapon and type(state_mgr_weapon.effective_best_weapon) == "function" then
+    return state_mgr_weapon.effective_best_weapon(npc)
+  end
+  if gw_squad_combat and type(gw_squad_combat.rpg_backup_weapon) == "function" then
+    local bak = gw_squad_combat.rpg_backup_weapon(npc)
+    if bak then return bak end
+  end
+  return npc and type(npc.best_weapon) == "function" and npc:best_weapon() or nil
 end
 
 --'
@@ -472,37 +797,164 @@ function act_state_mgr_end:execute()
     end
   end
 
+  if cease_if_gw_target_gone(self.st) then return end
   local t = state_lib.states[self.st.target_state].weapon
-  local wpn = self.object:best_weapon()
+  local wpn = get_effective_best_weapon(self.object)
 
   if not IsWeapon(wpn) then
     return
   end
 
   if (t == "sniper_fire" or t == "fire") then
-    -- else -- object is dead
-    -- self.st.npc:set_item(state_mgr_weapon.get_idle_state(self.st.target_state), wpn)
-    -- end
-    -- local o = self.st.look_object and db.storage[self.st.look_object] and db.storage[self.st.look_object].object
-    -- if (o == nil or o:alive()) then
+    local sid = type(self.object.id) == "function" and self.object:id() or nil
+    if sid and db and db.storage and db.storage[sid] and db.storage[sid].rx_dont_shoot then
+      self.st.npc:set_item(object.idle, wpn)
+      return
+    end
     if (self.st.planner:evaluator(state_mgr_goap.properties["direction"]):evaluate()) then
+      local tg = time_global()
+      if type(self.object.body_state) == "function" and type(self.object.target_body_state) == "function" and
+          self.object:body_state() ~= self.object:target_body_state() then
+        self.st._pose_settle_since = self.st._pose_settle_since or tg
+        if tg - self.st._pose_settle_since < 200 then
+          local active = type(self.object.active_item) == "function" and self.object:active_item() or nil
+          local ws = active and IsWeapon(active) and type(active.get_state) == "function" and active:get_state() or nil
+          if ws == 12 or ws == 13 then
+            self.st.npc:set_item(object.idle, active)
+          else
+            self.st.npc:set_item(object.aim1 or object.idle, wpn)
+          end
+          return
+        end
+      else
+        self.st._pose_settle_since = nil
+      end
+
+      if self.st._need_aim_raise then
+        if tg < self.st._need_aim_raise and
+            ((type(self.object.movement_type) == "function" and move and self.object:movement_type() ~= move.stand) or
+              not is_fire_aim_ready(self.object, self.st)) then
+          self.st.npc:set_item(object.aim1 or object.idle, wpn)
+          return
+        end
+        self.st._need_aim_raise = nil
+      end
+
+      if not is_fire_aim_ready(self.object, self.st) then
+        local active = type(self.object.active_item) == "function" and self.object:active_item() or nil
+        local ws = active and IsWeapon(active) and type(active.get_state) == "function" and active:get_state() or nil
+        if ws == 12 or ws == 13 then
+          self.st.npc:set_item(object.idle, active)
+        end
+        return
+      end
+
+      if self.st._fire_reset_until and tg < self.st._fire_reset_until then
+        self.st.npc:set_item(object.idle, wpn)
+        return
+      end
+      self.st._fire_reset_until = nil
+
+      if self.st._turn_acquire or self.st._turn_settle_until then
+        local c_dot, c_dlen_sqr, c_pitch_err = compute_fire_aim_dot(self.object, self.st)
+        if c_dot and c_dlen_sqr and c_dlen_sqr <= 144.0 and c_dot >= 0.75 and
+            (not c_pitch_err or c_pitch_err <= 0.12) then
+          self.st._turn_acquire = nil
+          self.st._turn_settle_until = nil
+        end
+      end
+      if self.st._turn_acquire then
+        self.st._turn_acquire = nil
+        self.st._turn_settle_until = tg + 110
+      end
+      if self.st._turn_settle_until then
+        if tg < self.st._turn_settle_until then
+          self.st.npc:set_item(object.aim1 or object.idle, wpn)
+          return
+        end
+        self.st._turn_settle_until = nil
+      end
+
+      local active = type(self.object.active_item) == "function" and self.object:active_item() or nil
+      if
+        active and active:id() == wpn:id() and
+          type(self.object.weapon_unstrapped) == "function" and self.object:weapon_unstrapped()
+       then
+        local ws = type(active.get_state) == "function" and active:get_state() or nil
+        local ammo = type(active.get_ammo_in_magazine) == "function" and active:get_ammo_in_magazine() or nil
+        local fw = self.st._fire_stall_watch
+        if not fw then
+          fw = {wpn_id = active:id(), ammo = ammo, ws = ws, since = tg, last_reset_at = 0}
+          self.st._fire_stall_watch = fw
+        elseif fw.wpn_id ~= active:id() or fw.ammo ~= ammo or not ammo or ammo <= 0 or (ws ~= 1 and ws ~= 12) or
+            (fw.finalized_at and tg - fw.finalized_at > 1500) then
+          fw.wpn_id = active:id()
+          fw.ammo = ammo
+          fw.ws = ws
+          fw.since = tg
+          fw.finalized_at = nil
+        else
+          fw.ws = ws
+          fw.finalized_at = nil
+          local threshold = 1800
+          if tg - fw.since >= threshold and tg >= (fw.last_reset_at or 0) + 2000 then
+            -- Кратковременный сброс в object.idle снимает залипший bWorking на оружии NPC
+            self.st._fire_reset_until = tg + 120
+            fw.last_reset_at = tg
+            fw.since = tg
+            self.st.npc:set_item(object.idle, wpn)
+            return
+          end
+        end
+      end
+
       if (t == "sniper_fire") then
-        local aim = math.random(500, 1500)
+        local aim = 900
+        if type(self.st.npc.aim_time) == "function" then
+          local old_aim = self.st.npc:aim_time(wpn)
+          if old_aim ~= 0 then
+            local st_npc = db and db.storage and db.storage[self.object:id()] or nil
+            local wpn_id = type(wpn.id) == "function" and wpn:id() or nil
+            if st_npc and st_npc.old_aim_time ~= nil and st_npc.old_aim_time_wpn_id ~= nil and
+                wpn_id ~= nil and st_npc.old_aim_time_wpn_id ~= wpn_id then
+              st_npc.old_aim_time = nil
+              st_npc.old_aim_time_wpn_id = nil
+            end
+            if st_npc and st_npc.old_aim_time == nil then
+              st_npc.old_aim_time = old_aim
+              st_npc.old_aim_time_wpn_id = wpn_id
+            end
+            self.st.npc:aim_time(wpn, 0)
+          end
+        end
         self.st.npc:set_item(object.fire1, wpn, 1, aim)
       else
         self.st.npc:set_item(
           object.fire1,
           wpn,
-          state_mgr_weapon.get_queue_params(self.st.npc, state_lib.states[self.st.target_state], {5, 300, 0})
+          state_mgr_weapon.get_queue_params(self.st.npc, state_lib.states[self.st.target_state], {8, 120 + (self.object:id() % 5) * 15, 0})
         )
       end
     end
-  elseif (t == "unstrapped") then
-    self.st.npc:set_item(state_mgr_weapon.get_idle_state(self.st.target_state), wpn)
+  elseif (t == "unstrapped") and not in_active_smartcover(self.object, self.st.target_state) then
+    local active = type(self.object.active_item) == "function" and self.object:active_item() or nil
+    local ws = active and IsWeapon(active) and type(active.get_state) == "function" and active:get_state() or nil
+    if ws ~= 14 then
+      self.st.npc:set_item(state_mgr_weapon.get_idle_state(self.st.target_state), wpn)
+    end
   end
 end
 
 function act_state_mgr_end:finalize()
+  if self.st._fire_stall_watch then
+    self.st._fire_stall_watch.finalized_at = time_global()
+  end
+  self.st._fire_reset_until = nil
+  self.st._turn_acquire = nil
+  self.st._turn_settle_until = nil
+  self.st._aim_wait_since = nil
+  self.st._pose_settle_since = nil
+  self.st._need_aim_raise = nil
   action_base.finalize(self)
 end
 
@@ -511,14 +963,131 @@ class "act_state_mgr_locked"(action_base)
 function act_state_mgr_locked:__init(name, st)
   super(nil, name)
   self.st = st
+  self._locked_name = name
 end
 function act_state_mgr_locked:initialize()
   action_base.initialize(self)
+  self._orphan_anim_since = nil
 end
 function act_state_mgr_locked:execute()
   action_base.execute(self)
+  if cease_if_gw_target_gone(self.st) then
+    return
+  end
+  local locked_anim_ch = nil
+  if not self.st.combat and not self.st.alife then
+    if self._locked_name == "state_mgr_locked_animation" then
+      locked_anim_ch = self.st.animation
+    elseif self._locked_name == "state_mgr_locked_animstate" then
+      locked_anim_ch = self.st.animstate
+    elseif self._locked_name ~= "state_mgr_locked_external" and self._locked_name ~= "state_mgr_locked_smartcover" then
+      local ops = state_mgr_goap and state_mgr_goap.operators
+      local cid = self.st.planner and type(self.st.planner.initialized) == "function" and
+        self.st.planner:initialized() and type(self.st.planner.current_action_id) == "function" and
+        self.st.planner:current_action_id() or nil
+      if ops and cid ~= nil then
+        if cid == ops["locked_animation"] then
+          locked_anim_ch = self.st.animation
+        elseif cid == ops["locked_animstate"] then
+          locked_anim_ch = self.st.animstate
+        end
+      end
+    end
+  end
+  if locked_anim_ch and locked_anim_ch.states then
+    local mk = locked_anim_ch.states.anim_marker
+    if (mk == 1 or mk == 2) and self.object and type(self.object.animation_count) == "function" and
+        self.object:animation_count() == 0 then
+      local tg = type(time_global) == "function" and time_global() or nil
+      if tg ~= nil then
+        if not self._orphan_anim_since or tg < self._orphan_anim_since then
+          self._orphan_anim_since = tg
+        elseif (tg - self._orphan_anim_since) >= 1500 then
+          self._orphan_anim_since = nil
+          if type(locked_anim_ch.set_state) == "function" then
+            locked_anim_ch:set_state(nil, true)
+          end
+          locked_anim_ch.states.current_state = nil
+          locked_anim_ch.states.target_state = nil
+          locked_anim_ch.states.anim_marker = nil
+          if type(self.st.invalidate_caches) == "function" then
+            self.st:invalidate_caches()
+          else
+            self.st.__animstate_eval_ttl = nil
+            self.st.__eval_cache = {}
+            self.st.__api_cache = {}
+          end
+        end
+      end
+    else
+      self._orphan_anim_since = nil
+    end
+  else
+    self._orphan_anim_since = nil
+  end
+  if not self.st.combat then
+    local sd = state_lib.states[self.st.target_state]
+    if sd and sd.weapon == "none" then
+      local active = type(self.object.active_item) == "function" and self.object:active_item() or nil
+      if active and IsWeapon(active) and type(active.get_state) == "function" then
+        local ws = active:get_state()
+        if ws == 12 or ws == 13 then
+          self.object:set_item(object.idle, nil)
+        end
+      end
+    elseif sd and (sd.weapon == "fire" or sd.weapon == "sniper_fire") and
+        not in_active_smartcover(self.object, self.st.target_state) then
+      local active = type(self.object.active_item) == "function" and self.object:active_item() or nil
+      if active and IsWeapon(active) and type(active.get_state) == "function" then
+        local ws = active:get_state()
+        if ws == 12 or ws == 13 then
+          local sid = type(self.object.id) == "function" and self.object:id() or nil
+          if sid and db and db.storage and db.storage[sid] and db.storage[sid].rx_dont_shoot then
+            self.object:set_item(object.idle, active)
+            return
+          end
+          local ammo = type(active.get_ammo_in_magazine) == "function" and active:get_ammo_in_magazine() or nil
+          local tg = type(time_global) == "function" and time_global() or nil
+          if tg and ammo and ammo > 0 then
+            local fw = self.st._fire_stall_watch
+            if not fw then
+              fw = {wpn_id = active:id(), ammo = ammo, ws = ws, since = tg, last_reset_at = 0}
+              self.st._fire_stall_watch = fw
+            elseif fw.wpn_id ~= active:id() or fw.ammo ~= ammo or (fw.finalized_at and tg - fw.finalized_at > 1500) then
+              fw.wpn_id = active:id()
+              fw.ammo = ammo
+              fw.ws = ws
+              fw.since = tg
+              fw.finalized_at = nil
+            else
+              fw.ws = ws
+              fw.finalized_at = nil
+              if tg - fw.since >= 1800 and tg >= (fw.last_reset_at or 0) + 2000 then
+                self.st._fire_reset_until = tg + 120
+                fw.last_reset_at = tg
+                fw.since = tg
+                self.object:set_item(object.idle, active)
+                return
+              end
+            end
+          end
+        end
+      end
+    elseif (not sd or (sd.weapon ~= "fire" and sd.weapon ~= "sniper_fire")) and
+        not in_active_smartcover(self.object, self.st.target_state) then
+      local active = type(self.object.active_item) == "function" and self.object:active_item() or nil
+      if active and IsWeapon(active) and type(active.get_state) == "function" then
+        local ws = active:get_state()
+        -- При блокировке поворотом в нестреляющем состоянии глушим активный eFire/eFire2
+        if ws == 12 or ws == 13 then
+          self.object:set_item(object.idle, active)
+        end
+      end
+    end
+  end
 end
 function act_state_mgr_locked:finalize()
+  self._orphan_anim_since = nil
   action_base.finalize(self)
 end
 
@@ -560,26 +1129,155 @@ function state_manager:set_state(state_name, callback, timeout, target, extra)
     nil
   self.look_dir = target and target.look_dir or nil
 
+  -- A same-state command can retarget an existing burst or transfer ownership.
+  local weapon_goal = state_lib.states[state_name].weapon
+  local fire_target = extra and extra.gw_fire_target_id
+  if type(fire_target) ~= "number" or (weapon_goal ~= "fire" and weapon_goal ~= "sniper_fire") then
+    fire_target = nil
+  end
+  local fire_target_changed = self.gw_fire_target_id ~= fire_target
+  if fire_target_changed then
+    local prev_fire_target = self.gw_fire_target_id
+    self.gw_fire_target_id = fire_target
+    local shooter_id = self.npc:id()
+    local tg = time_global()
+    if fire_target then
+      local recent_same = (prev_fire_target == nil and self.last_fire_target_id == fire_target and
+        self.last_fire_cleared_at ~= nil and (tg - self.last_fire_cleared_at) < 1800)
+      gw_fire_owners[shooter_id] = self
+      local dot, dlen_sqr, pitch_err = compute_fire_aim_dot(self.npc, self)
+      local close_aligned = dot ~= nil and dlen_sqr ~= nil and dlen_sqr <= 144.0 and dot >= 0.75 and
+        (not pitch_err or pitch_err <= 0.12)
+      if recent_same or close_aligned then
+        self._retarget_until = nil
+      else
+        self._retarget_until = tg + (prev_fire_target ~= nil and 150 or 200)
+      end
+      self.last_fire_target_id = nil
+      self.last_fire_cleared_at = nil
+      if close_aligned then
+        self._turn_acquire = nil
+        self._turn_settle_until = nil
+      elseif dot and dlen_sqr and dlen_sqr >= 2.25 then
+        if dot < 0.85 or (pitch_err and pitch_err >= 0.12) then
+          self._turn_acquire = true
+          self._turn_settle_until = nil
+        end
+      end
+      if prev_fire_target ~= nil then
+        local active = type(self.npc.active_item) == "function" and self.npc:active_item() or nil
+        local ws = active and IsWeapon(active) and type(active.get_state) == "function" and active:get_state() or nil
+        if ws == 12 or ws == 13 then
+          self.npc:set_item(object.idle, active)
+        end
+      end
+    elseif gw_fire_owners[shooter_id] == self then
+      gw_fire_owners[shooter_id] = nil
+      self.last_fire_target_id = prev_fire_target
+      self.last_fire_cleared_at = tg
+      self._retarget_until = nil
+      self._turn_acquire = nil
+      self._turn_settle_until = nil
+      self._aim_wait_since = nil
+      self._pose_settle_since = nil
+      self._need_aim_raise = nil
+    end
+  end
+
+  local function flush_fire_now()
+    if self._flushing_fire or self.combat then
+      return
+    end
+    local planner = self.planner
+    if not (planner and type(planner.update) == "function" and
+        type(planner.initialized) == "function" and
+        type(planner.current_action_id) == "function") then
+      return
+    end
+    if self.npc and type(self.npc.alive) == "function" and not self.npc:alive() then
+      return
+    end
+    self._flushing_fire = true
+    self:flush_updates(3)
+    self._flushing_fire = nil
+  end
+
   local switched = false
   local last_state = self.target_state
 
   if (self.target_state == state_name) then
+    if weapon_goal ~= "fire" and weapon_goal ~= "sniper_fire" and not self.combat and
+        not in_active_smartcover(self.npc, state_name) then
+      local active = type(self.npc.active_item) == "function" and self.npc:active_item() or nil
+      local ws = active and IsWeapon(active) and type(active.get_state) == "function" and active:get_state() or nil
+      if ws == 12 or ws == 13 then
+        if weapon_goal == "none" then
+          self.npc:set_item(object.idle, nil)
+        else
+          self.npc:set_item(object.idle, active)
+        end
+      end
+    elseif (weapon_goal == "fire" or weapon_goal == "sniper_fire") and state_name ~= "smartcover" then
+      local planner_ready = self.planner and type(self.planner.initialized) == "function" and
+        self.planner:initialized() and type(self.planner.current_action_id) == "function"
+      local cid = planner_ready and self.planner:current_action_id() or nil
+      local in_dir_turn = planner_ready and state_mgr_goap and state_mgr_goap.operators and
+        cid == state_mgr_goap.operators["direction_turn"] or false
+      if (self.look_position or self.look_dir or self.look_object) and planner_ready and
+          (is_terminal_action_id(cid) or in_dir_turn) and
+          state_mgr_direction and type(state_mgr_direction.turn) == "function" then
+        state_mgr_direction.turn(self.npc, self, true)
+      end
+      if ((fire_target_changed and fire_target ~= nil) or in_dir_turn) and extra and extra.fast_set then
+        flush_fire_now()
+      end
+    end
     return
   end
 
   self.current_object = nil
 
-  if
-    (state_lib.states[self.target_state].weapon == "fire" or state_lib.states[self.target_state].weapon == "sniper_fire")
-   then
-    if (state_lib.states[state_name].weapon ~= "fire" and state_lib.states[state_name].weapon ~= "sniper_fire") then
-      if (self.npc:active_item() and self.npc:best_weapon() and self.npc:weapon_unstrapped()) then
-        self.npc:set_item(object.idle, state_mgr_weapon.get_weapon(self.npc, state_name))
+  local prev_weapon = state_lib.states[self.target_state] and state_lib.states[self.target_state].weapon or nil
+  if weapon_goal == "none" then
+    local active = type(self.npc.active_item) == "function" and self.npc:active_item() or nil
+    local ws = active and IsWeapon(active) and type(active.get_state) == "function" and active:get_state() or nil
+    if ws ~= 14 and (active or prev_weapon == "fire" or prev_weapon == "sniper_fire" or last_state == "idle" or self.combat or ws == 12 or ws == 13) then
+      self.npc:set_item(object.idle, nil)
+    end
+  elseif weapon_goal ~= "fire" and weapon_goal ~= "sniper_fire" and weapon_goal ~= "drop" then
+    local active = type(self.npc.active_item) == "function" and self.npc:active_item() or nil
+    local ws = active and IsWeapon(active) and type(active.get_state) == "function" and active:get_state() or nil
+    if ws ~= 14 and (prev_weapon == "fire" or prev_weapon == "sniper_fire" or last_state == "idle" or self.combat or ws == 12 or ws == 13) then
+      local bw = get_effective_best_weapon(self.npc)
+      if active and bw and self.npc:weapon_unstrapped() then
+        local cease_wpn = (gw_squad_combat and type(gw_squad_combat.rpg_backup_weapon) == "function" and
+          gw_squad_combat.rpg_backup_weapon(self.npc)) or
+          (state_mgr_weapon.get_weapon and state_mgr_weapon.get_weapon(self.npc, state_name)) or bw or active
+        self.npc:set_item(object.idle, cease_wpn)
+      elseif active and (ws == 12 or ws == 13) then
+        self.npc:set_item(object.idle, active)
       end
     end
   end
 
+  local prev_sd = state_lib.states[self.target_state]
+  local new_sd = state_lib.states[state_name]
   self.target_state = state_name
+  if (weapon_goal == "fire" or weapon_goal == "sniper_fire") and new_sd and move and new_sd.movement == move.stand and
+      prev_sd and prev_sd.movement ~= nil and prev_sd.movement ~= move.stand then
+    self._need_aim_raise = time_global() + 160
+  elseif weapon_goal ~= "fire" and weapon_goal ~= "sniper_fire" then
+    self._need_aim_raise = nil
+    self._aim_wait_since = nil
+    self._pose_settle_since = nil
+  end
+  if self._movement_eval then
+    self._movement_eval._movement_ttl = nil
+  end
+  self._fire_reset_until = nil
+  if self._fire_stall_watch then
+    self._fire_stall_watch.wpn_id = nil
+  end
 
   local danger_move = state_lib.states[state_name].special_danger_move ~= nil or false
   if (self.npc:special_danger_move() ~= danger_move) then
@@ -618,6 +1316,11 @@ function state_manager:set_state(state_name, callback, timeout, target, extra)
       self.callback.timeout = nil
     end
   end
+
+  if (weapon_goal == "fire" or weapon_goal == "sniper_fire") and state_name ~= "smartcover" and
+      extra and extra.fast_set then
+    flush_fire_now()
+  end
 end
 function state_manager:get_state()
   return self.target_state
@@ -654,16 +1357,36 @@ end
 -- Это снижает нагрузку на ~30% по сравнению с 60 FPS без заметной потери качества AI
 -- Planner intervals from npc_perf_planner_update_min_interval_ms / _far (user.ltx)
 
--- Evaluator caching: кэшируем результаты проверок на 1 кадр
--- Это снижает количество вызовов evaluator-ов в planner:update() на 50-70%
-local EVALUATOR_CACHE_ENABLED = true
+-- Evaluator caching: кэшируем результаты проверок на 1 кадр (объявлен выше sync_eval_frame_cache).
 
 function state_manager:update()
-  local profile = npc_update_profile_begin("state_mgr/update")
+  local profile = type(npc_update_profile_begin) == "function" and npc_update_profile_begin("state_mgr/update") or nil
+  cease_if_gw_target_gone(self)
+  if not self.combat then
+    local sd = state_lib.states[self.target_state]
+    if sd and sd.weapon == "none" then
+      local active = type(self.npc.active_item) == "function" and self.npc:active_item() or nil
+      if active and IsWeapon(active) and type(active.get_state) == "function" then
+        local ws = active:get_state()
+        if ws == 12 or ws == 13 then
+          self.npc:set_item(object.idle, nil)
+        end
+      end
+    elseif (not sd or (sd.weapon ~= "fire" and sd.weapon ~= "sniper_fire")) and
+        not in_active_smartcover(self.npc, self.target_state) then
+      local active = type(self.npc.active_item) == "function" and self.npc:active_item() or nil
+      if active and IsWeapon(active) and type(active.get_state) == "function" then
+        local ws = active:get_state()
+        if ws == 12 or ws == 13 then
+          self.npc:set_item(object.idle, active)
+        end
+      end
+    end
+  end
 
   local min_interval_ms = 35
   local min_interval_far_ms = 50
-  if get_console() then
+  if type(get_console) == "function" and get_console() then
     local v = get_console():get_integer("npc_perf_planner_update_min_interval_ms"); if v and v > 0 then min_interval_ms = v end
     local vf = get_console():get_integer("npc_perf_planner_update_min_interval_far_ms"); if vf and vf > 0 then min_interval_far_ms = vf end
   end
@@ -672,7 +1395,7 @@ function state_manager:update()
   local lane = st and st.__update_lane
   local min_interval = (lane == "far") and min_interval_far_ms or min_interval_ms
   if self.__last_planner_update and (current_time - self.__last_planner_update) < min_interval then
-    npc_update_profile_end(profile)
+    if type(npc_update_profile_end) == "function" then npc_update_profile_end(profile) end
     return
   end
   self.__last_planner_update = current_time
@@ -683,7 +1406,8 @@ function state_manager:update()
     self.__eval_cache_frame = self.__eval_cache_frame or 0
     self.__eval_cache = self.__eval_cache or {}
     self.__api_cache = self.__api_cache or {}
-    local current_frame = device().frame
+    local dev = type(device) == "function" and device() or nil
+    local current_frame = dev and dev.frame or 0
 
     if self.__eval_cache_frame ~= current_frame then
       -- Новый кадр - сбрасываем кэш
@@ -696,7 +1420,8 @@ function state_manager:update()
   end
 
   local target_state_data = state_lib.states[self.target_state]
-  if (self.callback and self.callback.func and self.animation.states.current_state == target_state_data.animation) then
+  if (self.callback and self.callback.func and self.animation and self.animation.states and
+      self.animation.states.current_state == target_state_data.animation) then
     local tg = time_global()
     if not (self.callback.begin) then
       self.callback.begin = tg
@@ -716,7 +1441,7 @@ function state_manager:update()
   planner:update()
 
   if not (planner:initialized()) then
-    npc_update_profile_end(profile)
+    if type(npc_update_profile_end) == "function" then npc_update_profile_end(profile) end
     return
   end
 
@@ -757,7 +1482,7 @@ function state_manager:update()
     id = planner:current_action_id()
   end
   --alun_utils.debug_write("--------------state_mgr:update end------------------")
-  npc_update_profile_end(profile)
+  if type(npc_update_profile_end) == "function" then npc_update_profile_end(profile) end
 end
 
 function state_manager:flush_updates(max_iterations)
@@ -767,6 +1492,9 @@ function state_manager:flush_updates(max_iterations)
   local last_target_state
 
   for i = 1, iterations do
+    self.__last_planner_update = nil
+    self.__eval_cache = {}
+    self.__api_cache = {}
     self:update()
 
     if not (planner:initialized()) then
@@ -785,6 +1513,23 @@ function state_manager:flush_updates(max_iterations)
     last_action_id = action_id
     last_target_state = self.target_state
   end
+end
+
+function state_manager:invalidate_caches()
+  if self._idle_eval then
+    self._idle_eval._idle_combat_ttl = nil
+  end
+  self.__animstate_eval_ttl = nil
+  if self._end_eval then
+    self._end_eval._end_ttl = nil
+  end
+  if self._movement_eval then
+    self._movement_eval._movement_ttl = nil
+  end
+  self.__eval_cache = {}
+  self.__api_cache = {}
+  self._last_current_action_id = nil
+  self._last_current_action_frame = nil
 end
 
 function set_state(npc, state_name, callback, timeout, target, extra)
@@ -827,9 +1572,11 @@ function bind_manager(object)
   local manager = object:motivation_action_manager()
   local state_manager = state_mgr.state_manager(object)
 
+  local idle_eval = evaluator_state_mgr_idle("state_mgr_idle_combat", state_manager)
+  state_manager._idle_eval = idle_eval
   manager:add_evaluator(
     xr_evaluators_id.state_mgr + 1,
-    evaluator_state_mgr_idle("state_mgr_idle_combat", state_manager)
+    idle_eval
   )
   manager:add_evaluator(
     xr_evaluators_id.state_mgr + 2,

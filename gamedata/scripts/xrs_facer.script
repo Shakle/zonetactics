@@ -14,8 +14,45 @@ actid_steal_up_facer = 18816
 --------------------
 
 local hit_sound = [[material\dead-body\collide\hithard06hl]]
+local zombied_hit_sound = [[monsters\zombie\zombie_attack_hit_0]]
+local zombied_attack_prefix = [[monsters\zombie\zombie_attack_]]
+local VALID_FACER_SLOTS = {[0] = true, [1] = true, [2] = true, [3] = true, [4] = true, [8] = true, [9] = true, [10] = true}
+
+local function is_zombied_npc(npc)
+  return npc ~= nil and (type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.character_community) == "function" and npc:character_community() == "zombied"
+end
+
+local function has_ready_firearm(npc)
+  if not npc then
+    return false
+  end
+  local act = type(npc.active_item) == "function" and npc:active_item() or nil
+  local wpn = (act and (type(IsWeapon) ~= "function" or IsWeapon(act))) and act or
+    (type(npc.best_weapon) == "function" and npc:best_weapon()) or nil
+  if not wpn then
+    return false
+  end
+  if type(IsWeapon) == "function" and not IsWeapon(wpn) then
+    return false
+  end
+  if type(wpn.get_state) == "function" and wpn:get_state() == 14 then
+    return false
+  end
+  if type(wpn.get_ammo_in_magazine) == "function" then
+    local ammo = wpn:get_ammo_in_magazine()
+    if ammo == nil or ammo <= 0 then
+      return false
+    end
+  end
+  return true
+end
 
 local facer_sets = {}
+
+local function get_facer_vals(npc, rank)
+  return (is_zombied_npc(npc) and facer_sets and facer_sets.zombied) or
+    (facer_sets and facer_sets.ranks and (facer_sets.ranks[rank] or facer_sets.ranks["default"]))
+end
 local Enabled
 function on_game_start()
   local ini = ini_file("ai_tweaks\\xrs_facer.ltx")
@@ -66,6 +103,20 @@ function on_game_start()
     enable_vs_monster = true
   }
   facer_sets.forbiddens.factions = alun_utils.parse_list(ini, "plugin", "forbidden_factions", true)
+  if ini:section_exist("zombied") then
+    facer_sets.zombied = {
+      power = (ini:r_float_ex("zombied", "power", "float") or 24),
+      k_mutant = (ini:r_float_ex("zombied", "k_mutant", "float") or 2.0),
+      k_stalker = (ini:r_float_ex("zombied", "k_stalker", "float") or 1.4),
+      k_actor = (ini:r_float_ex("zombied", "k_actor", "float") or 0.7),
+      k_friend = (ini:r_float_ex("zombied", "k_friend", "float") or 0),
+      min_delay = (ini:r_float_ex("zombied", "min_delay", "float") or 1800),
+      check_period = (ini:r_float_ex("zombied", "check_period", "float") or 350),
+      enable_vs_actor = (ini:r_bool_ex("zombied", "enable_vs_actor", true)),
+      enable_vs_stalker = (ini:r_bool_ex("zombied", "enable_vs_stalker", true)),
+      enable_vs_monster = (ini:r_bool_ex("zombied", "enable_vs_monster", true))
+    }
+  end
   ini = nil
 end
 
@@ -88,9 +139,25 @@ function evaluator_facer:evaluate()
     return false
   end
 
+  if gw_zombied and type(gw_zombied.is_rising) == "function" and gw_zombied.is_rising(npc) then
+    return false
+  end
+
+  if gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and
+      gw_squad_combat.on_ladder_now(npc) ~= nil then
+    return false
+  end
+
+  if type(npc.in_smart_cover) == "function" and npc:in_smart_cover() then
+    return false
+  end
+
   if self.st.abtime > tg then
     return false
   end
+
+  local zomb = is_zombied_npc(npc)
+  local chk_prd = (zomb and facer_sets.zombied and facer_sets.zombied.check_period) or facer_sets.check_prd
 
   local target_id = utils.load_var(npc, "facer_target", nil)
   local target = target_id and db.storage[target_id] and db.storage[target_id].object
@@ -105,13 +172,40 @@ function evaluator_facer:evaluate()
   end
   local spos = npc:position()
   if target then
-    if
-      (IsStalker(target) and npc:relation(target) >= game_object.enemy or IsMonster(target)) or
-        (not be and target.health > 0.3)
-     then
+    local valid_tgt = zomb and
+      (target:alive() and not IsWounded(target) and
+        ((IsStalker(target) and not is_zombied_npc(target) and npc:relation(target) >= game_object.enemy) or
+          IsMonster(target))) or
+      (not zomb and
+        ((IsStalker(target) and npc:relation(target) >= game_object.enemy or IsMonster(target)) or
+          (not be and target.health > 0.3)))
+    if valid_tgt then
       local tpos = target:position()
-      if tpos:distance_to_sqr(spos) < 3.8 and spos.y - tpos.y < 0.8 then
-        return true
+      if zomb then
+        if tpos:distance_to_sqr(spos) < 5.3 and math.abs(spos.y - tpos.y) < 1.35 then
+          return true
+        end
+      else
+        local dist_sqr = tpos:distance_to_sqr(spos)
+        if dist_sqr > 16 then
+          utils.save_var(npc, "facer_target", nil)
+          target = nil
+        elseif math.abs(spos.y - tpos.y) < 1.35 then
+          local is_mon = type(IsMonster) == "function" and IsMonster(target)
+          if has_ready_firearm(npc) then
+            if not is_mon and dist_sqr < 2.25 and type(npc.see) == "function" and npc:see(target) then
+              return true
+            end
+          elseif dist_sqr < 4.0 then
+            return true
+          end
+        end
+      end
+    elseif not zomb then
+      local tpos = target:alive() and target:position()
+      if not tpos or tpos:distance_to_sqr(spos) > 16 then
+        utils.save_var(npc, "facer_target", nil)
+        target = nil
       end
     end
   end
@@ -126,10 +220,28 @@ function evaluator_facer:evaluate()
     end
 
     local epos = be:alive() and be:position()
-    if epos:distance_to_sqr(spos) < 3.8 and spos.y - epos.y < 0.8 then
-      utils.save_var(npc, "facer_target", be:id())
-      self.st.check_time = tg + facer_sets.check_prd
-      return true
+    if epos and math.abs(spos.y - epos.y) < 1.35 then
+      if zomb then
+        if epos:distance_to_sqr(spos) < 5.3 then
+          utils.save_var(npc, "facer_target", be:id())
+          self.st.check_time = tg + chk_prd
+          return true
+        end
+      else
+        local dist_sqr = epos:distance_to_sqr(spos)
+        local is_mon = type(IsMonster) == "function" and IsMonster(be)
+        local can_melee = false
+        if has_ready_firearm(npc) then
+          can_melee = not is_mon and dist_sqr < 2.25 and type(npc.see) == "function" and npc:see(be)
+        else
+          can_melee = dist_sqr < 4.0
+        end
+        if can_melee then
+          utils.save_var(npc, "facer_target", be:id())
+          self.st.check_time = tg + chk_prd
+          return true
+        end
+      end
     end
   end
   return false
@@ -145,6 +257,9 @@ function hit_callback(obj, amount, dir, who, bone_index)
   end
 
   if (who and (IsStalker(who) or IsMonster(who)) and who:alive() and check_enemy(who, obj)) then
+    if not is_zombied_npc(obj) and who:position():distance_to_sqr(obj:position()) >= 9.0 then
+      return
+    end
     local target_id = utils.load_var(obj, "facer_target", nil)
     local target = target_id and db.storage[target_id] and db.storage[target_id].object
     if
@@ -165,13 +280,15 @@ end
 function action_facer:initialize()
   action_base.initialize(self)
   local npc, wpn = self.object, self.object:active_item()
+  self.hit_time = nil
+  self.zomb_anim_fallback = nil
   self.end_time = time_global() + 3000
   --state_mgr.set_state(npc,"idle")
   npc:set_desired_position()
   npc:set_desired_direction()
   npc:set_movement_type(move.stand)
   npc:set_body_state(move.standing)
-  if (wpn) then
+  if (wpn) and (not IsWeapon or not IsWeapon(wpn) or type(wpn.get_state) ~= "function" or wpn:get_state() ~= 14) then
     npc:set_item(object.aim1, wpn)
   end
   self.rank = ranks.get_obj_rank_name(npc)
@@ -202,12 +319,28 @@ function action_facer:execute()
     --printf("facer[%s]:end_time < tg",npc:character_name())
     self:cancel()
   elseif not self.hit_time then
-    if npc:see(target) then --npc:position():distance_to_xz(target:position()) > wpn:position():distance_to_xz(target:position()) then
+    local zomb = is_zombied_npc(npc)
+    if npc:alive() and (npc:see(target) or (zomb and npc:position():distance_to_sqr(target:position()) < 5.3)) then --npc:position():distance_to_xz(target:position()) > wpn:position():distance_to_xz(target:position()) then
       --printf("facer[%s]:punch %s %s",npc:character_name(),anim1,tostring(anim2))
       local anim1, anim2 = get_anim(npc)
       npc:clear_animations()
       alun_utils.add_anim(npc, anim1)
       alun_utils.add_anim(npc, anim2)
+      if zomb then
+        if npc:animation_count() == 0 then
+          local wpn_s = npc:active_item()
+          local zslot = (wpn_s and type(wpn_s.animation_slot) == "function" and wpn_s:animation_slot()) or 2
+          if zslot ~= 1 and zslot ~= 2 and zslot ~= 3 and zslot ~= 4 and zslot ~= 8 and zslot ~= 9 and zslot ~= 10 then
+            zslot = 2
+          end
+          alun_utils.add_anim(npc, "norm_torso_" .. tostring(zslot) .. "_attack_0")
+          if npc:animation_count() == 0 then
+            self.zomb_anim_fallback = true
+          end
+        end
+        local snd = alun_utils.get_sound(zombied_attack_prefix .. tostring(math_random(1, 10)))
+        if snd then snd:play_at_pos(npc, npc:position(), 0) end
+      end
       self.hit_time = tg + 333
       if npc:mental_state() == anim.free then
         self.hit_time = self.hit_time + 222
@@ -243,8 +376,10 @@ function action_facer:execute()
       end
     end
     --printf("facer[%s]:ysub = %s, bone = %s",npc:character_name(),ysub,tostring(bone))
-    if bone and spos:distance_to_xz(tpos) < 3 and npc:animation_count() ~= 0 then
-      local vals = facer_sets.ranks[self.rank] or facer_sets.ranks["default"]
+    local zomb = is_zombied_npc(npc)
+    local max_reach = zomb and 3 or 2.0
+    if bone and spos:distance_to_xz(tpos) < max_reach and (npc:animation_count() ~= 0 or (zomb and self.zomb_anim_fallback)) then
+      local vals = get_facer_vals(npc, self.rank)
       local power = vals.power > 0 and vals.power or 50
       if cls == clsid.script_stalker then
         power = power * vals.k_stalker
@@ -261,30 +396,43 @@ function action_facer:execute()
       end
       local hi = hit()
       hi:bone(bone)
-      hi.type = hit.strike
-      hi.power = power / math_random(20, 60)
-      hi.impulse = math_random(30) * 2
       hi.draftsman = npc
       hi.direction = alun_utils.safe_bone_pos(target, bone):sub(npc:bone_position("bip01_neck"))
-      if (math_random(1, 100) / 100) < hi.power * 2 then
-        if (enable_drop_item and alun_utils.is_actor(nil, cls)) then
-          local item, slot = target:active_item(), target:active_slot()
-          if item and (slot == 2 or slot == 3) then
-            target:drop_item(item)
+      if zomb then
+        if cls == clsid.script_stalker then
+          hi.power = math.min(0.45, math.max(0.22, power / math_random(75, 115)))
+        elseif alun_utils.is_actor(nil, cls) then
+          hi.power = math.min(0.30, math.max(0.14, power / math_random(65, 95)))
+        else
+          hi.power = math.min(0.55, math.max(0.28, power / math_random(85, 130)))
+        end
+        hi.type = math_random(1, 100) <= 75 and hit.wound or hit.strike
+        hi.impulse = math_random(25, 55)
+      else
+        hi.type = hit.strike
+        hi.power = power / math_random(20, 60)
+        hi.impulse = math_random(30) * 2
+        if (math_random(1, 100) / 100) < hi.power * 2 then
+          if (enable_drop_item and alun_utils.is_actor(nil, cls)) then
+            local item, slot = target:active_item(), target:active_slot()
+            if item and (slot == 2 or slot == 3) then
+              target:drop_item(item)
+            end
           end
         end
-      end
-      if (math_random(1, 100) / 100) < 0.33 then
-        hi.type = hit.wound
-        hi.power = hi.power + math_random(3) / 10
-        hi.impulse = hi.impulse + math_random(100)
-      --printf("facer[%s]:crit!",npc:character_name())
+        if (math_random(1, 100) / 100) < 0.33 then
+          hi.type = hit.wound
+          hi.power = hi.power + math_random(3) / 10
+          hi.impulse = hi.impulse + math_random(100)
+        --printf("facer[%s]:crit!",npc:character_name())
+        end
       end
       if alun_utils.is_actor(nil, cls) then
         --alun_utils.get_sound([[affects\hit_fist]]):play_no_feedback(db.actor,sound_object.s2d,0,vector(),1.0)
         level.add_cam_effector("camera_effects\\fusker.anm", 959, false, "")
       end
-      alun_utils.get_sound(hit_sound):play_at_pos(target, target:position(), 0)
+      local hsnd = alun_utils.get_sound(zomb and zombied_hit_sound or hit_sound)
+      if hsnd then hsnd:play_at_pos(target, target:position(), 0) end
       target:hit(hi)
       --printf("facer[%s]:hit to %s!!,power %s(%s), impulse %s",npc:character_name(),target:name(),hi.power,power,hi.impulse)
       self.hit_time = self.end_time
@@ -292,7 +440,7 @@ function action_facer:execute()
       --printf("facer[%s]:fail! dxz = %s",npc:character_name(),spos:distance_to_xz(tpos))
       self.hit_time = self.end_time
     end
-  elseif npc:animation_count() == 0 then
+  elseif npc:animation_count() == 0 and not (is_zombied_npc(npc) and self.zomb_anim_fallback and self.hit_time ~= self.end_time) then
     --printf("facer[%s]:end",npc:name())
     self:cancel()
   end
@@ -300,7 +448,11 @@ end
 function action_facer:cancel()
   --alun_utils.debug_write("action_facer:cancel")
   local npc, tg = self.object, time_global()
-  local vals = facer_sets.ranks[self.rank] or facer_sets.ranks["default"]
+  if self.end_time == nil and self.hit_time == nil then
+    utils.save_var(npc, "facer_target", nil)
+    return
+  end
+  local vals = get_facer_vals(npc, self.rank)
   local mind = vals.min_delay
   if mind < 1000 then
     mind = 1000
@@ -309,17 +461,21 @@ function action_facer:cancel()
   self.st.abtime = tg + vals.min_delay
   self.end_time = nil
   self.hit_time = nil
+  self.zomb_anim_fallback = nil
   utils.save_var(npc, "facer_target", nil)
   if not IsWounded(npc) then -- or state_mgr.get_state(npc) == "idle"
     npc:clear_animations()
   end
-  npc:set_sight(look.direction, npc:direction())
+  local bw = npc:best_weapon()
+  if bw and IsWeapon(bw) then
+    npc:set_item(object.idle, bw)
+  end
+  npc:set_sight(look.path_dir, nil, 0)
   --printf("facer[%s]:cancel",npc:character_name())
 end
 function action_facer:finalize()
   action_base.finalize(self)
-  utils.save_var(self.object, "facer_target", nil)
-  --self:cancel()
+  self:cancel()
 end
 
 class "evaluator_steal_up"(property_evaluator)
@@ -331,7 +487,7 @@ function evaluator_steal_up:evaluate()
   --alun_utils.debug_write("eva_steal_up")
   local npc, tg = self.object, time_global()
 
-  if not (npc:alive()) then
+  if not (npc:alive()) or is_zombied_npc(npc) then
     return false
   end
 
@@ -351,6 +507,16 @@ function evaluator_steal_up:evaluate()
     return false
   end
 
+  local is_human_tgt = target:id() == 0 or (type(IsStalker) == "function" and IsStalker(target)) or
+    (alun_utils and type(alun_utils.is_actor) == "function" and alun_utils.is_actor(target))
+  if is_human_tgt then
+    local tgt_wpn = (type(target.active_item) == "function" and target:active_item()) or
+      (target:id() ~= 0 and type(target.best_weapon) == "function" and target:best_weapon()) or nil
+    if target:id() == 0 or (tgt_wpn and (type(IsWeapon) ~= "function" or IsWeapon(tgt_wpn))) then
+      return false
+    end
+  end
+
   if npc:active_item() then
     return false
   end
@@ -368,7 +534,7 @@ function evaluator_steal_up:evaluate()
   end
 
   if not target then
-    if npc:see(be) and not be:see(npc) then
+    if npc:see(be) and be:alive() and not be:see(npc) then
       utils.save_var(npc, "facer_target", be:id())
       target = be
     end
@@ -426,13 +592,15 @@ function check_enemy(enemy, obj)
 
   local cls = enemy:clsid()
   local rank = ranks.get_obj_rank_name(obj)
-  local vals = facer_sets.ranks[rank] or facer_sets.ranks["default"]
+  local zomb = is_zombied_npc(obj)
+  local vals = get_facer_vals(obj, rank)
 
-  if (vals.enable_vs_actor and enemy:id() == 0) then
+  if (vals.enable_vs_actor and enemy:id() == 0 and (not zomb or obj:relation(enemy) >= game_object.enemy)) then
     return true
   end
 
-  if (vals.enable_vs_stalker and cls == clsid.script_stalker and obj:relation(enemy) > 0) then
+  if (vals.enable_vs_stalker and cls == clsid.script_stalker and
+      (not zomb or not is_zombied_npc(enemy)) and obj:relation(enemy) >= (zomb and game_object.enemy or 1)) then
     return true
   end
 
@@ -448,9 +616,12 @@ function get_anim(npc) -- не буду связываться со ст ман�
   if wpn and npc:weapon_unstrapped() then
     slot = wpn:animation_slot()
   end
+  if not VALID_FACER_SLOTS[slot] then
+    slot = (wpn and npc:weapon_unstrapped()) and 2 or 0
+  end
   if npc:mental_state() == anim.free then
     a1 = "free_facer_" .. slot
-    if slot == 0 and (math.random(1, 100) / 100) < 0.5 then
+    if not is_zombied_npc(npc) and slot == 0 and (math.random(1, 100) / 100) < 0.5 then
       a1 = "udar_0"
     end
   else
@@ -471,8 +642,7 @@ function add_to_binder(npc, ini, scheme, section, storage, temp)
   local manager = npc:motivation_action_manager()
 
   if
-    (not npc:alive()) or (facer_sets.forbiddens.factions and facer_sets.forbiddens.factions[npc:character_community()]) or
-      (facer_sets.ranks and not facer_sets.ranks[ranks.get_obj_rank_name(npc)])
+    (not npc:alive()) or (facer_sets.forbiddens.factions and facer_sets.forbiddens.factions[npc:character_community()])
    then
     --temp.needs_configured = false
     manager:add_evaluator(evid_facer, property_evaluator_const(false))
@@ -535,4 +705,5 @@ end
 --]]
 function npc_add_precondition(action)
   action:add_precondition(world_property(evid_facer, false))
+  action:add_precondition(world_property(evid_steal_up_facer, false))
 end

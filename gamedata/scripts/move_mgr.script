@@ -9,8 +9,8 @@ local keep_state_min_time = 1500 -- переключившись в состоя
 local default_wait_time = 10000
 local default_state_standing = "guard"
 local default_state_moving1 = "patrol"
-local default_state_moving2 = "patrol"
-local default_state_moving3 = "patrol"
+local default_state_moving2 = "rush"
+local default_state_moving3 = "rush"
 
 arrival_before_rotation = 0
 arrival_after_rotation = 1
@@ -18,6 +18,12 @@ arrival_after_rotation = 1
 local state_none = 0
 local state_moving = 1
 local state_standing = 2
+
+local slow_move_states = {patrol = true, walk = true, walk_noweap = true, raid = true, sneak = true}
+local function is_combat_urgent(npc, tg)
+  return gw_squad_combat ~= nil and type(gw_squad_combat.is_urgent) == "function" and
+    gw_squad_combat.is_urgent(npc, tg) == true
+end
 
 local sync = {}
 -------------------------------------------------------------------------------------------------------------------------
@@ -67,6 +73,8 @@ end
 function move_mgr:disable()
   self.object:set_callback(callback.patrol_path_in_point, nil)
   self.object:set_path_type(game_object.level_path)
+  self.__ladder_restore, self.__yield_restore, self.__urgent_run = nil, nil, nil
+  self.__nav_pos, self.__nav_at, self.__nav_seen, self.__nav_req_at = nil, nil, nil, nil
   self.__disable = true
 end
 
@@ -155,8 +163,14 @@ function move_mgr:reset(
   else
     self.default_state_standing = suggested_state.standing or default_state_standing
     self.default_state_moving1 = suggested_state.moving or default_state_moving1
-    self.default_state_moving2 = suggested_state.moving or default_state_moving2
-    self.default_state_moving3 = suggested_state.moving or default_state_moving3
+    local mv_sug = suggested_state.moving
+    if mv_sug == nil or mv_sug == "patrol" or mv_sug == "walk" or mv_sug == "walk_noweap" then
+      self.default_state_moving2 = "rush"
+      self.default_state_moving3 = "rush"
+    else
+      self.default_state_moving2 = mv_sug
+      self.default_state_moving3 = mv_sug
+    end
   end
 
   self.default_state_standing =
@@ -278,7 +292,7 @@ end
 --' продолжить движение со следующей точки, а не с ближайшей.
 --' состояние move manager-a не сбрасывается.
 function move_mgr:continue()
-  if (self.__disable) then
+  if (self.__disable) or self.__ladder_restore or self.__yield_restore then
     return
   end
 
@@ -340,6 +354,35 @@ function move_mgr:sync_ok()
   return true
 end
 
+function move_mgr:check_nav_yield(tg)
+  if self.__disable then return false end
+  tg = tg or time_global()
+  local yield_vid = gw_squad_combat and type(gw_squad_combat.nav_check_yield) == "function" and
+    gw_squad_combat.nav_check_yield(self.object, tg) or nil
+  if yield_vid and not (type(self.object.is_talking) == "function" and self.object:is_talking()) then
+    self.__yield_restore = true
+    self.object:set_desired_position()
+    self.object:set_desired_direction()
+    self.object:set_path_type(game_object.level_path)
+    local sent = utils.send_to_nearest_accessible_vertex(self.object, yield_vid)
+    local p = type(self.object.position) == "function" and self.object:position()
+    local vp = sent and utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(sent)
+    local arrived = (sent == self.object:level_vertex_id()) or
+      (p and vp and ((p.x - vp.x) ^ 2 + (p.z - vp.z) ^ 2) <= 0.85 ^ 2 and
+        math.abs((p.y or 0) - (vp.y or 0)) <= 1.2)
+    local urgent = is_combat_urgent(self.object, tg)
+    state_mgr.set_state(self.object, arrived and (urgent and "threat_na" or "guard") or (urgent and "assault" or "patrol"), nil, nil, nil, {fast_set = true})
+    self.__nav_pos, self.__nav_at = nil, nil
+    return true
+  elseif self.__yield_restore then
+    self.__yield_restore = nil
+    if self.patrol_walk then
+      self:setup_movement_by_patrol_path()
+    end
+  end
+  return false
+end
+
 function move_mgr:update()
   --alun_utils.debug_write("move_mgr_update")
   if (self.__disable) then
@@ -347,6 +390,68 @@ function move_mgr:update()
   end
 
   local tg = time_global()
+  if self:check_nav_yield(tg) then
+    return
+  end
+
+  if self.state == state_moving and self.patrol_walk then
+    local cur_idx = self.current_point_index or 0
+    local dest_vid = type(self.patrol_walk.level_vertex_id) == "function" and
+      self.patrol_walk:level_vertex_id(cur_idx) or nil
+    if dest_vid and gw_squad_combat and type(gw_squad_combat.nav_ladder_pass) == "function" then
+      local wait_vid, _, lad_blocked = gw_squad_combat.nav_ladder_pass(self.object, dest_vid, tg)
+      if not wait_vid and lad_blocked and type(self.object.level_vertex_id) == "function" then
+        wait_vid = self.object:level_vertex_id()
+      end
+      if wait_vid then
+        self.__ladder_restore = true
+        self.object:set_desired_position()
+        self.object:set_desired_direction()
+        self.object:set_path_type(game_object.level_path)
+        local sent = utils.send_to_nearest_accessible_vertex(self.object, wait_vid)
+        local p = type(self.object.position) == "function" and self.object:position()
+        local vp = sent and utils.level_vertex_position(sent)
+        local arrived = (sent == self.object:level_vertex_id()) or
+          (p and vp and ((p.x - vp.x) ^ 2 + (p.z - vp.z) ^ 2) <= 0.85 ^ 2 and
+            math.abs((p.y or 0) - (vp.y or 0)) <= 1.2)
+        local urgent = is_combat_urgent(self.object, tg)
+        state_mgr.set_state(self.object, arrived and (urgent and "threat_na" or "guard") or (urgent and "assault" or "patrol"), nil, nil, nil, {fast_set = true})
+        self.__nav_pos, self.__nav_at = nil, nil
+        return
+      elseif self.__ladder_restore then
+        self.__ladder_restore = nil
+        self:setup_movement_by_patrol_path()
+      end
+    end
+    local p = type(self.object.position) == "function" and self.object:position()
+    if p then
+      if not self.__nav_pos or (p.x - self.__nav_pos.x) ^ 2 + (p.z - self.__nav_pos.z) ^ 2 >= 0.4 ^ 2 or
+          math.abs((p.y or 0) - (self.__nav_pos.y or 0)) >= 0.35 or
+          (self.__nav_seen and tg - self.__nav_seen > 1500) then
+        self.__nav_pos = {x = p.x, y = p.y or 0, z = p.z}
+        self.__nav_at = tg
+        self.__nav_seen = tg
+      else
+        self.__nav_seen = tg
+        if tg - (self.__nav_at or tg) >= 600 and tg >= (self.__nav_req_at or 0) and
+            gw_squad_combat and type(gw_squad_combat.nav_request_yield) == "function" then
+          self.__nav_req_at = tg + 1200
+          gw_squad_combat.nav_request_yield(self.object, dest_vid, tg)
+        end
+      end
+    end
+    if is_combat_urgent(self.object, tg) then
+      if not self.__urgent_run and slow_move_states[self.cur_state_moving] then
+        self.__urgent_run = true
+        self:update_movement_state()
+      end
+    elseif self.__urgent_run then
+      self.__urgent_run = nil
+      self:update_movement_state()
+    end
+  else
+    self.__nav_pos, self.__nav_at, self.__urgent_run = nil, nil, nil
+  end
 
   if not (self.syn_signal_set_tm) then
     self.syn_signal_set_tm = tg + 1000
@@ -416,6 +521,15 @@ function move_mgr:finalize(npc)
   if self.team then
     sync[self.team][self.object:id()] = nil
   end
+  if self.object and type(self.object.id) == "function" then
+    local st = db and db.storage and db.storage[self.object:id()]
+    local sm = st and st.state_mgr
+    if sm and sm.callback and sm.callback.obj == self then
+      sm.callback = nil
+    end
+  end
+  self.__ladder_restore, self.__yield_restore, self.__urgent_run = nil, nil, nil
+  self.__nav_pos, self.__nav_at, self.__nav_seen, self.__nav_req_at = nil, nil, nil, nil
   self.__disable = nil
   -- чтобы избежать дальнейшего движения по пути при установке рестрикторов
   self.object:set_path_type(game_object.level_path)
@@ -446,7 +560,24 @@ function move_mgr:update_movement_state()
 	end
 	self.__climb_enabled = nil
 	--]]
-  state_mgr.set_state(self.object, self.cur_state_moving, nil, nil, nil, {fast_set = true})
+  local mv_state = self.cur_state_moving
+  if slow_move_states[mv_state] and is_combat_urgent(self.object, time_global()) then
+    mv_state = "assault"
+    self.__urgent_run = true
+  else
+    self.__urgent_run = nil
+    if (mv_state == "patrol" or mv_state == "walk" or mv_state == "walk_noweap") and
+        not self:arrived_to_first_waypoint() and
+        self.patrol_walk and type(self.patrol_walk.point) == "function" and
+        self.object and type(self.object.position) == "function" and
+        (type(self.object.character_community) ~= "function" or self.object:character_community() ~= "zombied") then
+      local pt = self.patrol_walk:point(self.current_point_index or 0)
+      if pt and self.object:position():distance_to_sqr(pt) > 12 * 12 then
+        mv_state = "rush"
+      end
+    end
+  end
+  state_mgr.set_state(self.object, mv_state, nil, nil, nil, {fast_set = true})
 end
 
 function move_mgr:update_standing_state(look_pos, snd)
@@ -464,6 +595,10 @@ end
 
 function move_mgr:time_callback()
   --printf("_bp [%s]: time_callback", self.object:name())
+  if self.object and gw_squad_combat and type(gw_squad_combat.combat_active) == "function" and
+      gw_squad_combat.combat_active(self.object) then
+    return
+  end
   local sigtm =
     self.path_look_info and self.path_look_info[self.last_look_index] and
     self.path_look_info[self.last_look_index]["sigtm"]
@@ -521,6 +656,10 @@ function move_mgr:scheme_set_signal(sig)
 end
 
 function move_mgr:turn_end_callback()
+  if self.object and gw_squad_combat and type(gw_squad_combat.combat_active) == "function" and
+      gw_squad_combat.combat_active(self.object) then
+    return
+  end
   local syn =
     self.path_look_info and self.path_look_info[self.last_look_index] and
     self.path_look_info[self.last_look_index]["syn"]

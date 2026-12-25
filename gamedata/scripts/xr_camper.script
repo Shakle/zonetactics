@@ -17,16 +17,6 @@ function evaluator_end:__init(name, storage)
 end
 function evaluator_end:evaluate()
   --alun_utils.debug_write("xr_camper:eva_end")
-
-  local st = db.storage[self.object:id()]
-  if (st) and (st.corpse_detection and st.corpse_detection.selected_corpse_id) then
-    return false
-  end
-
-  if (IsWounded(self.object)) then
-    return false
-  end
-
   return not xr_logic.is_active(self.object, self.a)
 end
 
@@ -38,8 +28,16 @@ function evaluator_close_combat:__init(name, storage)
 end
 function evaluator_close_combat:evaluate()
   --alun_utils.debug_write("xr_camper:eva_close_combat")
+  if type(self.object.alive) == "function" and not self.object:alive() then
+    return false
+  end
   if not xr_logic.is_active(self.object, self.a) then
     return true
+  end
+  if type(IsWounded) == "function" and IsWounded(self.object) then
+    self.a.locked = nil
+    self.a.__blind_combat_since = nil
+    return false
   end
 
   local st = db.storage[self.object:id()]
@@ -49,23 +47,65 @@ function evaluator_close_combat:evaluate()
 
   local be = self.object:best_enemy()
   if not (be) then
+    -- 2026-11-16: ближний бой кончился вместе с врагом. Флаг locked никто не снимал: после первого врага внутри
+    -- radius пост навсегда уходил в общий бой движка и больше не вёл огонь со своего места по дальним целям
+    -- (найдено аудитом другой сессии, state-audit-20261116).
+    self.a.locked = nil
+    self.a.__blind_combat_since = nil
     return false
   end
 
-  if xr_danger.has_danger(self.object) then
+  if self.a.locked or self.object:position():distance_to(be:position()) < self.a.radius then
+    self.a.locked = true
     return true
   end
 
-  --[[
-	local a = self.object:memory_time(be)
-	if a then
-		if (time_global() - a < 20000 and self.object:position():distance_to(self.object:memory_position(be)) < self.a.radius) then
-			return true
-		end
-	end
-	--]]
-  -- ^
-  if (self.a.locked or self.object:position():distance_to(be:position()) < self.a.radius) then
+  if gw_squad_combat and type(gw_squad_combat.squad_fighting) == "function" and
+      gw_squad_combat.squad_fighting(self.object) then
+    local tg = type(time_global) == "function" and time_global() or 0
+    local real_sniper = self.a.sniper == true and
+      (not gw_squad_tactics or type(gw_squad_tactics.is_sniper) ~= "function" or
+        (type(self.object.best_weapon) == "function" and gw_squad_tactics.is_sniper(self.object:best_weapon())))
+    if not real_sniper and st and st.move_mgr and st.move_mgr.__ladder_restore then
+      self.a.locked = true
+      return true
+    end
+    local sees = type(self.object.see) == "function" and self.object:see(be)
+    local range_fn = gw_squad_tactics and
+      (type(gw_squad_tactics.shoot_range) == "function" and gw_squad_tactics.shoot_range or gw_squad_tactics.firing_range)
+    local wpn_c = (type(self.object.active_item) == "function" and self.object:active_item()) or
+      (type(self.object.best_weapon) == "function" and self.object:best_weapon())
+    local rng = type(range_fn) == "function" and wpn_c and range_fn(wpn_c) or nil
+    local out_of_range = not real_sniper and rng ~= nil and
+      self.object:position():distance_to(be:position()) > rng
+    if sees and not out_of_range then
+      self.a.__blind_combat_since = nil
+    else
+      self.a.__blind_combat_since = self.a.__blind_combat_since or tg
+      local blind_ms = self.a.sniper and ((not out_of_range and rng ~= nil and rng >= 75) and 6000 or 2000) or 1200
+      if not real_sniper and tg - self.a.__blind_combat_since >= blind_ms then
+        self.a.locked = true
+        return true
+      end
+    end
+  else
+    self.a.__blind_combat_since = nil
+  end
+
+  if xr_danger.has_danger(self.object) then
+    if self.a.sniper == true then
+      local bd = type(self.object.best_danger) == "function" and self.object:best_danger()
+      if bd and danger_object then
+        local bdt = bd:type()
+        if bdt == danger_object.grenade or
+            ((bdt == danger_object.hit or bdt == danger_object.attack_sound or bdt == danger_object.entity_attacked) and
+              self.object:position():distance_to_sqr(be:position()) <= 400) then
+          self.a.locked = true
+          return true
+        end
+      end
+      return false
+    end
     self.a.locked = true
     return true
   end
@@ -95,7 +135,9 @@ function action_patrol:initialize()
 end
 function action_patrol:reset_scheme()
   --alun_utils.debug_write("action_patrol:reset_scheme")
-  state_mgr.set_state(self.object, "patrol")
+  local urgent = gw_squad_combat and type(gw_squad_combat.is_urgent) == "function" and
+    gw_squad_combat.is_urgent(self.object, time_global())
+  state_mgr.set_state(self.object, urgent and "assault" or "patrol")
   self.a.signals = {}
   self.a.scan_table = {}
   if self.a.sniper == true then
@@ -141,14 +183,93 @@ function action_patrol:reset_scheme()
   self.a.last_look_point = nil
   self.a.cur_look_point = nil
   self.a.scan_begin = nil
+  self.a.__stuck_pos, self.a.__stuck_since, self.a.__stuck_hold_until, self.a.__stuck_seen = nil, nil, nil, nil
 end
 function action_patrol:activate_scheme()
   self:reset_scheme()
 end
-function action_patrol:can_shoot()
-  return self.a.shoot == "always" or self.a.shoot == "terminal" and self.move_mgr:standing_on_terminal_waypoint() or
-    false
+local function camper_on_ladder(npc)
+  return gw_squad_combat ~= nil and type(gw_squad_combat.on_ladder_now) == "function"
+    and gw_squad_combat.on_ladder_now(npc) ~= nil
 end
+function action_patrol:can_shoot()
+  if camper_on_ladder(self.object) then
+    return false
+  end
+  if self.a.shoot == "always" then
+    return true
+  end
+  if self.a.shoot == "terminal" then
+    if self.move_mgr and self.move_mgr:standing_on_terminal_waypoint() then
+      return true
+    end
+    local be = type(self.object.best_enemy) == "function" and self.object:best_enemy() or nil
+    if be and (type(self.object.alive) ~= "function" or self.object:alive()) and
+        type(self.object.see) == "function" and self.object:see(be) then
+      return true
+    end
+  end
+  return false
+end
+
+local function camper_move_stalled(npc, a, tg, be, enemy_pos)
+  if not npc or type(npc.position) ~= "function" then return false end
+  local mm = db and db.storage and db.storage[npc:id()] and db.storage[npc:id()].move_mgr
+  if mm and (mm.__ladder_restore or mm.__yield_restore) then
+    a.__stuck_pos, a.__stuck_since = nil, nil
+    return false
+  end
+  local p = npc:position()
+  if not p then return false end
+  if a.__stuck_hold_until and tg < a.__stuck_hold_until then
+    if be and (enemy_pos or type(be.position) == "function") then
+      state_mgr.set_state(npc, "threat_na", nil, nil, {look_position = enemy_pos or be:position()})
+    else
+      state_mgr.set_state(npc, "guard")
+    end
+    return true
+  end
+  if not a.__stuck_pos or (p.x - a.__stuck_pos.x) ^ 2 + (p.z - a.__stuck_pos.z) ^ 2 >= 0.5 ^ 2 or
+      math.abs((p.y or 0) - (a.__stuck_pos.y or 0)) >= 0.35 or
+      (a.__stuck_seen and tg - a.__stuck_seen > 1500) then
+    a.__stuck_pos = {x = p.x, y = p.y or 0, z = p.z}
+    a.__stuck_since = tg
+    a.__stuck_seen = tg
+    return false
+  end
+  a.__stuck_seen = tg
+  if camper_on_ladder(npc) then
+    if tg - a.__stuck_since >= 3500 and
+        (be ~= nil or (gw_squad_combat and type(gw_squad_combat.is_urgent) == "function" and gw_squad_combat.is_urgent(npc, tg))) then
+      a.locked = true
+      a.__stuck_pos = nil
+      a.__stuck_since = nil
+    end
+    return false
+  end
+  if tg - a.__stuck_since >= 2500 then
+    a.__stuck_hold_until = tg + 6000
+    a.__stuck_pos = nil
+    a.__stuck_since = nil
+    if be and type(be.alive) == "function" and be:alive() then
+      local bpos = enemy_pos or (type(be.position) == "function" and be:position()) or nil
+      if bpos then
+        if p:distance_to(bpos) < math.max(a.radius or 30, 65) or
+            (gw_squad_combat and type(gw_squad_combat.squad_fighting) == "function" and gw_squad_combat.squad_fighting(npc, tg)) then
+          a.locked = true
+        end
+        state_mgr.set_state(npc, "threat_na", nil, nil, {look_position = bpos})
+      else
+        state_mgr.set_state(npc, "guard")
+      end
+    else
+      state_mgr.set_state(npc, "guard")
+    end
+    return true
+  end
+  return false
+end
+
 function action_patrol:execute()
   --alun_utils.debug_write("action_patrol:execute")
   action_base.execute(self)
@@ -162,23 +283,42 @@ function action_patrol:execute()
       return
     end
 
+    -- Shared sound/near-miss alert carries only a sector, not an enemy target.
+    -- Hold the post and let the ordinary camper logic resume when it expires.
+    local sector = gw_squad_combat and gw_squad_combat.alert_direction and
+      gw_squad_combat.alert_direction(npc, tg)
+    local rushing_post = camper_on_ladder(npc) or
+      (self.a.sniper == true and not self:on_place() and gw_squad_combat and
+        type(gw_squad_combat.is_urgent) == "function" and gw_squad_combat.is_urgent(npc, tg))
+    if sector and not rushing_post then
+      state_mgr.set_state(npc, "threat_na", nil, nil, {look_position = sector})
+      return
+    end
+
     if (self:on_place()) then
+      if self.move_mgr and self.move_mgr.check_nav_yield and self.move_mgr:check_nav_yield(tg) then
+        return
+      end
+      self.a.__stuck_pos, self.a.__stuck_since, self.a.__stuck_hold_until = nil, nil, nil
       if (self.a.sniper and self.a.wp_flag) then
         self.scantime = self.scantime or tg
         self:scan(self.a.wp_flag)
 
         if not (self.move_mgr:standing_on_terminal_waypoint()) then
           if (self.scantime and tg - self.scantime >= self.a.scantime_free) then
+            if camper_move_stalled(npc, self.a, tg, be, self.enemy_position) then return end
             self.move_mgr:continue()
             self.move_mgr:update()
           end
         end
       else
+        if camper_move_stalled(npc, self.a, tg, be, self.enemy_position) then return end
         self.move_mgr:continue()
         self.move_mgr:update()
         self.scantime = nil
       end
     else
+      if camper_move_stalled(npc, self.a, tg, be, self.enemy_position) then return end
       self.move_mgr:continue()
       self.move_mgr:update()
       self.scantime = nil
@@ -188,7 +328,7 @@ function action_patrol:execute()
 
   local mem_time = npc:memory_time(be) or nil
 
-  if (npc:see(be) and self:can_shoot()) then
+  if ((type(npc.alive) ~= "function" or npc:alive()) and npc:see(be) and self:can_shoot()) then
     if (self.__keep_body_state_until == nil or tg > self.__keep_body_state_until) then
       local dir = vector():sub(be:position(), npc:position())
       self.__keep_body_state_until = tg + 3000
@@ -208,10 +348,18 @@ function action_patrol:execute()
       end
     end
 
+    -- 2026-11-15: одиночные выстрелы с прицеливанием - только из снайперского оружия. Снайперский пост точки
+    -- достаётся любому бойцу; автоматчик на нём стрелял по одному патрону раз в 0,5-1,5 с ("мастер с прицелом
+    -- стрелял по одному", журнал 14-15 ноября).
+    -- 2026-11-24: проверка линии огня от дружественного огня на посту кемпера (включая сквозной сектор за целью)
+    local can_fire = not gw_squad_tactics or type(gw_squad_tactics.safe_lane) ~= "function" or
+      gw_squad_tactics.safe_lane(npc, be:position(), tg)
+    local sniper_fire = self.a.sniper and
+      (not gw_squad_tactics or gw_squad_tactics.is_sniper(npc:best_weapon()))
     if (self.stand) then
       state_mgr.set_state(
         npc,
-        self.a.sniper and "threat_sniper_fire" or "threat_fire",
+        can_fire and (sniper_fire and "threat_sniper_fire" or "threat_fire") or "threat_na",
         nil,
         nil,
         {look_object = be},
@@ -220,7 +368,7 @@ function action_patrol:execute()
     else
       state_mgr.set_state(
         npc,
-        self.a.sniper and "hide_sniper_fire" or "hide_fire",
+        can_fire and (sniper_fire and "hide_sniper_fire" or "hide_fire") or "hide_na",
         nil,
         nil,
         {look_object = be},
@@ -266,6 +414,7 @@ function action_patrol:execute()
   end
 
   if (self:on_place()) then
+    self.a.__stuck_pos, self.a.__stuck_since, self.a.__stuck_hold_until = nil, nil, nil
     if (self.__keep_body_state_until == nil or tg > self.__keep_body_state_until) then
       local dir = self.enemy_position and vector():sub(self.enemy_position, npc:position()) or npc:direction()
       self.__keep_body_state_until = tg + 3000
@@ -305,14 +454,19 @@ function action_patrol:execute()
     return
   end
 
-  if (mem_time and time_global() - mem_time > self.a.idle) then
+  if (camper_on_ladder(npc) or (self.a.sniper == true and not self:on_place()) or (mem_time and tg - mem_time > self.a.idle)) then
+    if camper_move_stalled(npc, self.a, tg, be, self.enemy_position) then return end
     self.move_mgr:continue()
   end
 
+  if camper_move_stalled(npc, self.a, tg, be, self.enemy_position) then return end
   self.move_mgr:update()
 end
 
 function action_patrol:process_danger()
+  if camper_on_ladder(self.object) then
+    return false
+  end
   local best_danger = self.object:best_danger()
   if best_danger == nil then
     return false
@@ -409,7 +563,11 @@ function action_patrol:scan(flag)
       end
     end
 
-    if (self.stand) then
+    -- Опасность и враг разобраны раньше (process_danger, ветка best_enemy): здесь пост просто несёт службу.
+    -- Осмотр места, где видели врага (flag -1), остаётся наизготовку
+    if self.a.scan_state and flag ~= -1 then
+      state_mgr.set_state(npc, self.a.scan_state, nil, nil, {look_position = self.look_point})
+    elseif (self.stand) then
       state_mgr.set_state(npc, "threat_na", nil, nil, {look_position = self.look_point})
     else
       state_mgr.set_state(npc, "hide_na", nil, nil, {look_position = self.look_point})
@@ -544,6 +702,10 @@ function add_to_binder(object, ini, scheme, section, storage)
     action:add_precondition(world_property(rx_ff.evaid, false))
   end
 
+  if (_G.schemes and _G.schemes["squad_combat"] and gw_squad_combat and gw_squad_combat.evaid) then
+    action:add_precondition(world_property(gw_squad_combat.evaid, false))
+  end
+
   action:add_effect(world_property(xr_evaluators_id.stohe_camper_base + 1, true))
   action:add_effect(world_property(stalker_ids.property_enemy, false))
   action:add_effect(world_property(xr_evaluators_id.state_mgr + 4, false))
@@ -621,6 +783,8 @@ function set_scheme(npc, ini, scheme, section, gulag_name)
   st.no_retreat = ini:r_bool_ex(section, "no_retreat") or false
   st.shoot = ini:r_string_ex(section, "shoot") or "always"
   st.sniper_anim = ini:r_string_ex(section, "sniper_anim") or "hide_na"
+  -- Поза обхода сектора на посту без врага и без опасности (nil - наизготовку, как раньше)
+  st.scan_state = ini:r_string_ex(section, "scan_state")
   if st.sniper == true and st.no_retreat == true then
     _G.abort("ERROR: NPC [%s] Section [%s]. No_retreat not available for SNIPER.", npc:name(), section)
   end

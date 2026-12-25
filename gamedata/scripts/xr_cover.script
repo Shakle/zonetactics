@@ -21,6 +21,9 @@ function action_cover:initialize()
 end
 function action_cover:activate_scheme()
   self.st.signals = {}
+  self.look_target = nil
+  self.sentry_until = nil
+  self.__cov_far_run = nil
 
   --' Высчитываем кавер.
   local base_point = nil
@@ -38,6 +41,16 @@ function action_cover:activate_scheme()
 
   if not (base_point) then
     base_point = self.object:level_vertex_id()
+  end
+  self.base_point = base_point
+
+  -- Часовой (работы sentry из gulag_general): пост в своём секторе вокруг точки, лицом наружу
+  if self.st.sector then
+    if self:sentry_post() then
+      return
+    end
+    gw_squad_combat.log("%s: no sentry post in sector %s of %s, a plain cover job", self.object:name(),
+      self.st.sector, self.st.sectors)
   end
 
   local direction_vector = vector():set(math.random(-100, 100), 0, math.random(-100, 100))
@@ -80,6 +93,40 @@ function action_cover:activate_scheme()
   --printf("cover exists but not accesible -- cover_vertex [%s] cover_position [%s]", tostring(self.cover_vertex_id), vec_to_str(self.cover_position))
   end
 
+  if gw_squad_combat and type(gw_squad_combat.nav_near_ladder_exit) == "function" and
+      self.cover_vertex_id and gw_squad_combat.nav_near_ladder_exit(self.cover_vertex_id, 1.6) then
+    local cur_pos = self.cover_position or
+      (utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(self.cover_vertex_id))
+    local shifted = false
+    for _ = 1, 4 do
+      local dv = vector():set(math.random(-100, 100), 0, math.random(-100, 100))
+      local alt = level and type(level.vertex_in_direction) == "function" and
+        level.vertex_in_direction(base_point, dv, math.random(self.st.radius_min, self.st.radius_max))
+      if alt and alt < MAX_U32_TYPE_SIZE and self.object:accessible(alt) and
+          not gw_squad_combat.nav_near_ladder_exit(alt, 1.6) then
+        local alt_pos = utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(alt)
+        if alt_pos and (not cur_pos or math.abs((alt_pos.y or 0) - (cur_pos.y or 0)) <= 1.2) then
+          self.cover_vertex_id = alt
+          self.cover_position = alt_pos
+          shifted = true
+          break
+        end
+      end
+    end
+    if not shifted and type(gw_squad_combat.nav_escape_ladder) == "function" then
+      local esc = gw_squad_combat.nav_escape_ladder(self.object, self.cover_vertex_id, time_global())
+      if esc and self.object:accessible(esc) then
+        local esc_pos = utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(esc)
+        if esc_pos and (not cur_pos or math.abs((esc_pos.y or 0) - (cur_pos.y or 0)) <= 1.2) then
+          self.cover_vertex_id = esc
+          self.cover_position = esc_pos
+        end
+      end
+    end
+  end
+
+  self.__nav_req_at = nil
+
   local desired_direction = vector():sub(self.cover_position, self.enemy_random_position)
   --printf("desired_direction = %s", vec_to_str(desired_direction))
   if desired_direction ~= nil and not utils.vector_cmp(desired_direction, vector():set(0, 0, 0)) then
@@ -94,6 +141,39 @@ function action_cover:activate_scheme()
   state_mgr.set_state(self.object, "assault")
   --printf("[%s]Setting cover %s", self.object:name(), self.cover_vertex_id)
 end
+function action_cover:sentry_post()
+  local vid, look =
+    gw_squad_combat.sentry_post(
+    self.object,
+    self.base_point,
+    self.st.sector,
+    self.st.sectors,
+    self.st.radius_min,
+    self.st.radius_max
+  )
+  if not vid then
+    return false
+  end
+  self.cover_vertex_id = vid
+  self.cover_position = utils.level_vertex_position(vid)
+  self.look_target = {look_position = look}
+  self.sentry_until = nil
+  self.at_cover_post = nil
+  self.__nav_req_at = nil
+  self.__cov_far_run = nil
+  self.object:set_path_type(game_object.level_path)
+  self.object:set_dest_level_vertex_id(vid)
+  local urgent = gw_squad_combat and type(gw_squad_combat.is_urgent) == "function" and
+    gw_squad_combat.is_urgent(self.object, time_global())
+  local d2 = (self.cover_position and self.object and type(self.object.position) == "function") and
+    self.cover_position:distance_to_sqr(self.object:position()) or 0
+  local human = (type(IsStalker) ~= "function" or IsStalker(self.object)) and (type(self.object.character_community) ~= "function" or self.object:character_community() ~= "zombied")
+  if (not urgent) and human and d2 > 12 * 12 then
+    self.__cov_far_run = true
+  end
+  state_mgr.set_state(self.object, urgent and "assault" or (self.__cov_far_run and "rush" or "patrol"))
+  return true
+end
 function action_cover:execute()
   --printf("[%s] dist %s to %s", self.object:name(), self.cover_position:distance_to_sqr(self.object:position()), vec_to_str(self.cover_position))
   --' Проверяем пришли ли в точку.
@@ -102,24 +182,179 @@ function action_cover:execute()
     return
   end
 
-  if self.cover_position:distance_to_sqr(self.object:position()) <= 0.4 then
-    local anm = xr_logic.pick_section_from_condlist(db.actor, self.object, self.st.anm)
-    state_mgr.set_state(self.object, anm)
-  else
-    self.object:set_dest_level_vertex_id(self.cover_vertex_id)
-    state_mgr.set_state(self.object, "assault")
+  local tg = time_global()
+  local lvid = self.object:level_vertex_id()
+  local on_lad = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and
+    gw_squad_combat.on_ladder_now(self.object) ~= nil
+  local yield_vid = gw_squad_combat and type(gw_squad_combat.nav_check_yield) == "function" and
+    not (type(self.object.is_talking) == "function" and self.object:is_talking()) and
+    gw_squad_combat.nav_check_yield(self.object, tg) or nil
+  if yield_vid then
+    self.at_cover_post = nil
+    self.move_pos, self.move_since = nil, nil
+    self.object:set_path_type(game_object.level_path)
+    local sent
+    if utils and type(utils.send_to_nearest_accessible_vertex) == "function" then
+      sent = utils.send_to_nearest_accessible_vertex(self.object, yield_vid)
+    else
+      sent = yield_vid
+      self.object:set_dest_level_vertex_id(yield_vid)
+    end
+    local p = self.object:position()
+    local vp = sent and utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(sent)
+    local arrived = (not on_lad) and ((sent == lvid) or
+      (p and vp and ((p.x - vp.x) ^ 2 + (p.z - vp.z) ^ 2) <= 0.85 ^ 2 and math.abs((p.y or 0) - (vp.y or 0)) <= 1.2))
+    local urgent = gw_squad_combat and type(gw_squad_combat.is_urgent) == "function" and
+      gw_squad_combat.is_urgent(self.object, tg)
+    state_mgr.set_state(self.object,
+      arrived and (urgent and "threat_na" or "guard") or ((urgent or not self.look_target) and "assault" or "patrol"),
+      nil, nil, nil, {fast_set = true})
+    action_base.execute(self)
+    return
   end
-  if self.st.sound_idle ~= nil then
-    xr_sound.set_sound_play(self.object:id(), self.st.sound_idle)
+
+  local d2 = self.cover_position:distance_to_sqr(self.object:position())
+  local at_post = (not on_lad) and
+    ((self.cover_vertex_id ~= nil and lvid == self.cover_vertex_id) or (self.at_cover_post and d2 <= 1.44 or d2 <= 0.64))
+  if at_post then
+    self.at_cover_post = true
+    self.__cov_far_run = nil
+    self.move_pos, self.move_since = nil, nil
+    local anm = xr_logic.pick_section_from_condlist(db.actor, self.object, self.st.anm)
+    local alert_look = gw_squad_combat and type(gw_squad_combat.alert_direction) == "function" and
+      gw_squad_combat.alert_direction(self.object) or nil
+    local look_tgt = alert_look and {look_position = alert_look} or self.look_target
+    local use_anm = alert_look and ((anm == "hide" or anm == "hide_na") and "hide_na" or "threat_na") or anm
+    state_mgr.set_state(self.object, use_anm, nil, nil, look_tgt)
+    if self.look_target and not alert_look then
+      -- часовой постоял на посту - переходит к другому в своём секторе
+      if not self.sentry_until then
+        self.sentry_until = tg + gw_squad_combat.sentry_stay()
+      elseif tg > self.sentry_until then
+        self.sentry_until = tg + gw_squad_combat.sentry_stay()
+        self:sentry_post()
+      end
+    end
+  else
+    self.at_cover_post = nil
+    local wait_vid, lad_blocked
+    if (not on_lad) and self.cover_vertex_id and gw_squad_combat and
+        type(gw_squad_combat.nav_ladder_pass) == "function" then
+      wait_vid, _, lad_blocked = gw_squad_combat.nav_ladder_pass(self.object, self.cover_vertex_id, tg)
+      if not wait_vid and lad_blocked and lvid then
+        wait_vid = lvid
+      end
+    end
+    if wait_vid then
+      self.object:set_path_type(game_object.level_path)
+      local sent
+      if utils and type(utils.send_to_nearest_accessible_vertex) == "function" then
+        sent = utils.send_to_nearest_accessible_vertex(self.object, wait_vid)
+      else
+        sent = wait_vid
+        self.object:set_dest_level_vertex_id(wait_vid)
+      end
+      local p = self.object:position()
+      local vp = sent and utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(sent)
+      local arrived = (sent == lvid) or
+        (p and vp and ((p.x - vp.x) ^ 2 + (p.z - vp.z) ^ 2) <= 0.85 ^ 2 and math.abs((p.y or 0) - (vp.y or 0)) <= 1.2)
+      local urgent = gw_squad_combat and type(gw_squad_combat.is_urgent) == "function" and
+        gw_squad_combat.is_urgent(self.object, tg)
+      state_mgr.set_state(self.object,
+        arrived and (urgent and "threat_na" or "guard") or ((urgent or not self.look_target) and "assault" or "patrol"),
+        nil, nil, nil, {fast_set = true})
+      action_base.execute(self)
+      return
+    end
+    local pos = self.object:position()
+    if not self.move_since or self.move_pos:distance_to_sqr(pos) >= 0.16 then
+      self.move_pos, self.move_since = vector():set(pos), tg
+    else
+      if tg - self.move_since >= 600 and tg >= (self.__nav_req_at or 0) and
+          gw_squad_combat and type(gw_squad_combat.nav_request_yield) == "function" then
+        self.__nav_req_at = tg + 1200
+        gw_squad_combat.nav_request_yield(self.object, self.cover_vertex_id, tg)
+      end
+      if tg - self.move_since >= 3000 then
+        if on_lad then
+          if gw_squad_combat and type(gw_squad_combat.nav_request_yield) == "function" then
+            gw_squad_combat.nav_request_yield(self.object, self.cover_vertex_id, tg)
+          end
+          local moved_post = self.st.sector and self:sentry_post()
+          if not moved_post and gw_squad_combat and type(gw_squad_combat.nav_escape_ladder) == "function" then
+            local esc = gw_squad_combat.nav_escape_ladder(self.object, self.cover_vertex_id, tg)
+            if esc and utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(esc) then
+              self.cover_vertex_id = esc
+              self.cover_position = utils.level_vertex_position(esc)
+              self.look_target = nil
+              self.sentry_until = nil
+              self.at_cover_post = nil
+            end
+          end
+          self.move_pos, self.move_since = vector():set(pos), tg
+        else
+          self.cover_vertex_id = lvid
+          self.cover_position = utils.level_vertex_position(lvid)
+          self.at_cover_post = true
+          self.__cov_far_run = nil
+          self.move_pos, self.move_since = nil, nil
+          local anm = xr_logic.pick_section_from_condlist(db.actor, self.object, self.st.anm)
+          local alert_look = gw_squad_combat and type(gw_squad_combat.alert_direction) == "function" and
+            gw_squad_combat.alert_direction(self.object) or nil
+          local look_tgt = alert_look and {look_position = alert_look} or self.look_target
+          local use_anm = alert_look and ((anm == "hide" or anm == "hide_na") and "hide_na" or "threat_na") or anm
+          state_mgr.set_state(self.object, use_anm, nil, nil, look_tgt)
+          action_base.execute(self)
+          return
+        end
+      end
+    end
+    self.object:set_dest_level_vertex_id(self.cover_vertex_id)
+    local urgent = gw_squad_combat and type(gw_squad_combat.is_urgent) == "function" and
+      gw_squad_combat.is_urgent(self.object, tg)
+    local human = (type(IsStalker) ~= "function" or IsStalker(self.object)) and (type(self.object.character_community) ~= "function" or self.object:character_community() ~= "zombied")
+    if (not urgent) and self.look_target and human then
+      if d2 > 12 * 12 then
+        self.__cov_far_run = true
+      elseif d2 <= 8 * 8 then
+        self.__cov_far_run = nil
+      end
+    else
+      self.__cov_far_run = nil
+    end
+    state_mgr.set_state(self.object, (urgent or not self.look_target) and "assault" or (self.__cov_far_run and "rush" or "patrol"))
+  end
+  local snd = self.st.sound_idle
+  if snd == nil and self.st.sector ~= nil and self:position_riched() then
+    local comm = character_community(self.object)
+    if comm ~= "zombied" and comm ~= "monolith" and comm ~= "deathsquadron" then
+      snd = "state"
+    end
+  end
+  if snd ~= nil then
+    local tg = time_global()
+    self.next_idle_snd_at = self.next_idle_snd_at or (tg + math.random(12000, 32000))
+    if tg >= self.next_idle_snd_at then
+      xr_sound.set_sound_play(self.object:id(), snd)
+      self.next_idle_snd_at = tg + math.random(25000, 48000)
+    end
   end
   action_base.execute(self)
 end
 function action_cover:finalize()
+  self.at_cover_post = nil
+  self.move_pos, self.move_since = nil, nil
+  self.__nav_req_at = nil
+  self.__cov_far_run = nil
   action_base.finalize(self)
 end
 --' Возвращает достиг ли персонаж точки начала работы схемы
 function action_cover:position_riched()
-  return self.cover_position:distance_to_sqr(self.object:position()) <= 0.4
+  if self.cover_vertex_id ~= nil and self.object:level_vertex_id() == self.cover_vertex_id then
+    return true
+  end
+  local d2 = self.cover_position:distance_to_sqr(self.object:position())
+  return self.at_cover_post and d2 <= 1.44 or d2 <= 0.64
 end
 
 ----------------------------------------------------------------------------------------------------------------------
@@ -146,6 +381,9 @@ function add_to_binder(npc, ini, scheme, section, storage)
   new_action:add_precondition(world_property(stalker_ids.property_enemy, false))
   new_action:add_precondition(world_property(stalker_ids.property_anomaly, false))
   new_action:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base + 0, false))
+  if modules and modules.add_common_precondition then
+    modules.add_common_precondition(scheme, new_action)
+  end
   new_action:add_precondition(world_property(properties["need_cover"], true))
   new_action:add_effect(world_property(properties["need_cover"], false))
   new_action:add_effect(world_property(properties["state_mgr_logic_active"], false))
@@ -177,4 +415,8 @@ function set_scheme(npc, ini, scheme, section, gulag_name)
 
   st.radius_min = ini:r_float_ex(section, "radius_min") or 3
   st.radius_max = ini:r_float_ex(section, "radius_max") or 7
+
+  -- часовой: номер своего сектора кольца radius_min..radius_max вокруг точки и число секторов
+  st.sector = ini:r_float_ex(section, "sector")
+  st.sectors = ini:r_float_ex(section, "sectors") or 1
 end

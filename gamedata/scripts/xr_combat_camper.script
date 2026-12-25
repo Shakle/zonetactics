@@ -113,7 +113,7 @@ function action_look_around:execute()
 
     local ang = math.random(0, 120) - 60
     if self.st.last_seen_pos == nil then
-      abort("report this error to STALKER-829 bug [%s]", self.object:name())
+      return
     end
     local dir = vector():set(self.st.last_seen_pos):sub(self.object:position())
     dir = vector_rotate_y(dir, ang)

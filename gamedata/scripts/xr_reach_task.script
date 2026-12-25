@@ -7,22 +7,1120 @@
 --	Схема патруль для reach_task_location.
 ----------------------------------------------------------------------------------------------------------------------
 local formations = {
-  {vector():set(0.7, 0, -.5), 1.2},
-  {vector():set(-0.7, 0, -.5), 1.2},
-  {vector():set(0.4, 0, -1), 2.4},
-  {vector():set(-0.4, 0, -1), 2.4},
-  {vector():set(0.7, 0, -1), 3.6},
-  {vector():set(-0.7, 0, -1), 3.6},
-  {vector():set(0.7, 0, -1), 4.8},
-  {vector():set(-0.7, 0, -1), 4.8},
-  {vector():set(0.7, 0, -1), 6},
-  {vector():set(-0.7, 0, -1), 6},
-  {vector():set(0.7, 0, -1), 7.2},
-  {vector():set(-0.7, 0, -1), 7.2},
-  {vector():set(0.7, 0, -1), 8.4},
-  {vector():set(-0.7, 0, -1), 8.4}
+  {vector():set(0.85, 0, -0.5), 2.2},
+  {vector():set(-0.85, 0, -0.5), 2.2},
+  {vector():set(0.75, 0, -0.8), 3.8},
+  {vector():set(-0.75, 0, -0.8), 3.8},
+  {vector():set(0.70, 0, -1.0), 5.4},
+  {vector():set(-0.70, 0, -1.0), 5.4},
+  {vector():set(0.70, 0, -1.0), 7.0},
+  {vector():set(-0.70, 0, -1.0), 7.0},
+  {vector():set(0.70, 0, -1.0), 8.6},
+  {vector():set(-0.70, 0, -1.0), 8.6},
+  {vector():set(0.70, 0, -1.0), 10.2},
+  {vector():set(-0.70, 0, -1.0), 10.2},
+  {vector():set(0.70, 0, -1.0), 11.8},
+  {vector():set(-0.70, 0, -1.0), 11.8}
 }
-local function get_npc_command(npc)
+-- Отставшие: дальше LAG.sprint от строя боец бежит спринтом (run/panic);
+-- встаёт вместе с командиром только рядом с ним (LAG.stand); пока кто-то из отряда отстал на
+-- LAG.min..LAG.max метров (до возврата <= LAG.exit), командир идёт шагом - не дольше LAG.slow_ms подряд.
+local LAG = {
+  sprint = 20,
+  sprint_exit = 12,
+  sprint_ms = 2500,
+  sprint_cd_ms = 3000,
+  sprint_extreme = 45,
+  stand = 10,
+  min = 16,
+  exit = 10,
+  max = 150,
+  slow_ms = 20000,
+  pause_ms = 60000
+}
+local lag_state, lag_count = {}, 0
+
+local function clear_catchup_sprint(st)
+  if not st then return end
+  st._sprint_active = nil
+  st._sprint_until = nil
+  st._sprint_cd_until = nil
+end
+
+local function vec_dist(a, b)
+  if not (a and b) then return 0 end
+  if type(a) == type(b) and type(a.distance_to) == "function" then
+    return a:distance_to(b)
+  end
+  local dx = (a.x or 0) - (b.x or 0)
+  local dy = (a.y or 0) - (b.y or 0)
+  local dz = (a.z or 0) - (b.z or 0)
+  return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+local function update_catchup_sprint(st, human, dist, cmd_dist, tg)
+  if not human then
+    if st then
+      st._sprint_active = nil
+      st._sprint_until = nil
+    end
+    return false
+  end
+  tg = tg or (type(time_global) == "function" and time_global() or 0)
+  local stop_dist = cmd_dist and math.min(dist, cmd_dist) or dist
+  if stop_dist <= LAG.stand then
+    if st and st._sprint_active then
+      st._sprint_active = nil
+      st._sprint_until = nil
+      st._sprint_cd_until = tg + LAG.sprint_cd_ms
+    end
+    return false
+  end
+  if st and st._sprint_active then
+    if dist <= LAG.sprint_exit and tg >= (st._sprint_until or 0) then
+      st._sprint_active = nil
+      st._sprint_until = nil
+      st._sprint_cd_until = tg + LAG.sprint_cd_ms
+      return false
+    end
+    return true
+  end
+  if dist > LAG.sprint and (not st or tg >= (st._sprint_cd_until or 0) or dist > LAG.sprint_extreme) then
+    if st then
+      st._sprint_active = true
+      st._sprint_until = tg + LAG.sprint_ms
+      st._sprint_cd_until = nil
+    end
+    return true
+  end
+  return false
+end
+
+local INVALID_LVID = MAX_U32_TYPE_SIZE or 4294967295
+local function steep_vertical(dx, dy, dz, flat_cap)
+  local ady = math.abs(dy or 0)
+  local cap = flat_cap or 1.8
+  if ady <= cap then return false end
+  local horiz = math.sqrt((dx or 0) * (dx or 0) + (dz or 0) * (dz or 0))
+  return ady > math.max(cap, horiz * 0.65)
+end
+local uncrouch_until = {}
+
+local function effective_movement_type(npc)
+  if type(npc.movement_type) ~= "function" then
+    return nil
+  end
+  local mv = npc:movement_type()
+  if mv == move.stand and type(npc.target_movement_type) == "function" then
+    local tmv = npc:target_movement_type()
+    if tmv and tmv ~= move.stand then
+      return tmv
+    end
+  end
+  return mv
+end
+
+local function aim_along_march(npc)
+  npc:set_sight(look.path_dir, nil, 0)
+end
+
+local mag_size_cache = {}
+
+local function get_mag_size(wpn)
+  if not (wpn and type(wpn.section) == "function") then
+    return nil
+  end
+  local sec = wpn:section()
+  if not sec or sec == "" then
+    return nil
+  end
+  local cached = mag_size_cache[sec]
+  if cached ~= nil then
+    return cached > 0 and cached or nil
+  end
+  local ini = type(system_ini) == "function" and system_ini() or nil
+  local sz = ini and type(ini.r_u32) == "function" and ini:r_u32(sec, "ammo_mag_size") or 0
+  sz = tonumber(sz) or 0
+  mag_size_cache[sec] = sz
+  return sz > 0 and sz or nil
+end
+
+local function is_tube_shotgun(wpn)
+  if not wpn then
+    return false
+  end
+  local cid = clsid and type(wpn.clsid) == "function" and wpn:clsid() or nil
+  if cid ~= nil and (cid == clsid.wpn_shotgun or cid == clsid.wpn_shotgun_s or
+      cid == clsid.wpn_auto_shotgun_s or
+      cid == clsid.wpn_bm16 or cid == clsid.wpn_bm16_s) then
+    return true
+  end
+  if gw_squad_tactics and type(gw_squad_tactics.weapon_kind) == "function" then
+    return gw_squad_tactics.weapon_kind(wpn) == "shotgun"
+  end
+  return false
+end
+
+local function cap_panic_for_reload(npc)
+  if anim and anim.panic and anim.danger and type(npc.mental_state) == "function" and
+      type(npc.set_mental_state) == "function" and npc:mental_state() == anim.panic then
+    npc:set_mental_state(anim.danger)
+  end
+end
+
+local function maintain_march_weapon(npc, st, alerted)
+  if not npc or not st or not object or not object.idle or
+      type(npc.set_item) ~= "function" or type(npc.best_weapon) ~= "function" then
+    return
+  end
+  if (type(npc.is_talking) == "function" and npc:is_talking()) or
+      (xr_conditions and type(xr_conditions.surge_started) == "function" and xr_conditions.surge_started()) then
+    st._reloading_march = nil
+    return
+  end
+
+  if st._reloading_march then
+    cap_panic_for_reload(npc)
+  end
+
+  local tg = type(time_global) == "function" and time_global() or 0
+  if tg < (st._wpn_maint_at or 0) then
+    return
+  end
+  st._wpn_maint_at = tg + 250
+
+  local bw = npc:best_weapon()
+  if not (bw and type(IsWeapon) == "function" and IsWeapon(bw)) then
+    st._reloading_march = nil
+    return
+  end
+
+  local active = type(npc.active_item) == "function" and npc:active_item() or nil
+  local ws = active and type(active.get_state) == "function" and active:get_state() or nil
+  if ws == 2 or ws == 3 then
+    return
+  end
+  if ws == 14 then
+    st._reloading_march = true
+    cap_panic_for_reload(npc)
+    return
+  end
+  local same_wpn = active and (
+    (type(active.id) == "function" and type(bw.id) == "function" and active:id() == bw:id()) or
+    rawequal(active, bw)
+  ) or false
+
+  local ammo = type(bw.get_ammo_in_magazine) == "function" and bw:get_ammo_in_magazine() or nil
+  local total = type(bw.get_ammo_total) ~= "function" and 1 or bw:get_ammo_total()
+
+  if ammo ~= nil and ammo <= 0 and total > 0 and object.aim1 then
+    st._reloading_march = true
+    cap_panic_for_reload(npc)
+    if tg >= (st._reload_cmd_at or 0) then
+      st._reload_cmd_at = tg + 1200
+      npc:set_item(object.aim1, bw)
+    end
+    return
+  end
+
+  local has_be = type(npc.best_enemy) == "function" and npc:best_enemy() ~= nil
+  if not alerted and not has_be and not st._approach_catchup and ammo ~= nil and ammo > 0 and object.aim1 and
+      type(bw.unload_magazine) == "function" and not is_tube_shotgun(bw) and
+      not (type(npc.has_info) == "function" and npc:has_info("npcx_is_companion")) and
+      tg >= (st._topup_cd_at or 0) then
+    local mag_sz = get_mag_size(bw)
+    if mag_sz and mag_sz >= 5 and ammo <= math.floor(mag_sz * 0.35) and total >= ammo + mag_sz then
+      bw:unload_magazine()
+      st._topup_cd_at = tg + 8000
+      st._reload_cmd_at = tg + 1200
+      st._reloading_march = true
+      cap_panic_for_reload(npc)
+      npc:set_item(object.aim1, bw)
+      return
+    end
+  end
+
+  st._reloading_march = nil
+  local strapped = (type(npc.weapon_strapped) == "function" and npc:weapon_strapped()) or
+    (type(npc.is_weapon_going_to_be_strapped) == "function" and npc:is_weapon_going_to_be_strapped(bw))
+  local need_equip = (not same_wpn) or strapped or (st._reload_cmd_at ~= nil)
+  if need_equip and ws ~= 2 and ws ~= 3 and tg >= (st._equip_cmd_at or 0) then
+    st._reload_cmd_at = nil
+    st._equip_cmd_at = tg + 600
+    npc:set_item(object.idle, bw)
+  end
+end
+
+local function is_bottleneck(vid)
+  return vid ~= nil and gw_squad_combat and type(gw_squad_combat.nav_bottleneck) == "function" and
+    gw_squad_combat.nav_bottleneck(vid) or false
+end
+
+local function is_confined(pos, vid)
+  return gw_squad_combat and type(gw_squad_combat.nav_confined) == "function" and
+    gw_squad_combat.nav_confined(pos, vid) or false
+end
+
+local function get_nav_direct()
+  return gw_squad_combat and (
+    (type(gw_squad_combat.nav_direct) == "function" and gw_squad_combat.nav_direct) or
+    (gw_squad_combat.FIGHT and gw_squad_combat.FIGHT.nav and
+      type(gw_squad_combat.FIGHT.nav.direct) == "function" and gw_squad_combat.FIGHT.nav.direct)
+  ) or nil
+end
+
+local function check_ladder_pass(npc, dest_vid, tg)
+  if gw_squad_combat and type(gw_squad_combat.nav_ladder_pass) == "function" then
+    return gw_squad_combat.nav_ladder_pass(npc, dest_vid, tg)
+  end
+  return nil
+end
+
+LAG.reset_yield_track = function(st)
+  if st then
+    st._ny_pos = nil
+    st._ny_at = nil
+    st._ny_seen = nil
+  end
+end
+
+LAG.check_yield = function(npc, st, tg, is_commander)
+  if not (npc and gw_squad_combat and type(gw_squad_combat.nav_check_yield) == "function") then
+    if st then st._yield_since = nil end
+    return nil
+  end
+  if type(npc.is_talking) == "function" and npc:is_talking() then
+    if st then st._yield_since = nil end
+    return nil
+  end
+  tg = tg or (type(time_global) == "function" and time_global() or 0)
+  if is_commander and st and tg < (st._yield_cd_until or 0) then
+    st._yield_since = nil
+    return nil
+  end
+  local yv = gw_squad_combat.nav_check_yield(npc, tg)
+  if yv and yv < INVALID_LVID and (type(npc.accessible) ~= "function" or npc:accessible(yv)) then
+    if is_commander and st then
+      st._yield_since = st._yield_since or tg
+      if tg - st._yield_since > 4500 then
+        st._yield_since = nil
+        st._yield_cd_until = tg + 4000
+        return nil
+      end
+    end
+    return yv
+  end
+  if st then st._yield_since = nil end
+  return nil
+end
+
+LAG.request_yield = function(npc, st, dest_vid, tg)
+  if not (npc and st and gw_squad_combat and type(gw_squad_combat.nav_request_yield) == "function") then
+    return false
+  end
+  local mv = effective_movement_type(npc)
+  if mv == move.stand then
+    LAG.reset_yield_track(st)
+    return false
+  end
+  local p = type(npc.position) == "function" and npc:position() or nil
+  if not p then return false end
+  tg = tg or (type(time_global) == "function" and time_global() or 0)
+  local np = st._ny_pos
+  local dx = np and ((p.x or 0) - (np.x or 0)) or 0
+  local dy = np and math.abs((p.y or 0) - (np.y or 0)) or 0
+  local dz = np and ((p.z or 0) - (np.z or 0)) or 0
+  if not np or dx * dx + dz * dz >= 0.4 ^ 2 or dy >= 0.35 or
+      (st._ny_seen and tg - st._ny_seen > 1500) then
+    st._ny_pos = {x = p.x or 0, y = p.y or 0, z = p.z or 0}
+    st._ny_at = tg
+    st._ny_seen = tg
+    return false
+  end
+  st._ny_seen = tg
+  if tg - (st._ny_at or tg) >= 800 and tg >= (st._ny_req_at or 0) then
+    st._ny_req_at = tg + 1500
+    return gw_squad_combat.nav_request_yield(npc, dest_vid, tg) == true
+  end
+  return false
+end
+
+LAG.steer_open = function(npc, dest_vid, tg)
+  if not (npc and dest_vid and dest_vid < INVALID_LVID and gw_squad_combat and
+      type(gw_squad_combat.nav_crowd_steer) == "function") then
+    return dest_vid
+  end
+  local here = type(npc.level_vertex_id) == "function" and npc:level_vertex_id() or nil
+  local npos = type(npc.position) == "function" and npc:position() or nil
+  if not (here and here < INVALID_LVID and npos) then
+    return dest_vid
+  end
+  local lad_fn = type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+  if (lad_fn and lad_fn(npc) ~= nil) or is_confined(npos, here) then
+    return dest_vid
+  end
+  local cw_fn = type(gw_squad_combat.nav_cell_width) == "function" and gw_squad_combat.nav_cell_width
+  if cw_fn and cw_fn(here) < 3 then
+    return dest_vid
+  end
+  local steer = gw_squad_combat.nav_crowd_steer(npc, dest_vid, tg)
+  if steer and steer < INVALID_LVID then
+    return steer
+  end
+  return dest_vid
+end
+
+LAG.level_path_levels = {
+  jupiter = true,
+  zaton = true,
+  pripyat = true,
+  l11_pripyat = true,
+  l12_stancia = true,
+  l12_stancia_2 = true,
+  l12u_sarcofag = true,
+  l12u_control_monolith = true,
+  l13_generators = true,
+  l13u_warlab = true,
+}
+
+LAG.reset_stall_detour = function(st)
+  if st then
+    st._stall_detour_pos = nil
+    st._stall_detour_at = nil
+    st._stall_detour_vid = nil
+    st._stall_detour_until = nil
+    st._stall_detour_cd = nil
+    st._stall_detour_tgt = nil
+  end
+end
+
+LAG.check_stall_detour = function(npc, st, squad, dest_vid, tg)
+  if not (npc and st) then return false end
+  tg = tg or (type(time_global) == "function" and time_global() or 0)
+  local tgt_id = squad and squad.assigned_target_id or nil
+  if tgt_id ~= st._stall_detour_tgt then
+    LAG.reset_stall_detour(st)
+    st._stall_detour_tgt = tgt_id
+  end
+  if st._stall_detour_until and tg >= st._stall_detour_until then
+    st._stall_detour_vid = nil
+    st._stall_detour_until = nil
+    st._stall_detour_pos = nil
+    st._stall_detour_at = nil
+  end
+  local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+  if lad_fn and lad_fn(npc) ~= nil then
+    st._stall_detour_vid, st._stall_detour_until, st._stall_detour_pos, st._stall_detour_at = nil, nil, nil, nil
+    return false
+  end
+  if game_object and game_object.game_path and IsStalker(npc) and type(npc.path_type) == "function" and
+      npc:path_type() == game_object.game_path then
+    st._stall_detour_vid, st._stall_detour_until, st._stall_detour_pos, st._stall_detour_at = nil, nil, nil, nil
+    return false
+  end
+  local here = type(npc.level_vertex_id) == "function" and npc:level_vertex_id() or nil
+  local npos = type(npc.position) == "function" and npc:position() or nil
+  if not (here and here < INVALID_LVID and npos) then
+    return false
+  end
+  if type(npc.is_builded_path_failed) == "function" and npc:is_builded_path_failed() == true then
+    local dpos_fail = dest_vid and dest_vid < INVALID_LVID and utils and type(utils.level_vertex_position) == "function" and
+      utils.level_vertex_position(dest_vid) or nil
+    if not dpos_fail and squad then
+      local tgt_fail = squad.assigned_target_id and simulation_objects and
+        type(simulation_objects.get_sim_obj_registry) == "function" and
+        simulation_objects.get_sim_obj_registry().objects[squad.assigned_target_id] or
+        (squad.assigned_target_id and type(alife_object) == "function" and alife_object(squad.assigned_target_id)) or nil
+      dpos_fail = tgt_fail and tgt_fail.position or nil
+    end
+    if not dpos_fail or vec_dist(npos, dpos_fail) > 15 then
+      st._stall_detour_vid, st._stall_detour_until, st._stall_detour_pos, st._stall_detour_at = nil, nil, nil, nil
+      return false
+    end
+  end
+  local cw_fn = gw_squad_combat and type(gw_squad_combat.nav_cell_width) == "function" and gw_squad_combat.nav_cell_width
+  local confined_now = (cw_fn and cw_fn(here) <= 1) or is_confined(npos, here)
+  local mv = effective_movement_type(npc)
+  if not mv or mv == move.stand then
+    st._stall_detour_pos = nil
+    st._stall_detour_at = nil
+    return false
+  end
+  if st._stall_detour_vid and tg < (st._stall_detour_until or 0) then
+    if here ~= st._stall_detour_vid and (type(npc.accessible) ~= "function" or npc:accessible(st._stall_detour_vid)) then
+      npc:set_desired_position()
+      npc:set_path_type(game_object.level_path)
+      utils.send_to_nearest_accessible_vertex(npc, st._stall_detour_vid, "xr_reach_task:detour")
+      aim_along_march(npc)
+      return true
+    end
+    st._stall_detour_vid = nil
+    st._stall_detour_until = nil
+  end
+  if dest_vid and dest_vid < INVALID_LVID then
+    if here == dest_vid then
+      st._stall_detour_pos = nil
+      st._stall_detour_at = nil
+      return false
+    end
+    local dpos = utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(dest_vid) or nil
+    if dpos and vec_dist(npos, dpos) <= 1.5 then
+      st._stall_detour_pos = nil
+      st._stall_detour_at = nil
+      return false
+    end
+  end
+  local sp = st._stall_detour_pos
+  if not sp or not st._stall_detour_at then
+    st._stall_detour_pos = {x = npos.x or 0, y = npos.y or 0, z = npos.z or 0}
+    st._stall_detour_at = tg
+    return false
+  end
+  local dx = (npos.x or 0) - (sp.x or 0)
+  local dy = (npos.y or 0) - (sp.y or 0)
+  local dz = (npos.z or 0) - (sp.z or 0)
+  if dx * dx + dy * dy + dz * dz >= 2.25 then
+    sp.x, sp.y, sp.z = npos.x or 0, npos.y or 0, npos.z or 0
+    st._stall_detour_at = tg
+    return false
+  end
+  local stall_wait = confined_now and 6500 or 4000
+  if tg - st._stall_detour_at < stall_wait or tg < (st._stall_detour_cd or 0) then
+    return false
+  end
+  local nid = type(npc.id) == "function" and npc:id() or 0
+  local side = st._stall_detour_side or ((nid % 2 == 0) and 1 or -1)
+  local cand
+  if not confined_now and dest_vid and dest_vid < INVALID_LVID then
+    local steered = LAG.steer_open(npc, dest_vid, tg)
+    if steered and steered ~= dest_vid and steered ~= here and steered < INVALID_LVID and
+        (type(npc.accessible) ~= "function" or npc:accessible(steered)) and
+        (not cw_fn or cw_fn(steered) >= 2) then
+      cand = steered
+    end
+  end
+  if not cand and type(level) == "table" and type(level.vertex_in_direction) == "function" and
+      type(vector_rotate_y) == "function" and type(vector) == "function" then
+    local dpos = dest_vid and dest_vid < INVALID_LVID and utils and type(utils.level_vertex_position) == "function" and
+      utils.level_vertex_position(dest_vid) or nil
+    local ax, az
+    if dpos then
+      ax, az = (dpos.x or 0) - (npos.x or 0), (dpos.z or 0) - (npos.z or 0)
+    elseif type(npc.direction) == "function" then
+      local nd = npc:direction()
+      ax, az = nd and (nd.x or 0) or 0, nd and (nd.z or 0) or 0
+    else
+      ax, az = 0, 1
+    end
+    local alen = math.sqrt(ax * ax + az * az)
+    if alen < 0.01 then ax, az, alen = 0, 1, 1 end
+    local axis = vector():set(ax / alen, 0, az / alen)
+    local angles = confined_now and {180, 150 * side, -150 * side} or {45 * side, -45 * side, 90 * side, -90 * side}
+    local dists = confined_now and {1.25} or {3.0, 2.5, 3.5}
+    for _, ang in ipairs(angles) do
+      local dir = vector_rotate_y(axis, ang)
+      for _, dist in ipairs(dists) do
+        local cv = level.vertex_in_direction(here, dir, dist)
+        if cv and cv < INVALID_LVID and cv ~= here and cv ~= dest_vid and
+            (type(npc.accessible) ~= "function" or npc:accessible(cv)) and
+            (confined_now or not cw_fn or cw_fn(cv) >= 2) then
+          local cpos = utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(cv) or nil
+          if not (cpos and steep_vertical((cpos.x or 0) - (npos.x or 0), (cpos.y or 0) - (npos.y or 0), (cpos.z or 0) - (npos.z or 0), 1.8)) then
+            cand = cv
+            break
+          end
+        end
+      end
+      if cand then break end
+    end
+  end
+  if cand then
+    st._stall_detour_vid = cand
+    st._stall_detour_until = tg + (confined_now and 1500 or 2000)
+    st._stall_detour_cd = tg + (confined_now and 8000 or 6000)
+    st._stall_detour_side = -side
+    npc:set_desired_position()
+    npc:set_path_type(game_object.level_path)
+    utils.send_to_nearest_accessible_vertex(npc, cand, "xr_reach_task:detour")
+    aim_along_march(npc)
+    return true
+  end
+  st._stall_detour_cd = tg + 1500
+  return false
+end
+
+local function apply_wait_or_yield_vid(npc, vid, move_mv, st)
+  clear_catchup_sprint(st)
+  LAG.reset_yield_track(st)
+  npc:set_desired_position()
+  npc:set_desired_direction()
+  npc:set_path_type(game_object.level_path)
+  local sent = utils.send_to_nearest_accessible_vertex(npc, vid, "xr_reach_task:yield")
+  local here_lv = type(npc.level_vertex_id) == "function" and npc:level_vertex_id() or nil
+  local npos = type(npc.position) == "function" and npc:position()
+  local vpos = sent and utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(sent)
+  local arrived = (sent == here_lv) or
+    (npos and vpos and ((npos.x - vpos.x) ^ 2 + (npos.z - vpos.z) ^ 2) <= 0.85 ^ 2 and
+      math.abs((npos.y or 0) - (vpos.y or 0)) <= 1.2)
+  npc:set_body_state(move.standing)
+  local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+  if arrived and not (lad_fn and lad_fn(npc) ~= nil) then
+    npc:set_movement_type(move.stand)
+  else
+    npc:set_movement_type(move_mv or move.walk)
+    aim_along_march(npc)
+  end
+end
+
+local function resolve_assigned_target(squad)
+  local id = squad and squad.assigned_target_id
+  if not id then return nil end
+  local target = simulation_objects.get_sim_obj_registry().objects[id]
+  if target then return target end
+  local obj = alife_object(id)
+  if obj and (squad:get_script_target() ~= nil or (type(IsSquad) == "function" and IsSquad(obj) and not obj.__gw_released)) then
+    return obj
+  end
+  return nil
+end
+
+LAG.is_non_hostile_smart = function(squad, commander, tgt)
+  if not (squad and tgt and IsSmart(tgt)) then return false end
+  local tfac = tgt.owning_faction or tgt.player_id
+  if not tfac or tfac == "none" then
+    return true
+  end
+  local comm = squad.player_id or
+    (type(squad.get_squad_community) == "function" and squad:get_squad_community()) or
+    (commander and type(character_community) == "function" and character_community(commander))
+  if not comm then return false end
+  if tfac == comm then return true end
+  if game_relations then
+    if type(game_relations.is_factions_friends) == "function" and game_relations.is_factions_friends(tfac, comm) then
+      return true
+    end
+    if type(game_relations.is_factions_enemies) == "function" then
+      return not game_relations.is_factions_enemies(comm, tfac)
+    end
+  end
+  return false
+end
+
+LAG.near_hostile = function(squad, commander)
+  if not (squad and commander) then return false end
+  local tgt = resolve_assigned_target(squad)
+  if not tgt then return false end
+  local tpos = tgt.position
+  if not tpos and type(tgt.get_location) == "function" then
+    tpos = tgt:get_location()
+  end
+  if not tpos then return false end
+  if vec_dist(commander:position(), tpos) > 110 then return false end
+  local comm = squad.player_id or (type(character_community) == "function" and character_community(commander))
+  local tfac = tgt.owning_faction or tgt.player_id
+  if comm and tfac and tfac ~= "none" and game_relations and
+      type(game_relations.is_factions_enemies) == "function" and
+      game_relations.is_factions_enemies(comm, tfac) then
+    return true
+  end
+  return false
+end
+
+local function march_lag(squad, commander, approach)
+  if type(squad.squad_members) ~= "function" or not squad.id then
+    return false, false, false
+  end
+  local tg = time_global()
+  local s = lag_state[squad.id]
+  if not s then
+    if lag_count > 300 then lag_state, lag_count = {}, 0 end
+    s = {check_at = 0}
+    lag_state[squad.id], lag_count = s, lag_count + 1
+  end
+  local origin_depart = gw_squad_combat and type(gw_squad_combat.origin_departing) == "function" and
+    gw_squad_combat.origin_departing(squad) or false
+  if tg >= s.check_at or (origin_depart and s.stand_active) then
+    s.check_at = tg + (approach and 1000 or 2000)
+    local pos, own = commander:position(), commander:id()
+    local behind_count, nearest_behind_sqr, max_d2 = 0, nil, nil
+    local fighting_lag, steep_tail = false, false
+    local min_sqr, exit_sqr, max_sqr = LAG.min ^ 2, LAG.exit ^ 2, LAG.max ^ 2
+    local fight_fn = gw_squad_combat and type(gw_squad_combat.fighting_now) == "function" and gw_squad_combat.fighting_now
+    local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+    for k in squad:squad_members() do
+      local st = k.id ~= own and db.storage[k.id]
+      local mate = st and st.object
+      if mate and mate:alive() and not IsWounded(mate) then
+        local mpos = mate:position()
+        local skip_origin = false
+        if origin_depart then
+          local mlv = type(mate.level_vertex_id) == "function" and mate:level_vertex_id() or nil
+          if (lad_fn and lad_fn(mate) ~= nil) or (mlv and is_confined(mpos, mlv)) then
+            skip_origin = true
+          end
+        end
+        local d = not skip_origin and mpos:distance_to_sqr(pos) or max_sqr
+        if d < max_sqr then
+          if not max_d2 or d > max_d2 then
+            max_d2 = d
+          end
+          if d > min_sqr then
+            behind_count = behind_count + 1
+            if not nearest_behind_sqr or d < nearest_behind_sqr then
+              nearest_behind_sqr = d
+            end
+            local dy = math.abs((pos.y or 0) - (mpos.y or 0))
+            local horiz = math.sqrt(math.max(0, d - dy * dy))
+            if horiz > 1 and dy / horiz > 0.30 then
+              steep_tail = true
+            end
+            if (fight_fn and fight_fn(mate)) or (type(mate.best_enemy) == "function" and mate:best_enemy() ~= nil) then
+              fighting_lag = true
+            end
+          end
+        end
+      end
+    end
+    local near_hostile = LAG.near_hostile(squad, commander)
+    s.near_hostile = near_hostile
+    local still_lagging = behind_count > 0 or (s.lagging and max_d2 ~= nil and max_d2 > exit_sqr)
+    local stand_enter = near_hostile and not steep_tail and max_d2 ~= nil and
+      ((fighting_lag and max_d2 > 24 ^ 2) or max_d2 > 26 ^ 2)
+    local stand_hold = s.stand_active and near_hostile and not steep_tail and max_d2 ~= nil and max_d2 > 20 ^ 2
+    local want_stand = not origin_depart and (stand_enter or stand_hold)
+    if not origin_depart and s.origin_pause then
+      s.ignore_until, s.ignore_fighting, s.origin_pause = nil, nil, nil
+    end
+    if not still_lagging then
+      s.since, s.started, s.prog_d2, s.prog_at, s.lagging, s.fighting_lag, s.stand_active, s.stand_since =
+        nil, nil, nil, nil, false, false, false, nil
+      if not origin_depart then
+        s.ignore_fighting, s.origin_pause = nil, nil
+      end
+    elseif (not fighting_lag or s.ignore_fighting) and tg < (s.ignore_until or 0) then
+      s.lagging, s.fighting_lag, s.stand_active = false, false, false
+    else
+      s.ignore_fighting, s.origin_pause = nil, nil
+      s.since = s.since or tg
+      s.started = s.started or tg
+      local slow_cap = origin_depart and 8000 or LAG.slow_ms
+      local cap_ms = origin_depart and 8000 or (fighting_lag and 75000 or 25000)
+      local track_d2 = nearest_behind_sqr or max_d2
+      if track_d2 then
+        if not s.prog_d2 or track_d2 < (math.max(0, math.sqrt(s.prog_d2) - 4)) ^ 2 then
+          s.prog_d2, s.prog_at = track_d2, tg
+        end
+        if tg - (s.prog_at or tg) < 4000 and tg - s.started < cap_ms then
+          s.since = math.max(s.since, tg - (slow_cap - 4000))
+        end
+      end
+      if want_stand and tg >= (s.stand_ignore_until or 0) then
+        s.stand_since = s.stand_since or tg
+        local no_prog = tg - (s.prog_at or s.stand_since)
+        if no_prog >= 25000 or tg - s.started > 75000 then
+          s.stand_active, s.stand_since, s.stand_ignore_until = false, nil, tg + LAG.pause_ms
+          s.since, s.started, s.prog_d2, s.prog_at, s.ignore_until, s.lagging, s.fighting_lag =
+            nil, nil, nil, nil, tg + LAG.pause_ms, false, false
+          s.ignore_fighting = fighting_lag or nil
+        else
+          s.stand_active = true
+          s.lagging = true
+          s.fighting_lag = fighting_lag
+        end
+      else
+        s.stand_active, s.stand_since = false, nil
+        if (not fighting_lag and tg - s.since > slow_cap) or
+            (origin_depart and tg - s.started >= cap_ms) or
+            tg - s.started > cap_ms then
+          s.since, s.started, s.prog_d2, s.prog_at, s.ignore_until, s.lagging, s.fighting_lag =
+            nil, nil, nil, nil, tg + LAG.pause_ms, false, false
+          s.ignore_fighting = (fighting_lag or origin_depart) or nil
+          s.origin_pause = origin_depart or nil
+        else
+          s.lagging = true
+          s.fighting_lag = fighting_lag
+        end
+      end
+    end
+    s.max_d2 = max_d2
+  end
+  local fighting_tail = s.fighting_lag == true
+  local cmd_lv = type(commander.level_vertex_id) == "function" and commander:level_vertex_id() or nil
+  if not fighting_tail and cmd_lv and is_confined(commander:position(), cmd_lv) then
+    return false, false, false
+  end
+  local tail_close = not s.max_d2 or s.max_d2 < 35 ^ 2
+  local allies_at_target = (approach and approach.allies_fighting == true) or false
+  if not allies_at_target and not fighting_tail and tail_close and
+      gw_squad_combat and type(gw_squad_combat.target_allies_fighting) == "function" then
+    local tgt_ml = resolve_assigned_target(squad)
+    if tgt_ml then
+      allies_at_target = gw_squad_combat.target_allies_fighting(squad, tgt_ml) == true
+    end
+  end
+  if allies_at_target and not fighting_tail and not (approach and approach.has_fighting_tail) and tail_close then
+    return false, false, false
+  end
+  local wide_gap = s.max_d2 ~= nil and s.max_d2 > 28 ^ 2
+  if s.stand_active then
+    return "stand", wide_gap, fighting_tail
+  end
+  return s.lagging and "walk" or false, wide_gap, fighting_tail
+end
+
+-- На марше run/free — трусца 3 м/с; пригнувшись run/danger — 2,5 м/с.
+-- Боевые рывки и панический спринт задаются отдельно, профиль скоростей не меняем.
+local function attack_pace(npc, crouch, squad, keep_danger)
+  local id = type(npc.id) == "function" and npc:id() or nil
+  local tg = type(time_global) == "function" and time_global() or 0
+  if crouch and id and uncrouch_until[id] and tg < uncrouch_until[id] then
+    crouch = false
+  elseif crouch and type(npc.position) == "function" then
+    local npos = npc:position()
+    if squad and npos and npos.y then
+      local tgt = resolve_assigned_target(squad)
+      local tpos = tgt and tgt.position
+      if tpos and tpos.y and math.abs(npos.y - tpos.y) > 1.8 then
+        crouch = false
+      end
+      if crouch and type(squad.commander_id) == "function" then
+        local cid = squad:commander_id()
+        local cmd = cid and cid ~= npc:id() and ((db.storage[cid] and db.storage[cid].object) or
+          (level and level.object_by_id and level.object_by_id(cid)))
+        local cpos = cmd and (type(cmd.alive) ~= "function" or cmd:alive()) and type(cmd.position) == "function" and cmd:position()
+        if cpos and cpos.y and math.abs(npos.y - cpos.y) > 1.2 then
+          crouch = false
+        end
+      end
+    end
+    if crouch and type(level) == "table" and type(level.vertex_in_direction) == "function" and
+        type(npc.direction) == "function" and type(npc.level_vertex_id) == "function" and npos and npos.y then
+      local lvid, dir = npc:level_vertex_id(), npc:direction()
+      local v1 = level.vertex_in_direction(lvid, dir, 1.0)
+      local v2 = level.vertex_in_direction(lvid, dir, 2.2)
+      local y1 = v1 and v1 < 4294967295 and utils.level_vertex_position(v1).y
+      local y2 = v2 and v2 < 4294967295 and utils.level_vertex_position(v2).y
+      if (y1 and math.abs(y1 - npos.y) > 0.22) or (y2 and math.abs(y2 - npos.y) > 0.45) then
+        crouch = false
+      end
+    end
+    if not crouch and id then
+      uncrouch_until[id] = tg + 2500
+    end
+  end
+  if crouch then
+    npc:set_mental_state(anim.danger)
+    npc:set_body_state(move.crouch)
+    npc:set_movement_type(move.run)
+  else
+    npc:set_body_state(move.standing)
+    npc:set_movement_type(move.run)
+    npc:set_mental_state(keep_danger and anim.danger or anim.free)
+  end
+end
+
+local function set_task_destination(npc, target, caller)
+  local pos, lv_id, gv_id = target:get_location()
+  if type(IsSquad) == "function" and IsSquad(target) and target.online and type(target.commander_id) == "function" then
+    local cid = target:commander_id()
+    local cmd = cid and ((db.storage[cid] and db.storage[cid].object) or
+      (level and level.object_by_id and level.object_by_id(cid)))
+    if cmd and (type(cmd.alive) ~= "function" or cmd:alive()) and type(cmd.position) == "function" and
+        type(cmd.level_vertex_id) == "function" and type(cmd.game_vertex_id) == "function" then
+      pos, lv_id, gv_id = cmd:position(), cmd:level_vertex_id(), cmd:game_vertex_id()
+    end
+  end
+  local gg = type(game_graph) == "function" and game_graph()
+  local npc_gvid = npc:game_vertex_id()
+  local gv_valid = gv_id ~= nil and (not gg or gg:valid_vertex_id(gv_id))
+  local npc_gv_valid = npc_gvid ~= nil and (not gg or gg:valid_vertex_id(npc_gvid))
+  local same_lvl = gg and npc_gv_valid and gv_valid and
+    gg:vertex(npc_gvid):level_id() == gg:vertex(gv_id):level_id() and
+    lv_id and lv_id < MAX_U32_TYPE_SIZE and (type(level.valid_vertex) ~= "function" or level.valid_vertex(lv_id))
+  local here_lv = type(npc.level_vertex_id) == "function" and npc:level_vertex_id() or nil
+  if same_lvl then
+    local tg = type(time_global) == "function" and time_global() or 0
+    local wait_lv, _, lad_blk = check_ladder_pass(npc, lv_id, tg)
+    if not wait_lv and lad_blk and here_lv and here_lv < INVALID_LVID then
+      wait_lv = here_lv
+    end
+    if wait_lv then
+      npc:set_path_type(game_object.level_path)
+      local sent = utils.send_to_nearest_accessible_vertex(npc, wait_lv, caller)
+      npc:set_desired_position()
+      local npos = type(npc.position) == "function" and npc:position()
+      local vpos = sent and utils.level_vertex_position(sent)
+      local arrived = (sent == here_lv) or
+        (npos and vpos and ((npos.x - vpos.x) ^ 2 + (npos.z - vpos.z) ^ 2) <= 0.85 ^ 2 and
+          math.abs((npos.y or 0) - (vpos.y or 0)) <= 1.2)
+      local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+      npc:set_movement_type((arrived and not (lad_fn and lad_fn(npc) ~= nil)) and move.stand or move.walk)
+      return sent, true
+    end
+  end
+  local use_game_path = gv_valid and npc_gvid ~= gv_id
+  local gp_id = type(npc.id) == "function" and npc:id() or nil
+  local gp_key = gp_id and ("gp_" .. tostring(gp_id)) or nil
+  local gs = gp_key and uncrouch_until[gp_key] or nil
+  local tg_dest = type(time_global) == "function" and time_global() or 0
+  local tgt_id = target and target.id or nil
+  if gs and (gs.tgt_id ~= tgt_id or gs.gv_id ~= gv_id) then
+    uncrouch_until[gp_key] = nil
+    gs = nil
+    local rt_st = gp_id and db and db.storage and db.storage[gp_id] and db.storage[gp_id]["reach_task_location"]
+    if rt_st then
+      LAG.reset_stall_detour(rt_st)
+    end
+  end
+  if gs and gs.until_t and tg_dest >= gs.until_t then
+    gs.until_t, gs.pos, gs.t, gs.lp_best_d2, gs.lp_best_dy = nil, nil, nil, nil, nil
+    gs.gp_fail_since = nil
+    gs.gp_retry_until = tg_dest + 5000
+  end
+  if gs and gs.jup_gp_until and tg_dest >= gs.jup_gp_until then
+    gs.jup_gp_until = nil
+    gs.jup_fail_since, gs.jup_fail_prog_at, gs.jup_stall_at, gs.jup_best_d2, gs.jup_best_dy = nil, nil, nil, nil, nil
+  end
+  if use_game_path and same_lvl then
+    local npos = type(npc.position) == "function" and npc:position() or nil
+    local path_failed = type(npc.is_builded_path_failed) == "function" and npc:is_builded_path_failed() == true
+    local jup_gp_active = false
+    if here_lv and here_lv < INVALID_LVID and pos and npos and math.abs((npos.y or 0) - (pos.y or 0)) <= 2.4 then
+      local dx, dz = (npos.x or 0) - (pos.x or 0), (npos.z or 0) - (pos.z or 0)
+      if dx * dx + dz * dz <= 30 ^ 2 then
+        local nav_direct = get_nav_direct()
+        if nav_direct and nav_direct(here_lv, lv_id) then
+          use_game_path = false
+        end
+      end
+    end
+    local lvl_name = type(level) == "table" and type(level.name) == "function" and level.name() or nil
+    if use_game_path and lvl_name == "l11_hospital" then
+      use_game_path = false
+    elseif use_game_path and lvl_name and LAG.level_path_levels[lvl_name] and npos and pos then
+      local jdx, jdz = (npos.x or 0) - (pos.x or 0), (npos.z or 0) - (pos.z or 0)
+      local elev_split = math.abs((npos.y or 0) - (pos.y or 0)) >= 3.5
+      local lp_lim_sqr = elev_split and (45 ^ 2) or (80 ^ 2)
+      local td2 = jdx * jdx + jdz * jdz
+      if td2 <= lp_lim_sqr then
+        if gs and gs.jup_gp_until and tg_dest < gs.jup_gp_until then
+          jup_gp_active = true
+        else
+          use_game_path = false
+          if gp_key and not gs then
+            gs = {tgt_id = tgt_id, gv_id = gv_id}
+            uncrouch_until[gp_key] = gs
+          end
+          if gs then
+            if gs.jup_seen_at and tg_dest - gs.jup_seen_at > 13000 then
+              gs.jup_fail_since, gs.jup_fail_prog_at, gs.jup_stall_at, gs.jup_best_d2, gs.jup_best_dy =
+                nil, nil, nil, nil, nil
+            end
+            gs.jup_seen_at = tg_dest
+            local tdy = math.abs((npos.y or 0) - (pos.y or 0))
+            local jmv = effective_movement_type(npc)
+            if not gs.jup_best_d2 then
+              gs.jup_best_d2 = td2
+              gs.jup_best_dy = tdy
+            elseif td2 <= (math.max(0, math.sqrt(gs.jup_best_d2) - 2.0)) ^ 2 or
+                tdy <= (gs.jup_best_dy or tdy) - 1.5 then
+              gs.jup_best_d2 = math.min(gs.jup_best_d2, td2)
+              gs.jup_best_dy = math.min(gs.jup_best_dy or tdy, tdy)
+              gs.jup_fail_prog_at = nil
+              gs.jup_stall_at = tg_dest
+            end
+            if path_failed then
+              gs.jup_fail_since = gs.jup_fail_since or tg_dest
+              gs.jup_fail_prog_at = gs.jup_fail_prog_at or tg_dest
+            else
+              gs.jup_fail_since = nil
+            end
+            if jmv ~= move.stand then
+              gs.jup_stall_at = gs.jup_stall_at or tg_dest
+            else
+              gs.jup_stall_at = nil
+            end
+            if (gs.jup_fail_since and tg_dest - gs.jup_fail_since >= 2000) or
+                (gs.jup_fail_prog_at and tg_dest - gs.jup_fail_prog_at >= 4000) or
+                (jmv ~= move.stand and gs.jup_stall_at and tg_dest - gs.jup_stall_at >= 12000) then
+              gs.jup_gp_until = tg_dest + 30000
+              gs.jup_fail_since, gs.jup_fail_prog_at, gs.jup_stall_at, gs.jup_best_d2, gs.jup_best_dy =
+                nil, nil, nil, nil, nil
+              use_game_path = true
+              jup_gp_active = true
+            end
+          end
+        end
+      elseif gs then
+        gs.jup_fail_since, gs.jup_fail_prog_at, gs.jup_stall_at, gs.jup_best_d2, gs.jup_best_dy =
+          nil, nil, nil, nil, nil
+      end
+    end
+    if use_game_path and not jup_gp_active and gs and gs.until_t and tg_dest < gs.until_t then
+      use_game_path = false
+      if not path_failed and npos and pos then
+        local d2 = ((npos.x or 0) - (pos.x or 0)) ^ 2 + ((npos.z or 0) - (pos.z or 0)) ^ 2
+        local dy = math.abs((npos.y or 0) - (pos.y or 0))
+        local improved = false
+        if not gs.lp_best_d2 then
+          gs.lp_best_d2 = d2
+        elseif d2 <= (math.max(0, math.sqrt(gs.lp_best_d2) - 4)) ^ 2 then
+          gs.lp_best_d2 = d2
+          improved = true
+        end
+        if not gs.lp_best_dy then
+          gs.lp_best_dy = dy
+        elseif dy <= gs.lp_best_dy - 2.0 then
+          gs.lp_best_dy = dy
+          improved = true
+        end
+        if improved then
+          gs.until_t = tg_dest + 20000
+        end
+      end
+    end
+    if use_game_path and not jup_gp_active and gp_key then
+      if not gs then
+        gs = {tgt_id = tgt_id, gv_id = gv_id}
+        uncrouch_until[gp_key] = gs
+      end
+      local on_game_path = game_object and game_object.game_path and
+        IsStalker(npc) and type(npc.path_type) == "function" and npc:path_type() == game_object.game_path
+      if path_failed and on_game_path and tg_dest >= (gs.gp_retry_until or 0) then
+        gs.gp_fail_since = gs.gp_fail_since or tg_dest
+        if tg_dest - gs.gp_fail_since >= 2000 then
+          gs.until_t = tg_dest + 20000
+          gs.pos, gs.t, gs.gp_fail_since = nil, nil, nil
+          gs.lp_best_d2 = (npos and pos) and (((npos.x or 0) - (pos.x or 0)) ^ 2 + ((npos.z or 0) - (pos.z or 0)) ^ 2) or nil
+          gs.lp_best_dy = (npos and pos) and math.abs((npos.y or 0) - (pos.y or 0)) or nil
+          use_game_path = false
+        end
+      else
+        gs.gp_fail_since = nil
+        local mv = effective_movement_type(npc)
+        if mv ~= move.stand and npos then
+          if not gs.pos or not gs.t then
+            gs.pos = {x = npos.x or 0, y = npos.y or 0, z = npos.z or 0}
+            gs.t = tg_dest
+          else
+            local sdx = (npos.x or 0) - (gs.pos.x or 0)
+            local sdy = (npos.y or 0) - (gs.pos.y or 0)
+            local sdz = (npos.z or 0) - (gs.pos.z or 0)
+            if sdx * sdx + sdy * sdy + sdz * sdz >= 2.25 then
+              gs.pos.x, gs.pos.y, gs.pos.z = npos.x or 0, npos.y or 0, npos.z or 0
+              gs.t = tg_dest
+            elseif tg_dest - gs.t >= 12000 then
+              gs.until_t = tg_dest + 20000
+              gs.pos, gs.t, gs.gp_fail_since = nil, nil, nil
+              gs.lp_best_d2 = pos and (((npos.x or 0) - (pos.x or 0)) ^ 2 + ((npos.z or 0) - (pos.z or 0)) ^ 2) or nil
+              gs.lp_best_dy = pos and math.abs((npos.y or 0) - (pos.y or 0)) or nil
+              use_game_path = false
+            end
+          end
+        else
+          gs.pos, gs.t = nil, nil
+        end
+      end
+    end
+  elseif gs and not (gs.until_t and tg_dest < gs.until_t) then
+    gs.pos, gs.t, gs.lp_best_d2, gs.lp_best_dy, gs.gp_fail_since = nil, nil, nil, nil, nil
+    gs.jup_fail_since, gs.jup_fail_prog_at, gs.jup_stall_at, gs.jup_best_d2, gs.jup_best_dy =
+      nil, nil, nil, nil, nil
+  end
+  if use_game_path then
+    npc:set_desired_position()
+    npc:set_path_type(game_object.game_path)
+    npc:set_dest_game_vertex_id(gv_id)
+    return nil, false
+  else
+    npc:set_path_type(game_object.level_path)
+    local nav_lv = LAG.steer_open(npc, lv_id, tg_dest)
+    local sent = utils.send_to_nearest_accessible_vertex(npc, nav_lv, caller)
+    if nav_lv == lv_id and sent == lv_id and pos and npc:accessible(pos) then
+      npc:set_desired_position(pos)
+    else
+      npc:set_desired_position()
+    end
+    return sent, false
+  end
+end
+
+-- Подкрепление идёт бегом на свою точку; скорость атаки не берётся из чужого отряда.
+function reinforcing_target(squad, target)
+  local comm = squad and (type(squad.get_squad_community) == "function" and squad:get_squad_community() or squad.player_id)
+  if not (squad and IsSmart(target) and comm and target.owning_faction) then return false end
+  local owner = target.owning_faction
+  return owner == comm or
+    (owner ~= "none" and game_relations.is_factions_friends(owner, comm))
+end
+
+local function column_follow_vertex(squad, npc, commander, cmd_moving)
+  local id, c_id = npc:id(), commander:id()
+  local prev_mate, prev_mate_id = commander, c_id
+  for k in squad:squad_members() do
+    if k.id == id then
+      break
+    elseif k.id ~= c_id then
+      local st = db and db.storage and db.storage[k.id]
+      local m = st and st.object
+      if m and (type(m.alive) ~= "function" or m:alive()) and
+          (type(IsWounded) ~= "function" or not IsWounded(m)) then
+        prev_mate, prev_mate_id = m, k.id
+      end
+    end
+  end
+  local npos = type(npc.position) == "function" and npc:position() or nil
+  local cpos = type(commander.position) == "function" and commander:position() or nil
+  local mpos = prev_mate and type(prev_mate.position) == "function" and prev_mate:position() or nil
+  if prev_mate_id ~= c_id and mpos and npos then
+    local prev_mv = effective_movement_type(prev_mate)
+    local prev_standing = (prev_mv == move.stand)
+    local higher_floor = ((mpos.y or 0) > (npos.y or 0) + 1.5)
+    local farther_from_cmd = false
+    if cpos then
+      local mdx, mdy, mdz = (mpos.x or 0) - (cpos.x or 0), (mpos.y or 0) - (cpos.y or 0), (mpos.z or 0) - (cpos.z or 0)
+      local ndx, ndy, ndz = (npos.x or 0) - (cpos.x or 0), (npos.y or 0) - (cpos.y or 0), (npos.z or 0) - (cpos.z or 0)
+      farther_from_cmd = (mdx * mdx + mdy * mdy + mdz * mdz) > (ndx * ndx + ndy * ndy + ndz * ndz)
+    end
+    local behind_higher = higher_floor and (prev_standing or not cpos or (cpos.y or 0) <= (npos.y or 0) + 1.5)
+    if farther_from_cmd or behind_higher or (cmd_moving and prev_standing) then
+      prev_mate, prev_mate_id, mpos = commander, c_id, cpos
+    end
+  end
+  if mpos and npos then
+    local dy = (npos.y or 0) - (mpos.y or 0)
+    local dx, dz = (npos.x or 0) - (mpos.x or 0), (npos.z or 0) - (mpos.z or 0)
+    local d2 = dx * dx + dy * dy + dz * dz
+    if not cmd_moving and prev_mate_id == c_id and not steep_vertical(dx, dy, dz, 1.5) and
+        (dx * dx + dz * dz) <= LAG.stand ^ 2 and not is_bottleneck(npc:level_vertex_id()) then
+      return npc:level_vertex_id()
+    end
+    if steep_vertical(dx, dy, dz, 1.5) or d2 > 2.2 ^ 2 then
+      local mv = prev_mate:level_vertex_id()
+      if mv and mv < INVALID_LVID and (type(npc.accessible) ~= "function" or npc:accessible(mv)) then
+        return mv
+      end
+    end
+  end
+  local cmd_lvid = commander:level_vertex_id()
+  if cmd_moving and type(commander.location_on_path) == "function" then
+    local p = vector():set(0, 0, 0)
+    local ahead = commander:location_on_path(4, p)
+    if ahead and ahead < INVALID_LVID and (type(npc.accessible) ~= "function" or npc:accessible(ahead)) then
+      local ap = utils and utils.level_vertex_position and utils.level_vertex_position(ahead)
+      local cp = type(commander.position) == "function" and commander:position() or nil
+      if ap and cp and not steep_vertical(ap.x - cp.x, (ap.y or 0) - (cp.y or 0), ap.z - cp.z, 2.2) then
+        return ahead
+      end
+    end
+  end
+  if not cmd_moving and type(npc.level_vertex_id) == "function" and not is_bottleneck(npc:level_vertex_id()) then
+    return npc:level_vertex_id()
+  end
+  return cmd_lvid
+end
+
+local function get_npc_command(npc, cmd_moving)
   local squad = get_object_squad(npc)
   if not (squad) then
     return npc:level_vertex_id(), npc:direction()
@@ -33,15 +1131,45 @@ local function get_npc_command(npc)
     return npc:level_vertex_id(), npc:direction()
   end
 
-  local dir = commander:direction()
-  local pos = vector():set(0, 0, 0)
-  local vertex_id = commander:location_on_path(5, pos)
-  if utils.level_vertex_position(vertex_id):distance_to(npc:position()) > 5 then
-    vertex_id = commander:level_vertex_id()
+  local raw_dir = commander:direction()
+  local dir = vector():set(raw_dir and raw_dir.x or 0, 0, raw_dir and raw_dir.z or 1)
+  local dm = math.sqrt(dir.x * dir.x + dir.z * dir.z)
+  if dm < 0.05 then dir:set(0, 0, 1) else dir:set(dir.x / dm, 0, dir.z / dm) end
+
+  local cmd_lvid = commander:level_vertex_id()
+  local n_lvid = type(npc.level_vertex_id) == "function" and npc:level_vertex_id() or nil
+  local npos = type(npc.position) == "function" and npc:position() or nil
+  local cpos = type(commander.position) == "function" and commander:position() or nil
+  local cmd_path_failed = type(commander.is_builded_path_failed) == "function" and commander:is_builded_path_failed() == true
+  local cmd_phys_stand = type(commander.movement_type) == "function" and move and commander:movement_type() == move.stand
+  local eff_cmd_moving = cmd_moving and not cmd_path_failed and not cmd_phys_stand
+  if is_confined(cpos, cmd_lvid) or (n_lvid and is_confined(npos, n_lvid)) or
+      (npos and cpos and steep_vertical(npos.x - cpos.x, (npos.y or 0) - (cpos.y or 0), npos.z - cpos.z, 1.5)) then
+    return column_follow_vertex(squad, npc, commander, eff_cmd_moving), dir
   end
 
-  dir.y = 0
-  dir:normalize()
+  local pos = vector():set(0, 0, 0)
+  local vertex_id
+  if eff_cmd_moving then
+    vertex_id = commander:location_on_path(8, pos)
+    if not vertex_id or vertex_id >= INVALID_LVID or vertex_id == cmd_lvid then
+      local ahead = type(level) == "table" and type(level.vertex_in_direction) == "function" and
+        level.vertex_in_direction(cmd_lvid, dir, 8)
+      local nav_direct = get_nav_direct()
+      if ahead and ahead < INVALID_LVID and ahead ~= cmd_lvid and (not nav_direct or nav_direct(cmd_lvid, ahead)) then
+        vertex_id = ahead
+      else
+        vertex_id = cmd_lvid
+      end
+    end
+  elseif cmd_path_failed or cmd_phys_stand then
+    vertex_id = cmd_lvid
+  else
+    vertex_id = commander:location_on_path(5, pos)
+    if not vertex_id or vertex_id >= INVALID_LVID or utils.level_vertex_position(vertex_id):distance_to(npc:position()) > 5 then
+      vertex_id = cmd_lvid
+    end
+  end
 
   local id = npc:id()
   local _index = 1
@@ -53,9 +1181,14 @@ local function get_npc_command(npc)
     end
   end
 
+  local evade = gw_squad_combat and gw_squad_combat.march_evade_info and
+    gw_squad_combat.march_evade_info(squad, time_global())
   _index = math.min(_index, #formations)
   local dir_s = formations[_index][1]
   local dist_s = formations[_index][2]
+  if evade then
+    dist_s = dist_s * 1.8 + 1.4
+  end
 
   local angle = yaw_degree(dir_s, vector():set(0, 0, 1))
   local vvv = vector_cross(dir_s, vector():set(0, 0, 1))
@@ -65,10 +1198,146 @@ local function get_npc_command(npc)
 
   dir_s = vector_rotate_y(dir, angle)
 
-  local d = 2
-  local vertex = level.vertex_in_direction(level.vertex_in_direction(vertex_id, dir_s, dist_s), dir, d)
+  local nav_direct = get_nav_direct()
+  if evade then
+    local lat_dir = vector_rotate_y(dir, (evade.side or 1) * 90)
+    local shifted = level.vertex_in_direction(vertex_id, lat_dir, 1.5)
+    if shifted and shifted < 4294967295 then
+      vertex_id = shifted
+    end
+  end
+
+  local d = (cmd_path_failed or cmd_phys_stand) and 0 or 2
+  local v_pos = utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(vertex_id) or nil
+  local function valid_side(cand)
+    if not cand or cand >= 4294967295 or cand == vertex_id then return false end
+    local sv_pos = utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(cand) or nil
+    if sv_pos and v_pos and steep_vertical(sv_pos.x - v_pos.x, (sv_pos.y or 0) - (v_pos.y or 0), sv_pos.z - v_pos.z, 1.8) then return false end
+    if nav_direct and not nav_direct(vertex_id, cand) then return false end
+    return true
+  end
+  local side_v = level.vertex_in_direction(vertex_id, dir_s, dist_s)
+  if not valid_side(side_v) then
+    side_v = level.vertex_in_direction(vertex_id, dir_s, dist_s * 0.55)
+    if not valid_side(side_v) then
+      local opp_dir = vector_rotate_y(dir, -angle)
+      side_v = level.vertex_in_direction(vertex_id, opp_dir, dist_s)
+      if not valid_side(side_v) then
+        side_v = level.vertex_in_direction(vertex_id, opp_dir, dist_s * 0.55)
+        if not valid_side(side_v) then
+          side_v = vertex_id
+        end
+      end
+    end
+  end
+  local sv_pos = (side_v == vertex_id) and v_pos or
+    (utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(side_v) or nil)
+  local vertex = d > 0 and level.vertex_in_direction(side_v, dir, d) or side_v
+  if not vertex or vertex >= 4294967295 then
+    vertex = side_v
+  elseif vertex ~= side_v then
+    local v2_pos = utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(vertex) or nil
+    if (v2_pos and sv_pos and steep_vertical(v2_pos.x - sv_pos.x, (v2_pos.y or 0) - (sv_pos.y or 0), v2_pos.z - sv_pos.z, 1.8)) or
+        (nav_direct and not nav_direct(side_v, vertex)) then
+      vertex = side_v
+    end
+  end
 
   return vertex, dir
+end
+
+local function reset_stall_diag(st)
+  if st then
+    st._diag_pos = nil
+    st._diag_t = nil
+    st._diag_wait_pos = nil
+    st._diag_wait_t = nil
+    st._diag_tgt = nil
+  end
+end
+
+LAG.emit_stall_diag = function(npc, st, squad, phase, mv, pos, tg)
+  if type(printf) == "function" then
+    local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+    local lad = lad_fn and lad_fn(npc)
+    local nid = type(npc.name) == "function" and npc:name() or (type(npc.id) == "function" and npc:id() or "?")
+    local pos_s = string.format("%.1f,%.1f,%.1f", pos.x or 0, pos.y or 0, pos.z or 0)
+    printf("[reach_diag] stall squad=%s npc=%s target=%s phase=%s mv=%s lad=%s pos=(%s)",
+      tostring(squad and squad.id or "?"),
+      tostring(nid),
+      tostring(squad and squad.assigned_target_id or "nil"),
+      tostring(phase),
+      tostring(mv),
+      tostring(lad ~= nil and lad or false),
+      pos_s)
+  end
+  st._diag_next = tg + 15000
+end
+
+local function check_commander_stall_diag(npc, st, squad, approach, dest_vid, wait_reason)
+  if not (npc and st) then return end
+  local mv = effective_movement_type(npc)
+  local pos = type(npc.position) == "function" and npc:position() or nil
+  if not pos then return end
+  local tg = type(time_global) == "function" and time_global() or 0
+  local tgt_id = squad and squad.assigned_target_id or nil
+  if st._diag_tgt ~= tgt_id then
+    st._diag_tgt = tgt_id
+    st._diag_wait_pos = nil
+    st._diag_wait_t = nil
+  end
+  local standing_or_wait = (not mv) or (mv == move.stand) or (wait_reason ~= nil)
+  if tgt_id ~= nil then
+    local wp = st._diag_wait_pos
+    if wp then
+      local wdx, wdy, wdz = (pos.x or 0) - (wp.x or 0), (pos.y or 0) - (wp.y or 0), (pos.z or 0) - (wp.z or 0)
+      if wdx * wdx + wdy * wdy + wdz * wdz >= 9.0 then
+        if standing_or_wait then
+          wp.x, wp.y, wp.z = pos.x or 0, pos.y or 0, pos.z or 0
+          st._diag_wait_t = tg
+        else
+          st._diag_wait_pos = nil
+          st._diag_wait_t = nil
+        end
+      elseif standing_or_wait and st._diag_wait_t and tg - st._diag_wait_t >= 20000 and tg >= (st._diag_next or 0) then
+        local ph = wait_reason or (approach and approach.phase) or "stand"
+        LAG.emit_stall_diag(npc, st, squad, ph, mv, pos, tg)
+        wp.x, wp.y, wp.z = pos.x or 0, pos.y or 0, pos.z or 0
+        st._diag_wait_t = tg
+      end
+    elseif standing_or_wait then
+      st._diag_wait_pos = {x = pos.x or 0, y = pos.y or 0, z = pos.z or 0}
+      st._diag_wait_t = tg
+    end
+  else
+    st._diag_wait_pos = nil
+    st._diag_wait_t = nil
+  end
+  local here_vid = type(npc.level_vertex_id) == "function" and npc:level_vertex_id() or nil
+  if not mv or mv == move.stand or (dest_vid and here_vid and here_vid == dest_vid) then
+    st._diag_pos = nil
+    st._diag_t = nil
+    return
+  end
+  local dp = st._diag_pos
+  if not dp or not st._diag_t then
+    st._diag_pos = {x = pos.x or 0, y = pos.y or 0, z = pos.z or 0}
+    st._diag_t = tg
+    return
+  end
+  local dx = (pos.x or 0) - (dp.x or 0)
+  local dy = (pos.y or 0) - (dp.y or 0)
+  local dz = (pos.z or 0) - (dp.z or 0)
+  if dx * dx + dy * dy + dz * dz >= 2.25 then
+    dp.x, dp.y, dp.z = pos.x or 0, pos.y or 0, pos.z or 0
+    st._diag_t = tg
+    return
+  end
+  if tg - st._diag_t >= 12000 and tg >= (st._diag_next or 0) then
+    LAG.emit_stall_diag(npc, st, squad, (wait_reason or (approach and approach.phase) or "march"), mv, pos, tg)
+    dp.x, dp.y, dp.z = pos.x or 0, pos.y or 0, pos.z or 0
+    st._diag_t = tg
+  end
 end
 
 class "evaluator_reached_task_location"(property_evaluator)
@@ -94,7 +1363,85 @@ function evaluator_reached_task_location:evaluate()
     if not (target) then
       return true
     end
-    return not target:am_i_reached(squad)
+    if not target:am_i_reached(squad) then
+      return true
+    end
+    if clsid and type(target.clsid) == "function" and target:clsid() == clsid.smart_terrain and
+        target.position and type(self.object.position) == "function" and
+        not (type(IsWounded) == "function" and IsWounded(self.object)) then
+      local in_combat = (type(self.object.best_enemy) == "function" and self.object:best_enemy() ~= nil) or
+        (gw_squad_combat and (
+          (type(gw_squad_combat.fighting_now) == "function" and gw_squad_combat.fighting_now(self.object)) or
+          (type(gw_squad_combat.squad_fighting) == "function" and gw_squad_combat.squad_fighting(self.object))))
+      if not in_combat then
+        local sec = type(squad.section_name) == "function" and squad:section_name()
+        local is_service_squad = (type(sec) == "string" and (
+          sec:find("_sim_squad_trader", 1, true) ~= nil or sec:find("_sim_squad_mechanic", 1, true) ~= nil or
+          sec:find("_sim_squad_barmen", 1, true) ~= nil or sec:find("_sim_squad_medik", 1, true) ~= nil or
+          sec:find("_sim_squad_medic", 1, true) ~= nil or sec:find("_sim_squad_doctor", 1, true) ~= nil or
+          sec:find("_sim_squad_explorer", 1, true) ~= nil)) or
+          (type(IsSquad) == "function" and IsSquad(squad) and
+            type(IsUniqSquadExcludeLeader) == "function" and IsUniqSquadExcludeLeader(squad)) or
+          false
+        local check_far = squad.current_action ~= 1
+        if not check_far and squad.current_action == 1 and not is_service_squad then
+          local has_job = type(target.npc_info) == "table" and target.npc_info[self.object:id()] and
+            target.npc_info[self.object:id()].job ~= nil
+          if not has_job then
+            local comm = (type(squad.get_squad_community) == "function" and squad:get_squad_community()) or squad.player_id
+            local owner = target.owning_faction
+            local contested = (squad.gw_assault_smart == target.id) or
+              (owner ~= nil and (owner == "none" or (comm ~= nil and game_relations and
+                type(game_relations.is_factions_enemies) == "function" and
+                game_relations.is_factions_enemies(owner, comm)))) or
+              (gw_squad_combat and (
+                (type(gw_squad_combat.recent_contact) == "function" and gw_squad_combat.recent_contact(squad.id)) or
+                (type(gw_squad_combat.combat_active) == "function" and gw_squad_combat.combat_active(self.object, nil, squad))))
+            if contested or squad.smart_id == target.id or squad.gw_order_target == target.id then
+              check_far = true
+            end
+          end
+        end
+        if check_far then
+          local same_level = true
+          if type(game_graph) == "function" and target.m_game_vertex_id then
+            local gvid = (type(self.object.game_vertex_id) == "function" and self.object:game_vertex_id()) or
+              se_obj.m_game_vertex_id
+            if gvid then
+              local gg = game_graph()
+              if gg and type(gg.vertex) == "function" then
+                local v_npc = gg:vertex(gvid)
+                local v_tgt = gg:vertex(target.m_game_vertex_id)
+                if v_npc and v_tgt and v_npc:level_id() ~= v_tgt:level_id() then
+                  same_level = false
+                end
+              end
+            end
+          end
+          if same_level then
+            local reach_r = math.max(tonumber(target.arrive_dist) or 26, 30)
+            local far_r = (squad.current_action == 1) and
+              ((target.props and (target.props.base or 0) > 0) and 60 or math.max(reach_r, 42)) or reach_r
+            local npos = self.object:position()
+            if npos then
+              local d2
+              if type(npos.distance_to_sqr) == "function" then
+                d2 = npos:distance_to_sqr(target.position)
+              else
+                local dx = (npos.x or 0) - (target.position.x or 0)
+                local dy = (npos.y or 0) - (target.position.y or 0)
+                local dz = (npos.z or 0) - (target.position.z or 0)
+                d2 = dx * dx + dy * dy + dz * dz
+              end
+              if d2 > far_r * far_r then
+                return true
+              end
+            end
+          end
+        end
+      end
+    end
+    return false
   end
   local smart =
     se_obj.m_smart_terrain_id and se_obj.m_smart_terrain_id ~= MAX_COUNT_ID_SIZE and
@@ -114,7 +1461,58 @@ function action_reach_task_location:__init(name, storage)
 end
 function action_reach_task_location:initialize()
   action_base.initialize(self)
+  clear_catchup_sprint(self.st)
+  reset_stall_diag(self.st)
+  LAG.reset_stall_detour(self.st)
+  LAG.reset_yield_track(self.st)
+  self.st._ny_req_at = nil
+  self.st._yield_since = nil
+  self.st._yield_cd_until = nil
 
+  local npc = self.object
+  local nid = npc and type(npc.id) == "function" and npc:id() or nil
+  if nid then
+    uncrouch_until["gp_" .. tostring(nid)] = nil
+  end
+  self.st._reach_active = true
+  local on_lad_init = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and
+    gw_squad_combat.on_ladder_now(npc) ~= nil
+  if not on_lad_init then
+    if type(npc.clear_animations) == "function" then
+      npc:clear_animations()
+    end
+    if self.st.animation then
+      if type(self.st.animation.set_state) == "function" then self.st.animation:set_state(nil, true) end
+      self.st.animation = nil
+    end
+    local sm = nid and db and db.storage and db.storage[nid] and db.storage[nid].state_mgr
+    if sm then
+      sm.combat = false
+      if type(sm.invalidate_caches) == "function" then
+        sm:invalidate_caches()
+      else
+        if sm._idle_eval then sm._idle_eval._idle_combat_ttl = nil end
+        sm.__animstate_eval_ttl = nil
+        if sm._end_eval then sm._end_eval._end_ttl = nil end
+        if sm._movement_eval then sm._movement_eval._movement_ttl = nil end
+        if sm.__eval_cache then sm.__eval_cache = {} end
+        if sm.__api_cache then sm.__api_cache = {} end
+      end
+      if type(sm.set_state) == "function" then
+        sm:set_state("idle", nil, nil, nil, {fast_set = true})
+      end
+      if sm.animation then
+        if type(sm.animation.set_state) == "function" then sm.animation:set_state(nil, true) end
+        if type(sm.animation.set_control) == "function" then sm.animation:set_control() end
+      end
+      if sm.animstate then
+        if type(sm.animstate.set_state) == "function" then sm.animstate:set_state(nil, true) end
+        if type(sm.animstate.set_control) == "function" then sm.animstate:set_control() end
+      end
+    end
+  end
+
+  self.object:set_desired_position()
   self.object:set_desired_direction()
   self.object:inactualize_patrol_path()
   self.object:set_body_state(move.standing)
@@ -125,6 +1523,8 @@ function action_reach_task_location:initialize()
   self.object:set_path_type(game_object.game_path)
   self.object:set_sight(look.path_dir, nil, 0)
 
+  self.st._reloading_march = nil
+  self.st._wpn_maint_at = nil
   local best_weapon = self.object:best_weapon()
   if (best_weapon) then
     self.object:set_item(object.idle, best_weapon)
@@ -133,6 +1533,7 @@ end
 
 function action_reach_task_location:execute()
   action_base.execute(self)
+  self.st._reach_active = true
 
   local sim = alife()
   local se_obj = sim:object(self.object:id())
@@ -143,20 +1544,90 @@ function action_reach_task_location:execute()
   local squad = se_obj.group_id and se_obj.group_id ~= MAX_COUNT_ID_SIZE and sim:object(se_obj.group_id)
 
   if (squad) then
+    local npc = self.object
+    local alerted = gw_squad_combat.combat_active(npc, nil, squad) and character_community(npc) ~= "zombied" and
+      not npc:is_talking() and not xr_conditions.surge_started()
+    local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+    local on_lad_exec = lad_fn and lad_fn(npc) ~= nil or false
+    if alerted and not squad.assigned_target_id and not on_lad_exec then
+      if self.st.animation then
+        self.st.animation:set_state(nil, true)
+        self.st.animation = nil
+      end
+      self.st.timer, self.st.lvid = nil, nil
+      self.st._post_alert_desync = true
+      clear_catchup_sprint(self.st)
+      npc:set_movement_type(move.stand)
+      npc:set_mental_state(anim.danger)
+      npc:set_body_state(move.crouch)
+      maintain_march_weapon(npc, self.st, alerted)
+      return
+    end
+    self.st._lag_slow = false
+    self.st._catchup_sprint = false
+    self.st._approach_catchup = false
     if
       (squad:commander_id() == self.object:id() or
         not (db.storage[squad:commander_id()] and db.storage[squad:commander_id()].object))
      then
+      self.st.want_crouch = false
       self:commander_execute(squad)
     else
+      self.st.want_crouch = false
       self:soldier_execute(squad)
     end
+    if alerted then
+      local tmv = type(npc.target_movement_type) == "function" and npc:target_movement_type() or nil
+      if effective_movement_type(npc) == move.stand or tmv == move.stand then
+        npc:set_mental_state(anim.danger)
+      elseif self.st._catchup_sprint then
+        npc:set_body_state(move.standing)
+        npc:set_movement_type(move.run)
+        npc:set_mental_state(anim.panic)
+      elseif self.st._lag_slow then
+        npc:set_body_state(move.standing)
+        npc:set_movement_type(move.walk)
+        npc:set_mental_state(anim.danger)
+      else
+        attack_pace(npc, self.st.want_crouch == true, squad, true)
+      end
+    end
+    maintain_march_weapon(npc, self.st, alerted)
   else
     self:single_execute(se_obj)
+    maintain_march_weapon(self.object, self.st, false)
   end
 end
 
 function action_reach_task_location:finalize()
+  self.st._reach_active = nil
+  local fin_nid = self.object and type(self.object.id) == "function" and self.object:id() or nil
+  if fin_nid then
+    uncrouch_until["gp_" .. tostring(fin_nid)] = nil
+  end
+  self.st.march_slot_vid = nil
+  self.st.want_crouch = nil
+  self.st._lag_slow = nil
+  self.st._catchup_run = nil
+  self.st._catchup_sprint = nil
+  self.st._approach_catchup = nil
+  self.st._reloading_march = nil
+  self.st._wpn_maint_at = nil
+  self.st._reload_cmd_at = nil
+  self.st._equip_cmd_at = nil
+  self.st._post_alert_desync = nil
+  self.st._diag_pos = nil
+  self.st._diag_t = nil
+  self.st._diag_next = nil
+  self.st._diag_wait_pos = nil
+  self.st._diag_wait_t = nil
+  self.st._diag_tgt = nil
+  LAG.reset_stall_detour(self.st)
+  LAG.reset_yield_track(self.st)
+  self.st._ny_req_at = nil
+  self.st._yield_since = nil
+  self.st._yield_cd_until = nil
+  clear_catchup_sprint(self.st)
   self.object:set_movement_selection_type(game_object.alifeMovementTypeRandom)
   if (self.st.animation) then
     self.st.animation:set_state(nil, true)
@@ -168,6 +1639,7 @@ end
 function action_reach_task_location:single_execute(se_obj)
   local npc = self.object
 
+  npc:set_body_state(move.standing)
   npc:set_mental_state(anim.free)
   npc:set_movement_type(move.walk)
 
@@ -180,30 +1652,73 @@ function action_reach_task_location:single_execute(se_obj)
   end
 
   npc:set_sight(look.path_dir, nil, 0)
-  local pos, lv_id, gv_id = smart:get_location()
-  if (npc:game_vertex_id() ~= gv_id) then
-    npc:set_path_type(game_object.game_path)
-    npc:set_dest_game_vertex_id(gv_id)
-  else
-    npc:set_path_type(game_object.level_path)
-    utils.send_to_nearest_accessible_vertex(npc, lv_id, "xr_reach_task:3")
-    npc:set_desired_position(pos)
-  end
+  set_task_destination(npc, smart, "xr_reach_task:3")
 end
 
 function action_reach_task_location:fake_target(squad)
-  if (self.st.timer and time_global() < self.st.timer) then
+  clear_catchup_sprint(self.st)
+  reset_stall_diag(self.st)
+  LAG.reset_stall_detour(self.st)
+  LAG.reset_yield_track(self.st)
+  self.st._yield_since = nil
+  local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+  local on_lad_ft = lad_fn and lad_fn(self.object) ~= nil or false
+  if self.st._post_alert_desync and not on_lad_ft then
+    self.st._post_alert_desync = nil
+    self.st.lvid = nil
+    self.st.timer = time_global() + 1500 + (self.object:id() % 11) * 900
+    self.object:set_movement_type(move.stand)
+    return
+  end
+  if not on_lad_ft and (self.st.timer and time_global() < self.st.timer) then
     return
   end
   self.st.timer = nil
 
   local npc = self.object
+  if not on_lad_ft and squad and type(squad.commander_id) == "function" and squad:commander_id() ~= npc:id() then
+    local cid = squad:commander_id()
+    local commander = (db.storage[cid] and db.storage[cid].object) or
+      (type(level) == "table" and type(level.object_by_id) == "function" and level.object_by_id(cid))
+    local npos, cpos = commander and npc:position(), commander and commander:position()
+    if npos and cpos and math.abs((npos.y or 0) - (cpos.y or 0)) <= 2.3 and npos:distance_to_sqr(cpos) <= 14 ^ 2 then
+      self.st.lvid = nil
+      npc:set_movement_type(move.stand)
+      if type(npc.set_dest_level_vertex_id) == "function" and type(npc.level_vertex_id) == "function" then
+        npc:set_dest_level_vertex_id(npc:level_vertex_id())
+      end
+      local bw = npc:best_weapon()
+      local active = type(npc.active_item) == "function" and npc:active_item() or nil
+      local aws = active and type(active.get_state) == "function" and active:get_state() or nil
+      if bw and IsWeapon(bw) and aws ~= 2 and aws ~= 3 and aws ~= 14 then
+        npc:set_item(object.idle, bw)
+      end
+      if not (state_mgr_weapon and state_mgr_weapon.weapon_locked and state_mgr_weapon.weapon_locked(npc)) then
+        if state_mgr_animation and type(state_mgr_animation.animation) == "function" then
+          self.st.animation =
+            self.st.animation or
+            state_mgr_animation.animation(npc, {animstate = {states = {anim_marker = nil}}}, "state_mgr_animation_list")
+          local anims = ((type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.character_community) == "function" and npc:character_community() == "zombied")
+            and {"idle"} or {"idle", "idle_chasovoy", "caution"}
+          local state = anims[((npc:id() + math.floor(time_global() / 1000)) % #anims) + 1]
+          self.st.animation:set_state(nil, true)
+          self.st.animation:set_control()
+          self.st.animation:set_state(state)
+          self.st.animation:set_control()
+        end
+      end
+      self.st.timer = time_global() + 16000 + (npc:id() % 7) * 2300
+      return
+    end
+  end
+
+  npc:set_desired_position()
   if (npc:path_type() ~= game_object.level_path) then
     npc:set_path_type(game_object.level_path)
   end
 
   if not (self.st.lvid) then
-    local new_vid = alun_utils.find_random_cover(npc, npc:position(), 1, 15)
+    local new_vid = alun_utils.find_random_cover(npc, npc:position(), 5, 14)
     if (new_vid) then
       npc:clear_animations()
       npc:set_body_state(move.standing)
@@ -220,7 +1735,9 @@ function action_reach_task_location:fake_target(squad)
   end
 
   local bw = npc:best_weapon()
-  if (bw and IsWeapon(bw)) then
+  local active = type(npc.active_item) == "function" and npc:active_item() or nil
+  local aws = active and type(active.get_state) == "function" and active:get_state() or nil
+  if (bw and IsWeapon(bw)) and aws ~= 2 and aws ~= 3 and aws ~= 14 then
     npc:set_item(object.idle, bw)
   end
 
@@ -234,7 +1751,8 @@ function action_reach_task_location:fake_target(squad)
     self.st.animation or
     state_mgr_animation.animation(npc, {animstate = {states = {anim_marker = nil}}}, "state_mgr_animation_list")
 
-  local anims = {"idle", "hide", "idle_chasovoy", "caution"}
+  local anims = ((type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.character_community) == "function" and npc:character_community() == "zombied")
+    and {"idle"} or {"idle", "hide", "idle_chasovoy", "caution"}
   local state = anims[math.random(#anims)]
 
   self.st.animation:set_state(nil, true)
@@ -250,8 +1768,13 @@ end
 
 function action_reach_task_location:commander_execute(squad)
   local npc = self.object
+  self.st._lag_slow = false
 
   if (npc:is_talking()) then
+    reset_stall_diag(self.st)
+    LAG.reset_stall_detour(self.st)
+    LAG.reset_yield_track(self.st)
+    self.st._yield_since = nil
     npc:set_movement_type(move.stand)
     return
   end
@@ -260,30 +1783,72 @@ function action_reach_task_location:commander_execute(squad)
     return self:fake_target(squad) -- this is for squads who can't find open smart
   end
 
-  local squad_target = simulation_objects.get_sim_obj_registry().objects[squad.assigned_target_id]
-  if squad_target == nil and squad:get_script_target() ~= nil then
-    squad_target = alife_object(squad.assigned_target_id)
-  end
+  local squad_target = resolve_assigned_target(squad)
 
   if (squad_target == nil) then
+    reset_stall_diag(self.st)
+    LAG.reset_stall_detour(self.st)
+    LAG.reset_yield_track(self.st)
+    self.st._yield_since = nil
     npc:set_movement_type(move.stand)
     return
   end
 
-  npc:set_sight(look.path_dir, nil, 0)
-
-  local pos, lv_id, gv_id = squad_target:get_location()
-  if npc:game_vertex_id() ~= gv_id then
-    npc:set_path_type(game_object.game_path)
-    npc:set_dest_game_vertex_id(gv_id)
-  else
+  local tg = time_global()
+  local player_ordered = (squad.gw_order_target ~= nil and squad_target.id ~= nil and squad.gw_order_target == squad_target.id) or false
+  local friendly_reinf = reinforcing_target(squad, squad_target)
+  local rush_to_target = friendly_reinf
+  local human = character_community(npc) ~= "zombied"
+  local surge = human and xr_conditions.surge_started()
+  local approach = human and not surge and not rush_to_target and gw_squad_combat.approach_commander(squad, npc, squad_target)
+  local yield_vid = not surge and LAG.check_yield(npc, self.st, tg, true) or nil
+  if yield_vid then
+    self.st._stall_detour_pos = nil
+    self.st._stall_detour_at = nil
+    apply_wait_or_yield_vid(npc, yield_vid, move.walk, self.st)
+    npc:set_mental_state(human and anim.danger or anim.free)
+    check_commander_stall_diag(npc, self.st, squad, approach, yield_vid, "yield")
+    return
+  end
+  local waypoint = approach and approach.phase == "gather" and approach.vid or nil
+  local sent_wp, nav_wp, ladder_waiting
+  if waypoint then
+    local wait_wp, _, lad_blk_wp = check_ladder_pass(npc, waypoint, tg)
+    if not wait_wp and lad_blk_wp then
+      local here_wp = type(npc.level_vertex_id) == "function" and npc:level_vertex_id() or nil
+      if here_wp and here_wp < INVALID_LVID then
+        wait_wp = here_wp
+      end
+    end
+    if wait_wp then
+      self.st._stall_detour_pos = nil
+      self.st._stall_detour_at = nil
+      apply_wait_or_yield_vid(npc, wait_wp, move.walk, self.st)
+      check_commander_stall_diag(npc, self.st, squad, approach, wait_wp, "ladder_wait")
+      return
+    end
+    -- The detail path must end at this waypoint, without the base marker
+    -- left over as an exact position from a different level vertex.
+    npc:set_desired_position()
     npc:set_path_type(game_object.level_path)
-    utils.send_to_nearest_accessible_vertex(npc, lv_id, "xr_reach_task:2")
-    npc:set_desired_position(pos)
+    nav_wp = LAG.steer_open(npc, waypoint, tg)
+    sent_wp = utils.send_to_nearest_accessible_vertex(npc, nav_wp, "xr_reach_task:approach")
+  else
+    sent_wp, ladder_waiting = set_task_destination(npc, squad_target, "xr_reach_task:2")
+  end
+  aim_along_march(npc, sent_wp or waypoint)
+  if ladder_waiting then
+    self.st._stall_detour_pos = nil
+    self.st._stall_detour_at = nil
+    npc:set_body_state(move.standing)
+    npc:set_mental_state(human and anim.danger or anim.free)
+    LAG.reset_yield_track(self.st)
+    check_commander_stall_diag(npc, self.st, squad, approach, sent_wp or waypoint, "ladder_wait")
+    return
   end
 
-  if (character_community(npc) ~= "zombied") then
-    if (xr_conditions.surge_started()) then
+  if human then
+    if surge then
       if not (db.storage[npc:id()].surge_timer) then
         db.storage[npc:id()].surge_timer = time_global() + math.random(3000, 10000)
       end
@@ -293,42 +1858,119 @@ function action_reach_task_location:commander_execute(squad)
         npc:set_mental_state(anim.danger)
       end
       npc:set_movement_type(move.run)
+      LAG.request_yield(npc, self.st, sent_wp or waypoint, tg)
+      check_commander_stall_diag(npc, self.st, squad, approach, sent_wp or waypoint)
       return
     else
       db.storage[npc:id()].surge_timer = nil
     end
 
-    local rush_to_target
+    -- точка с врагом рядом (gw_squad_combat): сначала собрать отряд, потом атаковать
+    if (approach) then
+      local lad_c = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now(npc) ~= nil
+      npc:set_mental_state(anim.danger)
+      if (approach.phase == "gather") then
+        if not lad_c and (npc:level_vertex_id() == waypoint or (nav_wp == waypoint and npc:level_vertex_id() == sent_wp)) then
+          npc:set_movement_type(move.stand)
+          npc:set_body_state(move.crouch)
+          npc:set_sight(look.direction, approach.dir)
+        else
+          attack_pace(npc, false, squad, true)
+          local lag_g, _, ft_g = march_lag(squad, npc, approach)
+          if lag_g == "stand" and not lad_c then
+            self.st._lag_slow = true
+            npc:set_body_state(move.standing)
+            npc:set_movement_type(move.stand)
+          elseif (lag_g == "walk" and not (player_ordered and not ft_g and
+              not (lag_state[squad.id] and lag_state[squad.id].max_d2 and lag_state[squad.id].max_d2 > 45 ^ 2))) or
+              (lag_g == "stand" and lad_c) then
+            self.st._lag_slow = true
+            npc:set_body_state(move.standing)
+            npc:set_movement_type(move.walk)
+          end
+        end
+      else
+        if approach.crouch and not lad_c then self.st.want_crouch = true end
+        attack_pace(npc, approach.crouch and not lad_c, squad, true)
+        local lag, _, fighting_tail = march_lag(squad, npc, approach)
+        if lag == "stand" and not lad_c then
+          self.st._lag_slow = true
+          npc:set_body_state(move.standing)
+          npc:set_movement_type(move.stand)
+        elseif (lag == "walk" and not (player_ordered and not fighting_tail and
+            not (lag_state[squad.id] and lag_state[squad.id].max_d2 and lag_state[squad.id].max_d2 > 45 ^ 2))) or
+            (lag == "stand" and lad_c) then
+          self.st._lag_slow = true
+          npc:set_body_state(move.standing)
+          npc:set_movement_type(move.walk)
+        end
+      end
+      LAG.request_yield(npc, self.st, sent_wp or waypoint, tg)
+      LAG.check_stall_detour(npc, self.st, squad, sent_wp or waypoint, tg)
+      check_commander_stall_diag(npc, self.st, squad, approach, sent_wp or waypoint)
+      return
+    end
+
     if (squad_target:clsid() == clsid.online_offline_group_s) then
       rush_to_target = true
-    elseif
-      (squad_target:clsid() == clsid.smart_terrain and SIMBOARD.smarts[squad_target.id] and
-        SIMBOARD.smarts[squad_target.id].population > 0)
-     then
-      if
-        (squad.player_id == "dolg" and squad_target.props and squad_target.props.freedom > 0) or
-          (squad.player_id == "freedom" and squad_target.props and squad_target.props.dolg > 0)
-       then
-        rush_to_target = true
-      end
     end
   end
 
-  if squad.rush_to_target ~= nil then
-    rush_to_target = squad.rush_to_target
+  local known_non_hostile = friendly_reinf or (IsSmart(squad_target) and LAG.is_non_hostile_smart(squad, npc, squad_target)) or false
+
+  if not IsSmart(squad_target) and squad.rush_to_target == true then
+    rush_to_target = true
+  elseif IsSmart(squad_target) and known_non_hostile and (squad.rush_to_target == true or player_ordered) then
+    rush_to_target = true
   end
 
-  if (rush_to_target) then
+  npc:set_body_state(move.standing)
+  if (rush_to_target and human) then
     npc:set_movement_type(move.run)
     if (squad_target.position:distance_to_sqr(npc:position()) <= 10000) then
       npc:set_mental_state(anim.danger)
     else
       npc:set_mental_state(anim.free)
     end
+  elseif human then
+    attack_pace(npc, false, squad)
   else
     npc:set_movement_type(move.walk)
     npc:set_mental_state(anim.free)
   end
+
+  local evade = human and gw_squad_combat and gw_squad_combat.march_evade_info and
+    gw_squad_combat.march_evade_info(squad, time_global())
+  -- отряд недавно воевал (gw_squad_combat): дальше идти начеку, с оружием наготове
+  if human and evade then
+    attack_pace(npc, evade.strong == true, squad, true)
+  elseif human and (gw_squad_combat.recent_contact(squad.id)) then
+    npc:set_mental_state(anim.danger)
+  end
+
+  -- кто-то из отряда далеко позади: шагом или остановкой перед боем, пока он догоняет спринтом
+  if human then
+    local on_lad = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now(npc) ~= nil
+    local lag, wide_gap, fighting_tail = march_lag(squad, npc)
+    local has_tail = fighting_tail or (type(evade) == "table" and evade.has_fighting_tail == true)
+    local non_hostile_rush = rush_to_target and IsSmart(squad_target) and known_non_hostile
+    if lag == "stand" and not on_lad and not non_hostile_rush then
+      self.st._lag_slow = true
+      npc:set_body_state(move.standing)
+      npc:set_movement_type(move.stand)
+    elseif (lag == "walk" or (lag == "stand" and on_lad)) and (not evade or has_tail or wide_gap) and
+        not (non_hostile_rush and not has_tail) and
+        not (player_ordered and not has_tail and not (lag == "stand" and on_lad) and
+          not (lag_state[squad.id] and lag_state[squad.id].max_d2 and lag_state[squad.id].max_d2 > 65 ^ 2)) and
+        not (rush_to_target and not has_tail and not wide_gap) then
+      self.st._lag_slow = true
+      npc:set_mental_state(anim.danger)
+      npc:set_movement_type(move.walk)
+    end
+  end
+  LAG.request_yield(npc, self.st, sent_wp or waypoint, tg)
+  LAG.check_stall_detour(npc, self.st, squad, sent_wp or waypoint, tg)
+  check_commander_stall_diag(npc, self.st, squad, approach, sent_wp or waypoint)
 end
 
 function action_reach_task_location:soldier_execute(squad)
@@ -337,47 +1979,257 @@ function action_reach_task_location:soldier_execute(squad)
   end
 
   local npc = self.object
+  local human = (type(IsStalker) ~= "function" or IsStalker(npc)) and (type(npc.character_community) ~= "function" or npc:character_community() ~= "zombied")
 
   local commander =
     db.storage[squad:commander_id()] and db.storage[squad:commander_id()].object or
     level.object_by_id(squad:commander_id())
   if not (commander) then
+    clear_catchup_sprint(self.st)
     npc:set_movement_type(move.stand)
     return
   end
 
-  if (commander:movement_type() == move.stand) then
+  local tg = time_global()
+  local yield_vid = LAG.check_yield(npc, self.st, tg, false)
+  if yield_vid then
+    apply_wait_or_yield_vid(npc, yield_vid, move.walk, self.st)
+    return
+  end
+  local cmd_mv = effective_movement_type(commander)
+  local cmd_halted = (cmd_mv == move.stand)
+
+  -- сбор перед атакой и атака цепью (gw_squad_combat): своё место слева или справа от командира
+  local assigned = resolve_assigned_target(squad)
+  local slot, approach
+  if human and not reinforcing_target(squad, assigned) then slot, approach = gw_squad_combat.approach_slot(squad, npc, commander) end
+  if (slot) then
+    self.st.march_slot_vid = nil
+    self.st._catchup_run = nil
+    npc:set_desired_position()
+    npc:set_path_type(game_object.level_path)
+    local raw_dist = utils.level_vertex_position(slot):distance_to(npc:position())
+    local dest_slot = slot
+    local wait_slot, _, lad_blk_slot = check_ladder_pass(npc, dest_slot, tg)
+    if not wait_slot and lad_blk_slot then
+      local here_slot = type(npc.level_vertex_id) == "function" and npc:level_vertex_id() or nil
+      if here_slot and here_slot < INVALID_LVID then
+        wait_slot = here_slot
+      end
+    end
+    if wait_slot then
+      apply_wait_or_yield_vid(npc, wait_slot, move.walk, self.st)
+      return
+    end
+    local nav_slot = LAG.steer_open(npc, dest_slot, tg)
+    dest_slot = utils.send_to_nearest_accessible_vertex(npc, nav_slot, "xr_reach_task:slot")
+    npc:set_mental_state(anim.danger)
+    local dist = dest_slot and utils.level_vertex_position(dest_slot):distance_to(npc:position()) or 0
+    local catch_dist = math.max(dist, raw_dist)
+    local cmd_dist = vec_dist(commander:position(), npc:position())
+    local approach_sprint_dist = (cmd_dist > LAG.min) and cmd_dist or math.min(catch_dist, cmd_dist)
+    local lad_s = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now(npc) ~= nil
+    if (dist > 3 or raw_dist > 3 or lad_s) then
+      local cr = (not lad_s) and approach.phase ~= "gather" and approach.crouch and catch_dist <= 10
+      if cr then self.st.want_crouch = true end
+      attack_pace(npc, cr, squad, true)
+      -- к месту сбора или при сильном отставании от командира боец догоняет строй спринтом
+      if human and update_catchup_sprint(self.st, human, approach_sprint_dist, cmd_dist, tg) then
+        self.st._catchup_sprint = true
+        self.st._approach_catchup = true
+        npc:set_body_state(move.standing)
+        npc:set_mental_state(anim.panic)
+      end
+      aim_along_march(npc, dest_slot)
+      if cmd_dist > 2.6 or lad_s then
+        LAG.request_yield(npc, self.st, dest_slot, tg)
+      else
+        LAG.reset_yield_track(self.st)
+      end
+    elseif (approach.phase == "gather" and not approach.en_route) then
+      clear_catchup_sprint(self.st)
+      LAG.reset_yield_track(self.st)
+      npc:set_movement_type(move.stand)
+      npc:set_mental_state(anim.danger)
+      npc:set_body_state(move.crouch)
+      npc:set_sight(look.direction, approach.dir)
+    else
+      local npos, cpos = npc:position(), commander:position()
+      local cmd_dist_sqr = npos and cpos and (npos.distance_to_sqr and npos:distance_to_sqr(cpos) or
+        ((npos.x - cpos.x)^2 + (npos.y - cpos.y)^2 + (npos.z - cpos.z)^2)) or 0
+      if cmd_halted and cmd_dist_sqr <= LAG.stand ^ 2 then
+        clear_catchup_sprint(self.st)
+        LAG.reset_yield_track(self.st)
+        npc:set_movement_type(move.stand)
+        npc:set_sight(look.direction, approach.dir)
+      else
+        clear_catchup_sprint(self.st)
+        if approach.crouch then self.st.want_crouch = true end
+        attack_pace(npc, approach.crouch, squad, true)
+        npc:set_sight(look.direction, approach.dir)
+        if cmd_dist > 2.6 or lad_s then
+          LAG.request_yield(npc, self.st, dest_slot, tg)
+        else
+          LAG.reset_yield_track(self.st)
+        end
+      end
+    end
+    return
+  end
+
+  local lad_sol = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now(npc) ~= nil
+  -- командир стоит - встаёт и боец, но только рядом с ним (и на том же этаже), если не стоит сам на лестнице/в проходе
+  if (cmd_halted and not lad_sol and not is_bottleneck(npc:level_vertex_id()) and
+      not steep_vertical(commander:position().x - npc:position().x, commander:position().y - npc:position().y, commander:position().z - npc:position().z, 2.3) and
+      commander:position():distance_to_sqr(npc:position()) <= LAG.stand ^ 2) then
+    self.st.march_slot_vid = nil
+    self.st._catchup_run = nil
+    clear_catchup_sprint(self.st)
+    LAG.reset_yield_track(self.st)
     npc:set_movement_type(move.stand)
     return
   end
 
-  local squad_target = simulation_objects.get_sim_obj_registry().objects[squad.assigned_target_id]
-  if squad_target == nil and squad:get_script_target() ~= nil then
-    squad_target = alife_object(squad.assigned_target_id)
-  end
+  local cmd_moving = not cmd_halted
+  local lvid, desired_direction = get_npc_command(npc, cmd_moving)
 
-  local lvid, desired_direction = get_npc_command(npc)
-
-  if desired_direction and not utils.vector_cmp(desired_direction, vector():set(0, 0, 0)) then
+  if cmd_moving then
+    npc:set_desired_direction()
+  elseif desired_direction and not utils.vector_cmp(desired_direction, vector():set(0, 0, 0)) then
     desired_direction:normalize()
     npc:set_desired_direction(desired_direction)
   end
 
   npc:set_path_type(game_object.level_path)
+  npc:set_desired_position()
 
-  lvid = utils.send_to_nearest_accessible_vertex(npc, lvid, "xr_reach_task")
-
-  if (lvid and utils.level_vertex_position(lvid):distance_to(npc:position()) > 5) then
-    npc:set_movement_type(move.run)
+  local npos = npc:position()
+  local raw_gap = lvid and utils.level_vertex_position(lvid):distance_to(npos) or 0
+  local cmd_dist = vec_dist(commander:position(), npos)
+  if cmd_moving and raw_gap <= 25 and lvid and lvid < INVALID_LVID and lvid ~= npc:level_vertex_id() then
+    local cur_ms = self.st.march_slot_vid
+    local keep_ms = false
+    if cur_ms and cur_ms < INVALID_LVID and cur_ms ~= npc:level_vertex_id() and npc:accessible(cur_ms) then
+      local mpos = utils.level_vertex_position(cur_ms)
+      local lpos = utils.level_vertex_position(lvid)
+      local shift_cap = (cmd_mv == move.run or (type(npc.movement_type) == "function" and npc:movement_type() == move.run)) and 42.25 or 20.25
+      if mpos and mpos.x and lpos and lpos.x and npos and npos.x and
+          not steep_vertical(lpos.x - mpos.x, (lpos.y or 0) - (mpos.y or 0), lpos.z - mpos.z, 2.0) and
+          ((npos.x - mpos.x) ^ 2 + ((npos.y or 0) - (mpos.y or 0)) ^ 2 + (npos.z - mpos.z) ^ 2) > 6.25 and
+          ((lpos.x - mpos.x) ^ 2 + (lpos.z - mpos.z) ^ 2) <= shift_cap then
+        keep_ms = true
+      end
+    end
+    if not keep_ms then
+      self.st.march_slot_vid = lvid
+    end
+    lvid = self.st.march_slot_vid
   else
-    npc:set_movement_type(commander:movement_type())
-    npc:set_mental_state(commander:mental_state())
+    self.st.march_slot_vid = nil
+  end
+  local gap = lvid and utils.level_vertex_position(lvid):distance_to(npos) or 0
+  local sprint_dist = (cmd_dist > LAG.min and gap > 0.5) and cmd_dist or
+    ((cmd_moving or cmd_dist <= LAG.sprint_exit) and math.min(gap, cmd_dist) or gap)
+
+  local wait_lvid, _, lad_blk_mv = check_ladder_pass(npc, lvid, tg)
+  if not wait_lvid and lad_blk_mv then
+    local here_mv = type(npc.level_vertex_id) == "function" and npc:level_vertex_id() or nil
+    if here_mv and here_mv < INVALID_LVID then
+      wait_lvid = here_mv
+    end
+  end
+  if wait_lvid then
+    apply_wait_or_yield_vid(npc, wait_lvid, move.walk, self.st)
+    return
+  end
+  local nav_lvid = LAG.steer_open(npc, lvid, tg)
+  utils.send_to_nearest_accessible_vertex(npc, nav_lvid, "xr_reach_task")
+
+  local cpos_sol = commander:position()
+  local allow_sol_req = cmd_dist > 2.6 or lad_sol or
+    (cpos_sol and npos and steep_vertical((cpos_sol.x or 0) - (npos.x or 0), (cpos_sol.y or 0) - (npos.y or 0), (cpos_sol.z or 0) - (npos.z or 0), 1.5))
+
+  local evade = human and gw_squad_combat and gw_squad_combat.march_evade_info and
+    gw_squad_combat.march_evade_info(squad, time_global())
+  if human and evade then
+    attack_pace(npc, evade.strong == true and (npc:id() % 2 == 0), squad, true)
+    if human and update_catchup_sprint(self.st, human, sprint_dist, cmd_dist, tg) then
+      self.st._catchup_sprint = true
+      npc:set_body_state(move.standing)
+      npc:set_mental_state(anim.panic)
+    end
+    aim_along_march(npc, nav_lvid)
+    if allow_sol_req then
+      LAG.request_yield(npc, self.st, nav_lvid, tg)
+    else
+      LAG.reset_yield_track(self.st)
+    end
+    return
+  end
+
+  npc:set_body_state(move.standing)
+  npc:set_mental_state(human and commander:mental_state() or anim.free)
+  local catch_dist = (cmd_dist > LAG.min and gap > 0.5) and cmd_dist or (cmd_moving and math.min(gap, cmd_dist) or gap)
+  local mv
+  if human then
+    if cmd_mv == move.run then
+      self.st._catchup_run = nil
+      mv = move.run
+    elseif cmd_mv == move.stand then
+      self.st._catchup_run = nil
+      mv = (catch_dist > 5) and move.run or ((catch_dist > 2.5) and move.walk or move.stand)
+    else
+      if self.st._catchup_run then
+        if catch_dist <= 4.0 then
+          self.st._catchup_run = nil
+        end
+      elseif catch_dist > 6.5 then
+        self.st._catchup_run = true
+      end
+      mv = self.st._catchup_run and move.run or cmd_mv
+    end
+  else
+    self.st._catchup_run = nil
+    mv = (catch_dist > 2.5 and move.walk) or (cmd_mv == move.stand and move.stand or move.walk)
+  end
+  if lad_sol and mv == move.stand then
+    mv = move.walk
+  end
+  npc:set_movement_type(mv)
+  if mv ~= move.stand then
+    aim_along_march(npc, nav_lvid)
+    if allow_sol_req then
+      LAG.request_yield(npc, self.st, nav_lvid, tg)
+    else
+      LAG.reset_yield_track(self.st)
+    end
+  else
+    LAG.reset_yield_track(self.st)
+  end
+
+  if human and update_catchup_sprint(self.st, human, sprint_dist, cmd_dist, tg) then
+    -- далеко отстал: спринтом, пока не догонит
+    self.st._catchup_sprint = true
+    npc:set_mental_state(anim.panic)
+  elseif human and (gw_squad_combat.recent_contact(squad.id)) then
+    -- отряд недавно воевал (gw_squad_combat): начеку и тот, кто догоняет строй
+    npc:set_mental_state(anim.danger)
   end
 end
 
 function action_reach_task_location:death_callback(npc)
+  if npc then
+    local nid = npc:id()
+    uncrouch_until[nid] = nil
+    uncrouch_until["gp_" .. tostring(nid)] = nil
+  end
 end
 function action_reach_task_location:net_destroy(npc)
+  if npc then
+    local nid = npc:id()
+    uncrouch_until[nid] = nil
+    uncrouch_until["gp_" .. tostring(nid)] = nil
+  end
 end
 --------------------------------------------------------------------------------------------------------------
 function setup_generic_scheme(npc, ini, scheme, section, stype, temp)

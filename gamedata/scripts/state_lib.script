@@ -974,6 +974,15 @@ states = {
     animstate = nil,
     animation = "wounded_zombie"
   },
+  wounded_zombie_rise = {
+    weapon = "none",
+    movement = move.stand,
+    mental = anim.danger,
+    bodystate = move.crouch,
+    direction = look.cur_dir,
+    animstate = nil,
+    animation = "wounded_zombie_rise"
+  },
   trans_0 = {
     weapon = "strapped",
     movement = move.stand,
