@@ -1,0 +1,1712 @@
+--[[
+  gw_zombied.script
+  Horde dynamics and 3-stage post-mortem raising for the zombied faction:
+  - Stage 1 (dormant corpse + 3-7 s post-proximity incubation): non-headshot, non-protected
+    stalker corpses are tracked (up to 48 entries, 210 s TTL) and roll ONCE (75% online) only when
+    a living, non-rising, non-wounded zombied is within 8 m horizontally, |dy| <= 2.5 m, and
+    unobstructed by solid walls, with an eligible same-level regular zombied squad available.
+    Offline kills still roll at 12% into the winning zombied squad (up to 6 members).
+  - Stage 2 (turning on ground, 4.5-7 s): newly risen zombied spawns downed (`wounded_zombie`, 0.38 HP)
+    and pulses visual/acoustic awareness after 2.2 s and every 4 s so nearby defenders can finish it,
+    while pinned or far/occluded defenders can miss it.
+  - Stage 3 (standing up, 2.4 s): transitions smoothly via `wounded_to_idle_0` (0.56 HP) with wider visibility.
+  - Stage 4 (combat-ready): completes turning (0.72 HP), alerts horde, no extra Second Wind.
+]]
+
+ONLINE_RAISE_CHANCE      = 75
+OFFLINE_RAISE_CHANCE     = 12
+PSI_AURA_RADIUS          = 8
+PSI_AURA_RADIUS_SQ       = PSI_AURA_RADIUS * PSI_AURA_RADIUS
+PSI_AURA_MAX_DY          = 2.5
+SQUAD_SEARCH_RADIUS_SQ   = 60 * 60
+MIN_RAISE_DELAY_MS       = 3000
+MAX_RAISE_DELAY_MS       = 7000
+WAVE_STAGGER_STEP_MS     = 1500
+WAVE_STAGGER_MAX_MS      = 4500
+DORMANT_CORPSE_TTL_MS    = 210000
+MAX_DORMANT_CORPSES      = 48
+DORMANT_SCAN_INTERVAL_MS = 500
+MIN_TURN_MS              = 4500
+MAX_TURN_MS              = 7000
+STANDUP_MS               = 2400
+RISING_FIRST_PULSE_MS    = 2200
+RISING_PULSE_INTERVAL_MS = 4000
+RISING_HP                = 0.38
+STANDUP_HP               = 0.56
+RISEN_HP                 = 0.72
+LIVING_SEE_DIST          = 17
+LIVING_SEE_STANDUP_DIST  = 22
+LIVING_HEAR_DIST         = 6.5
+LIVING_HEAR_STANDUP_DIST = 10
+LIVING_MUFFLED_DIST      = 3.0
+LIVING_MAX_DY            = 4.5
+MAX_ZOMBIED_SQUAD_SIZE   = 8
+OFFLINE_MAX_ZOMBIED_SQUAD_SIZE = 6
+MAX_RAISED_PER_LEVEL     = 22
+MIN_FREE_IDS             = 120
+SEARCH_DEFER_DIST_SQ     = 4.5 * 4.5
+SEARCH_DEFER_MS          = 3000
+HORDE_RADIUS             = 42
+HORDE_SURGE_RADIUS       = 55
+HORDE_MAX_DY             = 6
+HORDE_COOLDOWN_MS        = 2000
+HORDE_MEMORY_MS          = 8000
+VOICE_COOLDOWN_MS        = 2400
+RAISED_COND_MIN          = 55
+RAISED_COND_MAX          = 75
+TICK_INTERVAL_MS         = 250
+MAX_ACTIVE_PARTICLES     = 16
+PARTICLE_TTL_MS          = 3000
+
+local HEAD_BONES = {
+  "bip01_head",
+  "eyelid_1",
+  "eye_left",
+  "eye_right",
+  "jaw_1",
+}
+
+local VOICE_PATHS = {
+  rising = { "characters_voice\\human_01\\zombied\\states\\rising\\rising_", 6 },
+  enemy  = { "characters_voice\\human_01\\zombied\\fight\\enemy\\enemy_",   5 },
+  attack = { "characters_voice\\human_01\\zombied\\fight\\attack\\attack_", 8 },
+  hit    = { "characters_voice\\human_01\\zombied\\fight\\hit\\hit_",       4 },
+  death  = { "characters_voice\\human_01\\zombied\\fight\\death\\death_",   6 },
+}
+
+local PARTICLE_RISE     = "crommcruac\\electrocute_human"
+local PARTICLE_FALLBACK = "anomaly2\\teleport_out_00"
+
+local dormant_corpses      = {}
+local pending_raises       = {}
+local headshot_victims     = {}
+local wear_pending         = {}
+local rising_pending       = {}
+local rising_npcs          = {}
+local spawn_cb_ids         = {}
+local deferred_prime       = {}
+local voice_cooldowns      = {}
+local horde_cooldowns      = {}
+local horde_targets        = {}
+local active_particles     = {}
+local raised_on_level      = 0
+local last_tick_at         = 0
+local last_dormant_scan_at = 0
+
+local function stop_particle_safe(pt)
+  if not pt then return end
+  if type(pt.stop_deffered) == "function" then
+    pcall(function() pt:stop_deffered() end)
+  elseif type(pt.stop) == "function" then
+    pcall(function() pt:stop() end)
+  end
+end
+
+local function prune_particles(now, force_all)
+  local tg = now or (type(time_global) == "function" and time_global()) or 0
+  local write_idx = 1
+  for i = 1, #active_particles do
+    local entry = active_particles[i]
+    if entry and (not force_all) and tg < (entry.expire_at or 0) then
+      active_particles[write_idx] = entry
+      write_idx = write_idx + 1
+    elseif entry and entry.p then
+      stop_particle_safe(entry.p)
+    end
+  end
+  for i = write_idx, #active_particles do
+    active_particles[i] = nil
+  end
+end
+
+local function clear_spawn_cb(nid)
+  if not (nid and spawn_cb_ids[nid]) then return end
+  spawn_cb_ids[nid] = nil
+  if type(level) == "table" and type(level.client_spawn_manager) == "function" then
+    local ok_csm, csm = pcall(level.client_spawn_manager)
+    if ok_csm and csm then
+      pcall(function() csm:remove(nid, 0) end)
+    end
+  end
+end
+
+local function clear_all_spawn_cbs()
+  if not next(spawn_cb_ids) then return end
+  local ids = {}
+  for nid in pairs(spawn_cb_ids) do
+    ids[#ids + 1] = nid
+  end
+  for i = 1, #ids do
+    clear_spawn_cb(ids[i])
+  end
+end
+
+function reset_state()
+  prune_particles(0, true)
+  clear_all_spawn_cbs()
+  dormant_corpses      = {}
+  pending_raises       = {}
+  headshot_victims     = {}
+  wear_pending         = {}
+  rising_pending       = {}
+  rising_npcs          = {}
+  spawn_cb_ids         = {}
+  deferred_prime       = {}
+  voice_cooldowns      = {}
+  horde_cooldowns      = {}
+  horde_targets        = {}
+  active_particles     = {}
+  raised_on_level      = 0
+  last_tick_at         = 0
+  last_dormant_scan_at = 0
+end
+
+function get_stats()
+  local pending_count = 0
+  for _ in pairs(pending_raises) do
+    pending_count = pending_count + 1
+  end
+  local dormant_count = 0
+  for _ in pairs(dormant_corpses) do
+    dormant_count = dormant_count + 1
+  end
+  return {
+    raised_on_level = raised_on_level,
+    pending_count   = pending_count,
+    dormant_count   = dormant_count,
+  }
+end
+
+function mark_wear_pending(npc_id)
+  if npc_id then
+    wear_pending[npc_id] = true
+  end
+end
+
+function is_wear_pending(npc_id)
+  return npc_id ~= nil and wear_pending[npc_id] == true
+end
+
+function is_rising(npc_or_id)
+  if not npc_or_id then return false end
+  local nid
+  if type(npc_or_id) == "number" then
+    nid = npc_or_id
+    local obj = db and db.storage and db.storage[nid] and db.storage[nid].object
+    if obj and type(obj.alive) == "function" and not obj:alive() then
+      rising_npcs[nid] = nil
+      return false
+    end
+  else
+    nid = type(npc_or_id.id) == "function" and npc_or_id:id() or npc_or_id.id
+    if type(npc_or_id.alive) == "function" and not npc_or_id:alive() then
+      if nid then rising_npcs[nid] = nil end
+      return false
+    end
+  end
+  return nid ~= nil and rising_npcs[nid] ~= nil
+end
+
+function is_rising_pending(nid)
+  return nid ~= nil and rising_pending[nid] ~= nil
+end
+
+function get_rising_info(nid)
+  return nid and rising_npcs[nid] or nil
+end
+
+function get_horde_target(npc_id, now)
+  local rec = npc_id and horde_targets[npc_id]
+  if not rec then return nil end
+  local tg = now or (type(time_global) == "function" and time_global()) or 0
+  if rec.until_t and tg > rec.until_t then
+    horde_targets[npc_id] = nil
+    return nil
+  end
+  return rec
+end
+
+local function copy_vec(p)
+  if not p then return nil end
+  if vector ~= nil then
+    return vector():set(p.x or 0, p.y or 0, p.z or 0)
+  end
+  return { x = p.x or 0, y = p.y or 0, z = p.z or 0 }
+end
+
+local function safe_dist_sq(p1, p2)
+  if not (p1 and p2) then return math.huge end
+  local dx = (p1.x or 0) - (p2.x or 0)
+  local dy = (p1.y or 0) - (p2.y or 0)
+  local dz = (p1.z or 0) - (p2.z or 0)
+  return dx * dx + dy * dy + dz * dz
+end
+
+local function is_zombied_comm(npc)
+  if not (npc and (type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.character_community) == "function") then
+    return false
+  end
+  return npc:character_community() == "zombied"
+end
+
+function is_head_bone(npc, bone_index)
+  if not npc or type(bone_index) ~= "number" or bone_index < 0 then
+    return false
+  end
+  if type(npc.get_bone_id) ~= "function" then
+    return false
+  end
+  for i = 1, #HEAD_BONES do
+    local bid = npc:get_bone_id(HEAD_BONES[i])
+    if bid and bid >= 0 and bid == bone_index then
+      return true
+    end
+  end
+  return false
+end
+
+local function wall_blocks_between(p1, p2, min_dist, from_y_off)
+  if not (p1 and p2 and level and type(level.ray_pick_cover) == "function") then
+    return false
+  end
+  local fx, fy, fz = p1.x or 0, (p1.y or 0) + (from_y_off or 1.45), p1.z or 0
+  local tx, ty, tz = p2.x or 0, (p2.y or 0) + 0.50, p2.z or 0
+  local dx, dy, dz = tx - fx, ty - fy, tz - fz
+  local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+  if dist <= (min_dist or 1.2) then return false end
+  local from = copy_vec({ x = fx, y = fy, z = fz })
+  local dir  = copy_vec({ x = dx / dist, y = dy / dist, z = dz / dist })
+  local d = level.ray_pick_cover(from, dir, math.min(dist, 60))
+  local margin = min_dist and math.min(0.35, dist * 0.25) or 0.5
+  return type(d) == "number" and d >= 0 and d < dist - margin
+end
+
+local function has_free_ids()
+  local sim = type(alife) == "function" and alife()
+  if not sim then return false end
+  if type(sim.has_enough_ids) == "function" then
+    return sim:has_enough_ids(MIN_FREE_IDS)
+  elseif type(sim.object_count) == "function" then
+    return (65535 - sim:object_count()) >= MIN_FREE_IDS
+  end
+  return true
+end
+
+local function is_protected_section(sec)
+  if type(sec) ~= "string" then return false end
+  local lower = string.lower(sec)
+  if string.find(lower, "leader", 1, true)
+      or string.find(lower, "zver", 1, true)
+      or string.find(lower, "trader", 1, true)
+      or string.find(lower, "mechanic", 1, true)
+      or string.find(lower, "barmen", 1, true)
+      or string.find(lower, "medik", 1, true)
+      or string.find(lower, "unik", 1, true)
+      or string.find(lower, "story", 1, true)
+      or string.find(lower, "companion", 1, true) then
+    return true
+  end
+  return false
+end
+
+local function has_story_id(obj_id)
+  if not (obj_id and story_objects and story_objects.get_story_objects_registry) then
+    return false
+  end
+  local reg = story_objects.get_story_objects_registry()
+  if reg and type(reg.get_story_id) == "function" then
+    return reg:get_story_id(obj_id) ~= nil
+  end
+  return false
+end
+
+local function is_companion_npc(npc, npc_id, squad)
+  if axr_companions then
+    if axr_companions.non_task_companions and axr_companions.non_task_companions[npc_id] then
+      return true
+    end
+    if squad and axr_companions.companion_squads and axr_companions.companion_squads[squad.id] then
+      return true
+    end
+  end
+  if npc and type(npc.has_info) == "function" and npc:has_info("npcx_is_companion") then
+    return true
+  end
+  return false
+end
+
+local function is_protected_squad(squad)
+  if not squad then return false end
+  if axr_companions and axr_companions.companion_squads and axr_companions.companion_squads[squad.id] then
+    return true
+  end
+  if squad.story_id and squad.story_id ~= "" then
+    return true
+  end
+  if has_story_id(squad.id) then
+    return true
+  end
+  if type(squad.get_script_target) == "function" and squad:get_script_target() ~= nil then
+    return true
+  end
+  local sec = type(squad.section_name) == "function" and squad:section_name()
+  if is_protected_section(sec) then
+    return true
+  end
+  if squad.scripted_target and squad.scripted_target ~= "" then
+    return true
+  end
+  return false
+end
+
+function is_regular_zombied_squad(squad)
+  if not squad then return false end
+  if squad.player_id ~= "zombied" then return false end
+  if is_protected_squad(squad) then return false end
+  return true
+end
+
+local function pick_zombied_section(rank_val)
+  local r = tonumber(rank_val) or 0
+  if r < 3000 then
+    return "sim_default_zombied_0"
+  elseif r < 6000 then
+    return "sim_default_zombied_1"
+  elseif r < 10000 then
+    return "sim_default_zombied_2"
+  elseif r < 15000 then
+    return "sim_default_zombied_3"
+  elseif r < 22000 then
+    return "sim_default_zombied_4"
+  end
+  return "sim_default_zombied_5"
+end
+
+local function get_squad_member_count(squad)
+  if not squad then return math.huge end
+  if type(squad.npc_count) == "function" then
+    return squad:npc_count()
+  end
+  return math.huge
+end
+
+local function is_eligible_target_squad(squad, max_size)
+  if not is_regular_zombied_squad(squad) then
+    return false
+  end
+  local cnt = get_squad_member_count(squad)
+  local limit = max_size or MAX_ZOMBIED_SQUAD_SIZE
+  if cnt <= 0 or cnt >= limit then
+    return false
+  end
+  return true
+end
+
+local function is_same_level_squad(sq, ref_gvid)
+  if not sq then return false end
+  if ref_gvid and sq.m_game_vertex_id and type(game_graph) == "function" then
+    local gg = game_graph()
+    if gg then
+      local valid = type(gg.valid_vertex_id) ~= "function"
+        or (gg:valid_vertex_id(ref_gvid) and gg:valid_vertex_id(sq.m_game_vertex_id))
+      if valid then
+        local v1 = gg:vertex(ref_gvid)
+        local v2 = gg:vertex(sq.m_game_vertex_id)
+        if v1 and v2 then
+          return v1:level_id() == v2:level_id()
+        end
+      end
+    end
+  end
+  local sim = type(alife) == "function" and alife()
+  if simulation_objects and type(simulation_objects.is_on_the_same_level) == "function"
+      and sim and type(sim.actor) == "function" then
+    local actor_se = sim:actor()
+    if actor_se then
+      return simulation_objects.is_on_the_same_level(sq, actor_se) == true
+    end
+  end
+  return true
+end
+
+local function get_npc_squad(npc_or_id)
+  if not npc_or_id then return nil end
+  if type(get_object_squad) == "function" then
+    return get_object_squad(npc_or_id)
+  end
+  return nil
+end
+
+local function is_eligible_raiser(obj, oid)
+  if not (obj and IsStalker(obj)) then return false end
+  if type(obj.alive) ~= "function" or not obj:alive() then return false end
+  if not is_zombied_comm(obj) then return false end
+  local nid = oid or (type(obj.id) == "function" and obj:id()) or nil
+  if not nid or nid == 0 then return false end
+  if rising_npcs[nid] then return false end
+  if type(IsWounded) == "function" and IsWounded(obj) then return false end
+  return true
+end
+
+local function is_within_raise_proximity(zpos, cpos)
+  if not (zpos and cpos) then return false end
+  local dy = math.abs((zpos.y or 0) - (cpos.y or 0))
+  if dy > PSI_AURA_MAX_DY then return false end
+  local dx = (zpos.x or 0) - (cpos.x or 0)
+  local dz = (zpos.z or 0) - (cpos.z or 0)
+  if (dx * dx + dz * dz) > PSI_AURA_RADIUS_SQ then return false end
+  if wall_blocks_between(zpos, cpos, 0.5, 1.0) then return false end
+  return true
+end
+
+local function collect_living_zombied()
+  local out = {}
+  local st_tbl = db and db.storage
+  if not st_tbl then return out end
+  local ids = db.OnlineStalkers
+  if type(ids) == "table" then
+    for i = 1, #ids do
+      local oid = ids[i]
+      local st = st_tbl[oid]
+      local obj = type(st) == "table" and st.object
+      if is_eligible_raiser(obj, oid) then
+        local zpos = type(obj.position) == "function" and obj:position()
+        if zpos then
+          out[#out + 1] = { id = oid, obj = obj, pos = zpos }
+        end
+      end
+    end
+  else
+    for oid, st in pairs(st_tbl) do
+      local obj = type(st) == "table" and st.object
+      if is_eligible_raiser(obj, oid) then
+        local zpos = type(obj.position) == "function" and obj:position()
+        if zpos then
+          out[#out + 1] = { id = oid, obj = obj, pos = zpos }
+        end
+      end
+    end
+  end
+  return out
+end
+
+local function find_fallback_target_squad(pos, gvid, raisers)
+  local best_sq = nil
+  local best_dist_sq = SQUAD_SEARCH_RADIUS_SQ
+
+  if raisers then
+    for i = 1, #raisers do
+      local r = raisers[i]
+      local d2 = safe_dist_sq(pos, r.pos)
+      if d2 < best_dist_sq then
+        local sq = get_npc_squad(r.obj)
+        if is_eligible_target_squad(sq) and is_same_level_squad(sq, gvid) then
+          best_dist_sq = d2
+          best_sq = sq
+        end
+      end
+    end
+  end
+
+  if (not best_sq) and SIMBOARD and SIMBOARD.squads then
+    for _, sq in pairs(SIMBOARD.squads) do
+      if is_eligible_target_squad(sq) and is_same_level_squad(sq, gvid) and sq.position then
+        local d2 = safe_dist_sq(pos, sq.position)
+        if d2 < best_dist_sq then
+          best_dist_sq = d2
+          best_sq = sq
+        end
+      end
+    end
+  end
+
+  return best_sq
+end
+
+local function find_proximity_target_squad(pos, gvid, raisers, extra_who)
+  local any_prox = false
+  local best_sq = nil
+  local best_h2 = math.huge
+
+  local function consider(obj, zpos)
+    if not is_within_raise_proximity(zpos, pos) then return end
+    any_prox = true
+    local dx = (zpos.x or 0) - (pos.x or 0)
+    local dz = (zpos.z or 0) - (pos.z or 0)
+    local h2 = dx * dx + dz * dz
+    if h2 < best_h2 then
+      local sq = get_npc_squad(obj)
+      if is_eligible_target_squad(sq) and is_same_level_squad(sq, gvid) then
+        best_h2 = h2
+        best_sq = sq
+      end
+    end
+  end
+
+  if extra_who and is_eligible_raiser(extra_who) then
+    local wpos = type(extra_who.position) == "function" and extra_who:position()
+    if wpos then
+      consider(extra_who, wpos)
+    end
+  end
+
+  if raisers then
+    for i = 1, #raisers do
+      local r = raisers[i]
+      consider(r.obj, r.pos)
+    end
+  end
+
+  if not any_prox then
+    return false, nil
+  end
+  if not best_sq then
+    best_sq = find_fallback_target_squad(pos, gvid, raisers)
+  end
+  return true, best_sq
+end
+
+local function add_dormant_corpse(vid, entry)
+  if dormant_corpses[vid] then
+    dormant_corpses[vid] = entry
+    return
+  end
+  local count = 0
+  local oldest_id = nil
+  local oldest_t = math.huge
+  for id, rec in pairs(dormant_corpses) do
+    count = count + 1
+    local dt = rec.died_at or 0
+    if dt < oldest_t or (dt == oldest_t and (oldest_id == nil or id < oldest_id)) then
+      oldest_t = dt
+      oldest_id = id
+    end
+  end
+  if count >= MAX_DORMANT_CORPSES and oldest_id ~= nil then
+    dormant_corpses[oldest_id] = nil
+  end
+  dormant_corpses[vid] = entry
+end
+
+local function refresh_corpse_location(vid, entry)
+  local corpse = type(level) == "table" and type(level.object_by_id) == "function"
+    and level.object_by_id(vid)
+  if not corpse then return true end
+  if type(corpse.alive) == "function" and corpse:alive() then
+    return false
+  end
+  local cpos = nil
+  if alun_utils and type(alun_utils.safe_bone_pos) == "function" then
+    local ok_bp, bp = pcall(alun_utils.safe_bone_pos, corpse, "bip01_spine")
+    if ok_bp and bp then cpos = copy_vec(bp) end
+  elseif type(corpse.bone_position) == "function" then
+    local ok_bp, bp = pcall(corpse.bone_position, corpse, "bip01_spine")
+    if ok_bp and bp then cpos = copy_vec(bp) end
+  end
+  if not cpos and type(corpse.position) == "function" then
+    cpos = copy_vec(corpse:position())
+  end
+  if cpos then entry.pos = cpos end
+  if type(corpse.level_vertex_id) == "function" then
+    local clvid = corpse:level_vertex_id()
+    if clvid then entry.lvid = clvid end
+  end
+  if type(corpse.game_vertex_id) == "function" then
+    local cgvid = corpse:game_vertex_id()
+    if cgvid then entry.gvid = cgvid end
+  end
+  return true
+end
+
+local function scan_dormant_corpses(tg)
+  if not next(dormant_corpses) then return end
+  if raised_on_level >= MAX_RAISED_PER_LEVEL then
+    dormant_corpses = {}
+    return
+  end
+
+  local sim = type(alife) == "function" and alife()
+  local can_roll = has_free_ids()
+  local raisers = can_roll and collect_living_zombied() or nil
+  local has_raisers = raisers ~= nil and #raisers > 0
+  local to_remove = {}
+  local wave_idx = 0
+
+  for vid, entry in pairs(dormant_corpses) do
+    local remove_entry = false
+    if pending_raises[vid] or tg > (entry.expire_at or 0) then
+      remove_entry = true
+    else
+      local se_v = sim and sim:object(vid)
+      if sim and ((not se_v) or (type(se_v.alive) == "function" and se_v:alive())) then
+        remove_entry = true
+      elseif not refresh_corpse_location(vid, entry) then
+        remove_entry = true
+      elseif has_raisers and (not se_v or se_v.online ~= false) then
+        local prox_hit, target_sq = find_proximity_target_squad(entry.pos, entry.gvid, raisers, nil)
+        if prox_hit and target_sq then
+          remove_entry = true
+          if math.random(100) <= ONLINE_RAISE_CHANCE then
+            wave_idx = wave_idx + 1
+            local stagger = math.min((wave_idx - 1) * WAVE_STAGGER_STEP_MS, WAVE_STAGGER_MAX_MS)
+            pending_raises[vid] = {
+              victim_id       = vid,
+              pos             = copy_vec(entry.pos),
+              lvid            = entry.lvid,
+              gvid            = entry.gvid,
+              target_squad_id = target_sq.id,
+              spawn_section   = entry.spawn_section,
+              due_at          = tg + math.random(MIN_RAISE_DELAY_MS, MAX_RAISE_DELAY_MS) + stagger,
+            }
+          end
+        end
+      end
+    end
+    if remove_entry then
+      to_remove[#to_remove + 1] = vid
+    end
+  end
+
+  for i = 1, #to_remove do
+    dormant_corpses[to_remove[i]] = nil
+  end
+end
+
+local function is_psi_weather_active()
+  if surge_manager and type(surge_manager.is_started) == "function" and surge_manager.is_started() then
+    return true
+  end
+  if psi_storm_manager and type(psi_storm_manager.is_started) == "function" and psi_storm_manager.is_started() then
+    return true
+  end
+  return false
+end
+
+function play_voice(npc, kind, fallback_pos, force)
+  local spec = VOICE_PATHS[kind]
+  if not spec then return false end
+  if sound_object == nil then return false end
+
+  local tg = type(time_global) == "function" and time_global() or 0
+  local nid = npc and type(npc.id) == "function" and npc:id() or 0
+  if (not force) and nid > 0 then
+    local last = voice_cooldowns[nid]
+    if last and tg - last < VOICE_COOLDOWN_MS then
+      return false
+    end
+  end
+
+  local pos = (npc and type(npc.position) == "function" and npc:position()) or fallback_pos
+  local pos_vec = copy_vec(pos)
+  if not pos_vec then return false end
+
+  local path = spec[1] .. tostring(math.random(1, spec[2]))
+  local ok, snd = pcall(sound_object, path)
+  if not (ok and snd) then return false end
+
+  if xr_sound and type(xr_sound.retain_sound) == "function" then
+    xr_sound.retain_sound(snd)
+  end
+
+  local mode = (type(sound_object) == "table" or type(sound_object) == "userdata") and sound_object.s3d or 0
+  local snd_owner = npc or (db and db.actor)
+  if snd_owner ~= nil and type(snd.play_at_pos) == "function" then
+    pcall(function() snd:play_at_pos(snd_owner, pos_vec, 0, mode) end)
+  elseif type(snd.play_no_feedback) == "function" then
+    pcall(function() snd:play_no_feedback(snd_owner, mode, 0, pos_vec, 1.0, 1.0) end)
+  end
+
+  if nid > 0 then
+    voice_cooldowns[nid] = tg
+  end
+  return true
+end
+
+function play_psi_fx(pos)
+  if not pos or particles_object == nil then
+    return false
+  end
+  local p_vec = copy_vec(pos)
+  if not p_vec then return false end
+  p_vec.y = (p_vec.y or 0) + 0.6
+
+  local tg = type(time_global) == "function" and time_global() or 0
+  if #active_particles >= MAX_ACTIVE_PARTICLES then
+    prune_particles(tg)
+  end
+  while #active_particles >= MAX_ACTIVE_PARTICLES do
+    local oldest = table.remove(active_particles, 1)
+    if oldest and oldest.p then
+      stop_particle_safe(oldest.p)
+    end
+  end
+
+  local ok, pt = pcall(particles_object, PARTICLE_RISE)
+  if not (ok and pt) then
+    ok, pt = pcall(particles_object, PARTICLE_FALLBACK)
+  end
+  if ok and pt and type(pt.play_at_pos) == "function" then
+    local play_ok = pcall(function() pt:play_at_pos(p_vec) end)
+    if play_ok then
+      active_particles[#active_particles + 1] = {
+        p = pt,
+        expire_at = tg + PARTICLE_TTL_MS,
+      }
+      return true
+    end
+  end
+  return false
+end
+
+function alert_horde(source_npc, threat, force)
+  if not (source_npc and db and db.storage) then return 0 end
+  local tg = type(time_global) == "function" and time_global() or 0
+  local sid = type(source_npc.id) == "function" and source_npc:id()
+  if not sid then return 0 end
+
+  if not force then
+    local last = horde_cooldowns[sid]
+    if last and tg - last < HORDE_COOLDOWN_MS then
+      return 0
+    end
+  end
+  horde_cooldowns[sid] = tg
+
+  local src_pos = type(source_npc.position) == "function" and source_npc:position()
+  if not src_pos then return 0 end
+
+  local threat_obj = nil
+  local threat_pos = nil
+  local threat_id = nil
+  if type(threat) == "number" then
+    threat_id = threat
+    threat_obj = type(level) == "table" and type(level.object_by_id) == "function" and level.object_by_id(threat)
+    if threat_obj and type(threat_obj.position) == "function" then
+      threat_pos = threat_obj:position()
+    end
+  elseif type(threat) == "userdata" or type(threat) == "table" then
+    if type(threat.id) == "function" and type(threat.position) == "function" then
+      threat_obj = threat
+      threat_id = threat:id()
+      threat_pos = threat:position()
+    elseif threat.x and threat.y and threat.z then
+      threat_pos = threat
+    end
+  end
+
+  if not threat_pos then
+    local be = type(source_npc.best_enemy) == "function" and source_npc:best_enemy()
+    if be then
+      threat_obj = be
+      threat_id = type(be.id) == "function" and be:id() or nil
+      threat_pos = type(be.position) == "function" and be:position() or nil
+    end
+  end
+  if not threat_pos then
+    threat_pos = src_pos
+  end
+  threat_pos = copy_vec(threat_pos)
+
+  local radius = is_psi_weather_active() and HORDE_SURGE_RADIUS or HORDE_RADIUS
+  local radius_sq = radius * radius
+  local alerted = 0
+
+  for oid, st in pairs(db.storage) do
+    local z_npc = st and st.object
+    if oid ~= sid and z_npc and IsStalker(z_npc) and type(z_npc.alive) == "function"
+        and z_npc:alive() and is_zombied_comm(z_npc) then
+      local z_pos = z_npc:position()
+      if z_pos and math.abs((z_pos.y or 0) - (src_pos.y or 0)) <= HORDE_MAX_DY
+          and safe_dist_sq(src_pos, z_pos) <= radius_sq then
+        horde_targets[oid] = {
+          pos      = threat_pos,
+          enemy_id = threat_id,
+          until_t  = tg + HORDE_MEMORY_MS,
+        }
+        if threat_obj and type(z_npc.make_object_visible_somewhen) == "function" then
+          local is_entity = (type(IsStalker) ~= "function" and type(IsMonster) ~= "function")
+            or (type(IsStalker) == "function" and IsStalker(threat_obj))
+            or (type(IsMonster) == "function" and IsMonster(threat_obj))
+            or threat_id == 0
+          local threat_alive = is_entity and (type(threat_obj.alive) ~= "function" or threat_obj:alive())
+          local is_enemy = type(z_npc.relation) ~= "function"
+            or not game_object
+            or z_npc:relation(threat_obj) == game_object.enemy
+          if threat_id ~= oid and threat_alive and is_entity and is_enemy then
+            pcall(function() z_npc:make_object_visible_somewhen(threat_obj) end)
+          end
+        end
+        alerted = alerted + 1
+      end
+    end
+  end
+
+  return alerted
+end
+
+function alert_living_about_rising(z_npc, now, standing_up)
+  if not (z_npc and db and db.storage) then return 0 end
+  if type(z_npc.alive) == "function" and not z_npc:alive() then return 0 end
+  local zid = type(z_npc.id) == "function" and z_npc:id()
+  local zpos = type(z_npc.position) == "function" and z_npc:position()
+  if not (zid and zpos) then return 0 end
+
+  local tg = now or (type(time_global) == "function" and time_global()) or 0
+  local rec = rising_npcs[zid]
+  local see_lim2  = (standing_up and LIVING_SEE_STANDUP_DIST or LIVING_SEE_DIST) ^ 2
+  local hear_lim2 = (standing_up and LIVING_HEAR_STANDUP_DIST or LIVING_HEAR_DIST) ^ 2
+  local muff_lim2 = LIVING_MUFFLED_DIST ^ 2
+  local notified = 0
+
+  for oid, st in pairs(db.storage) do
+    local s = st and st.object
+    if oid ~= 0 and oid ~= zid and s and IsStalker(s) and type(s.alive) == "function" and s:alive()
+        and not is_zombied_comm(s)
+        and not (type(IsWounded) == "function" and IsWounded(s))
+        and not (type(s.is_talking) == "function" and s:is_talking()) then
+      local hostile = type(s.relation) ~= "function" or not game_object or s:relation(z_npc) >= game_object.enemy
+      local spos = hostile and type(s.position) == "function" and s:position()
+      if spos and math.abs((spos.y or 0) - (zpos.y or 0)) <= LIVING_MAX_DY then
+        local d2 = safe_dist_sq(spos, zpos)
+        local spotted = d2 <= see_lim2 and type(s.see) == "function" and (type(z_npc.alive) ~= "function" or z_npc:alive()) and s:see(z_npc)
+        local heard = (not spotted) and d2 <= hear_lim2 and (d2 <= muff_lim2 or not wall_blocks_between(spos, zpos))
+        if spotted or heard then
+          if type(s.make_object_visible_somewhen) == "function" then
+            pcall(function() s:make_object_visible_somewhen(z_npc) end)
+          end
+          if gw_squad_combat and type(gw_squad_combat.note_rising_zombied) == "function" then
+            gw_squad_combat.note_rising_zombied(z_npc, s, tg)
+          end
+          if rec and not rec.shouted and xr_sound and type(xr_sound.set_sound_play) == "function" then
+            rec.shouted = true
+            pcall(xr_sound.set_sound_play, oid, "kill_wounded")
+          end
+          notified = notified + 1
+        end
+      end
+    end
+  end
+
+  return notified
+end
+
+function on_rising_pulse(npc, now, standing_up)
+  if not (npc and type(npc.alive) == "function" and npc:alive()) then return 0 end
+  local nid = type(npc.id) == "function" and npc:id()
+  if not nid then return 0 end
+  local tg = now or (type(time_global) == "function" and time_global()) or 0
+  local rec = rising_npcs[nid]
+  if not rec then
+    rec = {
+      started_at    = tg,
+      until_t       = tg + MAX_TURN_MS,
+      next_pulse_at = tg + RISING_FIRST_PULSE_MS,
+      shouted       = false,
+      standup       = standing_up == true,
+    }
+    rising_npcs[nid] = rec
+  end
+
+  local pos = npc:position()
+  if standing_up then
+    rec.standup = true
+    rec.next_pulse_at = tg + RISING_PULSE_INTERVAL_MS
+    play_voice(npc, "rising", pos, true)
+    return alert_living_about_rising(npc, tg, true)
+  end
+
+  if tg < (rec.next_pulse_at or 0) then
+    return 0
+  end
+  rec.next_pulse_at = tg + RISING_PULSE_INTERVAL_MS
+  play_voice(npc, "rising", pos, false)
+  return alert_living_about_rising(npc, tg, rec.standup == true)
+end
+
+function on_turning_complete(npc)
+  if not npc then return end
+  local nid = type(npc.id) == "function" and npc:id()
+  if nid then
+    rising_npcs[nid] = nil
+    if gw_squad_combat and type(gw_squad_combat.clear_rising_zombied) == "function" then
+      gw_squad_combat.clear_rising_zombied(nid)
+    end
+  end
+  if type(npc.alive) == "function" and npc:alive() then
+    local pos = npc:position()
+    play_voice(npc, "enemy", pos, true)
+    local enemy = type(npc.best_enemy) == "function" and npc:best_enemy() or nil
+    alert_horde(npc, enemy or pos, true)
+  end
+end
+
+function on_second_wind_rise(npc)
+  if not (npc and type(npc.alive) == "function" and npc:alive()) then return end
+  local pos = npc:position()
+  play_voice(npc, "rising", pos, true)
+  local enemy = type(npc.best_enemy) == "function" and npc:best_enemy() or nil
+  alert_horde(npc, enemy or pos, true)
+end
+
+local function wear_npc_weapons(npc)
+  if not (npc and type(npc.iterate_inventory) == "function") then return end
+  npc:iterate_inventory(function(_, itm)
+    if itm and IsWeapon(itm) and type(itm.set_condition) == "function" then
+      local cond = math.random(RAISED_COND_MIN, RAISED_COND_MAX) / 100
+      itm:set_condition(cond)
+    end
+  end, npc)
+end
+
+local function cleanup_release_body_entry(victim_id)
+  if not (release_body_manager and type(release_body_manager.get_release_body_manager) == "function") then
+    return
+  end
+  local rbm = release_body_manager.get_release_body_manager()
+  local tbl = rbm and rbm.release_objects_table
+  if type(tbl) ~= "table" then return end
+
+  if tbl[victim_id] ~= nil then
+    tbl[victim_id] = nil
+    if type(rbm.size) == "number" and rbm.size > 0 then
+      rbm.size = rbm.size - 1
+    end
+    return
+  end
+
+  for i = #tbl, 1, -1 do
+    local entry = tbl[i]
+    local eid = type(entry) == "table" and entry.id or entry
+    if eid == victim_id then
+      table.remove(tbl, i)
+      if type(rbm.size) == "number" and rbm.size > 0 then
+        rbm.size = rbm.size - 1
+      end
+      return
+    end
+  end
+end
+
+local function release_corpse_now(victim_id, se_victim)
+  if safe_release_manager and type(safe_release_manager.objects_to_release) == "table" then
+    safe_release_manager.objects_to_release[victim_id] = nil
+  end
+  cleanup_release_body_entry(victim_id)
+
+  local sim = type(alife) == "function" and alife()
+  if se_victim and se_victim.online and sim then
+    if type(sim.set_switch_online) == "function" then
+      sim:set_switch_online(victim_id, false)
+    end
+    if type(sim.set_switch_offline) == "function" then
+      sim:set_switch_offline(victim_id, true)
+    end
+    if type(se_victim.switch_offline) == "function" then
+      se_victim:switch_offline()
+    end
+  end
+
+  local released = false
+  if se_victim then
+    if type(alife_release) == "function" then
+      alife_release(se_victim, true)
+      released = true
+    elseif sim and type(sim.release) == "function" then
+      sim:release(se_victim, true)
+      released = true
+    elseif safe_release_manager and type(safe_release_manager.release) == "function" then
+      safe_release_manager.release(se_victim)
+      released = true
+    end
+  end
+
+  if db then
+    if type(db.del_stalker_by_id) == "function" then
+      db.del_stalker_by_id(victim_id)
+    end
+    if db.storage and db.storage[victim_id] then
+      db.storage[victim_id].object = nil
+    end
+  end
+  return released
+end
+
+local function is_actor_searching_near(pos)
+  if not (actor_menu and actor_menu.dead_body_searching == true) then
+    return false
+  end
+  local actor = db and db.actor
+  if not (actor and type(actor.position) == "function") then
+    return false
+  end
+  return safe_dist_sq(actor:position(), pos) <= SEARCH_DEFER_DIST_SQ
+end
+
+local function resolve_target_squad(entry)
+  local sq = SIMBOARD and SIMBOARD.squads and entry.target_squad_id and SIMBOARD.squads[entry.target_squad_id]
+  if is_eligible_target_squad(sq) and is_same_level_squad(sq, entry.gvid) then
+    return sq
+  end
+  local raisers = collect_living_zombied()
+  return find_fallback_target_squad(entry.pos, entry.gvid, raisers)
+end
+
+local function finalize_new_member(squad, new_id, sim)
+  local se_new = sim and sim:object(new_id)
+  if se_new then
+    if squad.smart_id then
+      local smart = (db and db.smart_terrain_by_id and db.smart_terrain_by_id[squad.smart_id])
+        or (type(alife_object) == "function" and alife_object(squad.smart_id))
+      if smart and type(smart.register_npc) == "function" then
+        pcall(function() smart:register_npc(se_new) end)
+      end
+    end
+    if SIMBOARD and type(SIMBOARD.setup_squad_and_group) == "function" then
+      SIMBOARD:setup_squad_and_group(se_new)
+    end
+  end
+  if type(squad.set_squad_relation) == "function" then
+    pcall(function() squad:set_squad_relation() end)
+  end
+  if type(squad.refresh) == "function" then
+    squad:refresh()
+  end
+  if cse_alife_online_offline_group and type(cse_alife_online_offline_group.update) == "function" then
+    pcall(function() cse_alife_online_offline_group.update(squad) end)
+  end
+  if sim_offline_control and type(sim_offline_control.calculate_squad_power) == "function" then
+    sim_offline_control.calculate_squad_power(squad)
+  end
+end
+
+function prime_rising_animation(npc)
+  if not npc then return false end
+  if type(npc.alive) ~= "function" or not npc:alive() then return false end
+  if not is_zombied_comm(npc) then return false end
+  local nid = type(npc.id) == "function" and npc:id() or nil
+  if not nid then return false end
+
+  local is_stage2 = rising_npcs[nid] ~= nil and rising_npcs[nid].standup ~= true
+  if not is_stage2 and utils and type(utils.load_var) == "function" then
+    is_stage2 = tonumber(utils.load_var(npc, "gw_zombie_rising_until")) ~= nil
+      and utils.load_var(npc, "gw_zombie_standup_until") == nil
+  end
+  if not is_stage2 then return false end
+
+  local tg = type(time_global) == "function" and time_global() or 0
+  if type(npc.wounded) == "function" then npc:wounded(true) end
+  if type(npc.movement_enabled) == "function" then npc:movement_enabled(false) end
+  if type(npc.set_movement_type) == "function" and move and move.stand ~= nil then npc:set_movement_type(move.stand) end
+  if type(npc.set_mental_state) == "function" and anim and anim.danger ~= nil then npc:set_mental_state(anim.danger) end
+  if type(npc.set_body_state) == "function" and move and move.crouch ~= nil then npc:set_body_state(move.crouch) end
+  if type(npc.set_item) == "function" and object and object.idle ~= nil then npc:set_item(object.idle, nil) end
+  if type(npc.set_sight) == "function" and look and look.cur_dir ~= nil then npc:set_sight(look.cur_dir, nil, 0) end
+
+  local rise_state = (state_lib and state_lib.states and state_lib.states.wounded_zombie_rise)
+    and "wounded_zombie_rise" or "wounded_zombie"
+  local st_n = db and db.storage and db.storage[nid]
+  local sm = st_n and st_n.state_mgr
+  local primed_via_sm = false
+  if sm then
+    sm.combat = false
+    sm.alife = false
+    sm.target_state = rise_state
+    sm.fast_set = true
+    sm.__last_planner_update = nil
+    sm.__animstate_eval_ttl = nil
+    if sm._end_eval then sm._end_eval._end_ttl = nil end
+    if sm._movement_eval then sm._movement_eval._movement_ttl = nil end
+    if sm.animstate and type(sm.animstate.set_state) == "function" then
+      sm.animstate:set_state(nil, true)
+      if type(sm.animstate.set_control) == "function" then
+        sm.animstate:set_control()
+      end
+    end
+    if sm.animation and type(sm.animation.set_state) == "function" then
+      sm.animation:set_state(rise_state, true)
+      if sm.animation.states then
+        sm.animation.states.next_rnd = tg + 3000
+      end
+      if type(sm.animation.set_control) == "function" then
+        sm.animation:set_control()
+        primed_via_sm = true
+      end
+    end
+  end
+
+  if ((not primed_via_sm) or (type(npc.animation_count) == "function" and npc:animation_count() == 0))
+      and type(npc.add_animation) == "function" then
+    npc:add_animation("wounded_idle_0", true, false)
+  end
+  return true
+end
+
+function on_risen_client_spawn(id, npc)
+  if id then
+    spawn_cb_ids[id] = nil
+    deferred_prime[id] = nil
+  end
+  prime_rising_animation(npc)
+end
+
+local function process_deferred_primes()
+  if not next(deferred_prime) then return end
+  local ids = {}
+  for nid in pairs(deferred_prime) do
+    ids[#ids + 1] = nid
+  end
+  for i = 1, #ids do
+    local nid = ids[i]
+    deferred_prime[nid] = nil
+    local obj = (db and db.storage and db.storage[nid] and db.storage[nid].object)
+      or (type(level) == "table" and type(level.object_by_id) == "function" and level.object_by_id(nid))
+    if obj then
+      prime_rising_animation(obj)
+    end
+  end
+end
+
+local function execute_raise(entry)
+  if raised_on_level >= MAX_RAISED_PER_LEVEL or not has_free_ids() then
+    return false
+  end
+
+  local sim = type(alife) == "function" and alife()
+  if not sim then return false end
+
+  local se_victim = sim:object(entry.victim_id)
+  if not se_victim then return false end
+  if type(se_victim.alive) == "function" and se_victim:alive() then
+    return false
+  end
+
+  local spawn_pos = entry.pos
+  local spawn_lvid = entry.lvid
+  local spawn_gvid = entry.gvid
+  local corpse = type(level) == "table" and type(level.object_by_id) == "function"
+    and level.object_by_id(entry.victim_id)
+  local has_level_mesh = type(level) == "table" and type(level.vertex_position) == "function"
+  if not corpse and has_level_mesh then
+    local actor_se = type(sim.actor) == "function" and sim:actor()
+    local same_lvl = actor_se and is_same_level_squad(se_victim, actor_se.m_game_vertex_id)
+    local switch_d = type(sim.switch_distance) == "function" and sim:switch_distance() or 150
+    if se_victim.online or (same_lvl and actor_se.position and se_victim.position and
+        safe_dist_sq(actor_se.position, se_victim.position) <= (switch_d * switch_d)) then
+      return false
+    end
+  end
+  if corpse then
+    local bone_pos = nil
+    if alun_utils and type(alun_utils.safe_bone_pos) == "function" then
+      local ok_bp, bp = pcall(alun_utils.safe_bone_pos, corpse, "bip01_spine")
+      if ok_bp and bp then bone_pos = copy_vec(bp) end
+    elseif type(corpse.bone_position) == "function" then
+      local ok_bp, bp = pcall(corpse.bone_position, corpse, "bip01_spine")
+      if ok_bp and bp then bone_pos = copy_vec(bp) end
+    end
+    spawn_pos = bone_pos or (type(corpse.position) == "function" and copy_vec(corpse:position())) or spawn_pos
+    spawn_lvid = (type(corpse.level_vertex_id) == "function" and corpse:level_vertex_id()) or spawn_lvid
+    local invalid_vid = MAX_U32_TYPE_SIZE or 4294967295
+    if type(level) == "table" and type(level.vertex_id) == "function" and spawn_pos then
+      local function mesh_close(vid, max_h2, max_dy)
+        if type(vid) ~= "number" or vid < 0 or vid >= invalid_vid then return false, nil end
+        if type(level.vertex_position) ~= "function" then return true, nil end
+        local vp = level.vertex_position(vid)
+        if not vp then return false, nil end
+        local dx = (vp.x or 0) - (spawn_pos.x or 0)
+        local dz = (vp.z or 0) - (spawn_pos.z or 0)
+        local dy = math.abs((vp.y or 0) - (spawn_pos.y or 0))
+        local h2 = dx * dx + dz * dz
+        if h2 <= max_h2 and dy <= max_dy then
+          return true, vp, h2
+        end
+        return false, nil
+      end
+      local cvid = level.vertex_id(spawn_pos)
+      local ok_c = mesh_close(cvid, 2.25, 1.2)
+      if ok_c then
+        spawn_lvid = cvid
+      else
+        local best_vid, best_h2 = nil, 4.84
+        for _, ring_r in ipairs({0.7, 1.4}) do
+          for a = 0, 7 do
+            local ang = a * (math.pi * 0.25)
+            local probe = copy_vec({
+              x = (spawn_pos.x or 0) + math.cos(ang) * ring_r,
+              y = spawn_pos.y or 0,
+              z = (spawn_pos.z or 0) + math.sin(ang) * ring_r,
+            })
+            local pvid = probe and level.vertex_id(probe)
+            local ok_p, _, ph2 = mesh_close(pvid, 4.84, 1.2)
+            if ok_p and ph2 and ph2 < best_h2 then
+              best_vid, best_h2 = pvid, ph2
+            end
+          end
+        end
+        if best_vid then
+          spawn_lvid = best_vid
+        elseif cvid and type(cvid) == "number" and cvid >= 0 and cvid < invalid_vid and not has_level_mesh then
+          spawn_lvid = cvid
+        end
+      end
+    end
+    spawn_gvid = (type(corpse.game_vertex_id) == "function" and corpse:game_vertex_id()) or spawn_gvid
+  end
+
+  local final_pos = spawn_pos
+  if has_level_mesh and spawn_pos then
+    local invalid_vid = MAX_U32_TYPE_SIZE or 4294967295
+    if type(spawn_lvid) ~= "number" or spawn_lvid < 0 or spawn_lvid >= invalid_vid then
+      return false
+    end
+    local fvp = level.vertex_position(spawn_lvid)
+    if not fvp then
+      return false
+    end
+    local dx = (fvp.x or 0) - (spawn_pos.x or 0)
+    local dz = (fvp.z or 0) - (spawn_pos.z or 0)
+    local dy = math.abs((fvp.y or 0) - (spawn_pos.y or 0))
+    if (dx * dx + dz * dz) > 6.25 or dy > 1.5 then
+      return false
+    end
+    final_pos = copy_vec(fvp) or spawn_pos
+  end
+
+  if is_actor_searching_near(final_pos or spawn_pos) then
+    return "defer"
+  end
+
+  local squad = resolve_target_squad(entry)
+  if not squad or type(squad.add_squad_member) ~= "function" then
+    return false
+  end
+
+  local member_pos = copy_vec(final_pos)
+  local new_id = squad:add_squad_member(entry.spawn_section, member_pos, spawn_lvid, spawn_gvid)
+  if not new_id then
+    return false
+  end
+
+  if db and db.offline_objects and db.offline_objects[new_id] then
+    db.offline_objects[new_id].level_vertex_id = nil
+    db.offline_objects[new_id].active_section = nil
+  end
+  if db and db.spawned_vertex_by_id and type(spawn_lvid) == "number" and spawn_lvid < (MAX_U32_TYPE_SIZE or 4294967295) then
+    db.spawned_vertex_by_id[new_id] = spawn_lvid
+  end
+
+  wear_pending[new_id]   = true
+  rising_pending[new_id] = { pos = copy_vec(final_pos), lvid = spawn_lvid }
+  if type(level) == "table" and type(level.client_spawn_manager) == "function" then
+    local ok_csm, csm = pcall(level.client_spawn_manager)
+    if ok_csm and csm then
+      spawn_cb_ids[new_id] = true
+      local ok_add = pcall(function() csm:add(new_id, 0, on_risen_client_spawn) end)
+      if not ok_add then
+        spawn_cb_ids[new_id] = nil
+      end
+    end
+  end
+  raised_on_level = raised_on_level + 1
+  finalize_new_member(squad, new_id, sim)
+
+  release_corpse_now(entry.victim_id, se_victim)
+
+  play_voice(nil, "rising", spawn_pos, true)
+  return true
+end
+
+function process_pending_raises(now)
+  local tg = now or (type(time_global) == "function" and time_global()) or 0
+  if #active_particles > 0 then
+    prune_particles(tg)
+  end
+
+  if next(rising_npcs) then
+    local stale_rising = {}
+    for zid, rec in pairs(rising_npcs) do
+      local obj = (db and db.storage and db.storage[zid] and db.storage[zid].object)
+        or (type(level) == "table" and type(level.object_by_id) == "function" and level.object_by_id(zid))
+      if obj and type(obj.alive) == "function" and obj:alive() then
+        if tg >= (rec.next_pulse_at or 0) then
+          on_rising_pulse(obj, tg, rec.standup == true)
+        end
+      elseif (obj and type(obj.alive) == "function" and not obj:alive()) or tg > (rec.until_t or 0) + 15000 then
+        stale_rising[#stale_rising + 1] = zid
+      end
+    end
+    for i = 1, #stale_rising do
+      local zid = stale_rising[i]
+      rising_npcs[zid] = nil
+      if gw_squad_combat and type(gw_squad_combat.clear_rising_zombied) == "function" then
+        gw_squad_combat.clear_rising_zombied(zid)
+      end
+    end
+  end
+
+  if next(dormant_corpses)
+      and (last_dormant_scan_at == 0 or tg < last_dormant_scan_at or (tg - last_dormant_scan_at >= DORMANT_SCAN_INTERVAL_MS)) then
+    last_dormant_scan_at = tg
+    scan_dormant_corpses(tg)
+  end
+
+  if not next(pending_raises) then return end
+  local to_remove = {}
+
+  for vid, entry in pairs(pending_raises) do
+    if tg >= (entry.due_at or 0) then
+      local res = execute_raise(entry)
+      if res == "defer" then
+        entry.due_at = tg + SEARCH_DEFER_MS
+      else
+        to_remove[#to_remove + 1] = vid
+      end
+    end
+  end
+
+  for i = 1, #to_remove do
+    pending_raises[to_remove[i]] = nil
+  end
+end
+
+function on_offline_kill(winner, loser, victim_se)
+  if not (winner and loser and victim_se) then return nil end
+  if not is_eligible_target_squad(winner, OFFLINE_MAX_ZOMBIED_SQUAD_SIZE) then return nil end
+  if loser.player_id == "zombied" then return nil end
+  if is_protected_squad(loser) then return nil end
+
+  local vid = victim_se.id
+  if not vid or has_story_id(vid) then return nil end
+  local vsec = type(victim_se.section_name) == "function" and victim_se:section_name()
+  if is_protected_section(vsec) then return nil end
+  if axr_companions and axr_companions.non_task_companions and axr_companions.non_task_companions[vid] then
+    return nil
+  end
+
+  if not has_free_ids() then return nil end
+  if math.random(100) > OFFLINE_RAISE_CHANCE then return nil end
+
+  local rank = type(victim_se.character_rank) == "function" and victim_se:character_rank() or 0
+  local spawn_section = pick_zombied_section(rank)
+  local pos  = copy_vec(winner.position or victim_se.position)
+  local lvid = winner.m_level_vertex_id or victim_se.m_level_vertex_id
+  local gvid = winner.m_game_vertex_id or victim_se.m_game_vertex_id
+
+  if type(winner.add_squad_member) ~= "function" then return nil end
+  local new_id = winner:add_squad_member(spawn_section, pos, lvid, gvid)
+  if not new_id then return nil end
+
+  wear_pending[new_id] = true
+  local sim = type(alife) == "function" and alife()
+  finalize_new_member(winner, new_id, sim)
+  return new_id
+end
+
+function npc_on_hit_callback(npc, amount, local_direction, who, bone_index)
+  if bone_index == "from_death_callback" then return end
+  if not (npc and IsStalker(npc)) then return end
+  local nid = npc:id()
+  if not nid or nid == 0 then return end
+
+  if is_zombied_comm(npc) then
+    if npc:alive() then
+      play_voice(npc, "hit", nil, false)
+      if not rising_npcs[nid] then
+        alert_horde(npc, who, false)
+      end
+    end
+    return
+  end
+
+  headshot_victims[nid] = is_head_bone(npc, bone_index) and true or nil
+end
+
+function npc_on_death_callback(victim, who)
+  if not (victim and IsStalker(victim)) then return end
+  local vid = victim:id()
+  if not vid or vid == 0 then return end
+
+  local was_headshot = headshot_victims[vid] == true
+  headshot_victims[vid] = nil
+  dormant_corpses[vid]  = nil
+  pending_raises[vid]   = nil
+  voice_cooldowns[vid]  = nil
+  horde_cooldowns[vid]  = nil
+  horde_targets[vid]    = nil
+  rising_pending[vid]   = nil
+  rising_npcs[vid]      = nil
+  deferred_prime[vid]   = nil
+  clear_spawn_cb(vid)
+  if gw_squad_combat and type(gw_squad_combat.clear_rising_zombied) == "function" then
+    gw_squad_combat.clear_rising_zombied(vid)
+  end
+
+  if is_zombied_comm(victim) then
+    play_voice(victim, "death", victim:position(), true)
+    if who then
+      local who_id = type(who.id) == "function" and who:id() or nil
+      local is_entity = (type(IsStalker) ~= "function" and type(IsMonster) ~= "function")
+        or (type(IsStalker) == "function" and IsStalker(who))
+        or (type(IsMonster) == "function" and IsMonster(who))
+        or who_id == 0
+      local who_alive = is_entity and (type(who.alive) ~= "function" or who:alive())
+      if who_id ~= vid and who_alive and is_entity then
+        alert_horde(victim, who, false)
+      end
+    end
+    return
+  end
+
+  if was_headshot then return end
+  if raised_on_level >= MAX_RAISED_PER_LEVEL or not has_free_ids() then return end
+  if has_story_id(vid) then return end
+
+  local squad = get_npc_squad(victim)
+  if is_companion_npc(victim, vid, squad) then return end
+  if is_protected_squad(squad) then return end
+
+  if release_body_manager and type(release_body_manager.get_release_body_manager) == "function" then
+    local rbm = release_body_manager.get_release_body_manager()
+    if rbm and type(rbm.can_release) == "function" and rbm:can_release(victim) == false then
+      return
+    end
+  end
+
+  local sim = type(alife) == "function" and alife()
+  local se_v = sim and sim:object(vid)
+  local vsec = se_v and type(se_v.section_name) == "function" and se_v:section_name()
+  if is_protected_section(vsec) then return end
+
+  local pos = copy_vec(victim:position())
+  if not pos then return end
+  local lvid = type(victim.level_vertex_id) == "function" and victim:level_vertex_id() or nil
+  local gvid = type(victim.game_vertex_id) == "function" and victim:game_vertex_id() or nil
+  local rank = type(victim.character_rank) == "function" and victim:character_rank() or 0
+  local spawn_section = pick_zombied_section(rank)
+  local tg = type(time_global) == "function" and time_global() or 0
+
+  local raisers = collect_living_zombied()
+  local prox_hit, target_sq = find_proximity_target_squad(pos, gvid, raisers, who)
+  if prox_hit and target_sq then
+    if math.random(100) <= ONLINE_RAISE_CHANCE then
+      pending_raises[vid] = {
+        victim_id       = vid,
+        pos             = pos,
+        lvid            = lvid,
+        gvid            = gvid,
+        target_squad_id = target_sq.id,
+        spawn_section   = spawn_section,
+        due_at          = tg + math.random(MIN_RAISE_DELAY_MS, MAX_RAISE_DELAY_MS),
+      }
+    end
+    return
+  end
+
+  add_dormant_corpse(vid, {
+    victim_id     = vid,
+    pos           = pos,
+    lvid          = lvid,
+    gvid          = gvid,
+    spawn_section = spawn_section,
+    died_at       = tg,
+    expire_at     = tg + DORMANT_CORPSE_TTL_MS,
+  })
+end
+
+function npc_on_net_spawn(npc, se_npc)
+  if not npc then return end
+  local nid = npc:id()
+  if wear_pending[nid] then
+    wear_pending[nid] = nil
+    wear_npc_weapons(npc)
+    local pending = rising_pending[nid]
+    if pending then
+      rising_pending[nid] = nil
+      if type(npc.alive) == "function" and npc:alive() and is_zombied_comm(npc) then
+        if type(pending) == "table" and pending.pos and type(npc.position) == "function" and
+            type(npc.set_npc_position) == "function" and safe_dist_sq(npc:position(), pending.pos) > 2.25 then
+          local invalid_vid = MAX_U32_TYPE_SIZE or 4294967295
+          local target_pos = nil
+          if type(pending.lvid) == "number" and pending.lvid >= 0 and pending.lvid < invalid_vid then
+            local use_vid = pending.lvid
+            local base_pos = (utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(use_vid)) or pending.pos
+            if type(npc.accessible) == "function" and not npc:accessible(use_vid) and
+                type(npc.accessible_nearest) == "function" and base_pos then
+              local near_vid = npc:accessible_nearest(base_pos, copy_vec({ x = 0, y = 0, z = 0 }))
+              if type(near_vid) == "number" and near_vid >= 0 and near_vid < invalid_vid then
+                local npos = utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(near_vid)
+                local ndx = npos and ((npos.x or 0) - (pending.pos.x or 0)) or 0
+                local ndz = npos and ((npos.z or 0) - (pending.pos.z or 0)) or 0
+                local ndy = npos and math.abs((npos.y or 0) - (pending.pos.y or 0)) or 0
+                if (not npos) or ((ndx * ndx + ndz * ndz) <= 12.25 and ndy <= 1.5) then
+                  use_vid = near_vid
+                end
+              end
+            end
+            if utils and type(utils.level_vertex_position) == "function" then
+              target_pos = utils.level_vertex_position(use_vid)
+            end
+          end
+          if target_pos then
+            local tdx = (target_pos.x or 0) - (pending.pos.x or 0)
+            local tdz = (target_pos.z or 0) - (pending.pos.z or 0)
+            local tdy = math.abs((target_pos.y or 0) - (pending.pos.y or 0))
+            if (tdx * tdx + tdz * tdz) > 12.25 or tdy > 1.5 then
+              target_pos = pending.pos
+            end
+          end
+          target_pos = target_pos or pending.pos
+          if target_pos then
+            npc:set_npc_position(target_pos)
+          end
+        end
+
+        local tg = type(time_global) == "function" and time_global() or 0
+        local rising_until = tg + math.random(MIN_TURN_MS, MAX_TURN_MS)
+        if utils and type(utils.save_var) == "function" then
+          utils.save_var(npc, "gw_zombie_rising_until", rising_until)
+          utils.save_var(npc, "gw_zombie_standup_until", nil)
+          utils.save_var(npc, "gw_zombie_sw_done", true)
+          utils.save_var(npc, "wounded_state", "wounded_zombie")
+          utils.save_var(npc, "wounded_fight", "false")
+        end
+        rising_npcs[nid] = {
+          started_at    = tg,
+          until_t       = rising_until,
+          next_pulse_at = tg + RISING_FIRST_PULSE_MS,
+          shouted       = false,
+          standup       = false,
+        }
+        if type(npc.set_health_ex) == "function" then
+          npc:set_health_ex(RISING_HP)
+        else
+          npc.health = RISING_HP
+        end
+        if type(npc.wounded) == "function" then npc:wounded(true) end
+        if type(npc.movement_enabled) == "function" then npc:movement_enabled(false) end
+        local st_n = db and db.storage and db.storage[nid]
+        local wm = st_n and st_n.wounded and st_n.wounded.wound_manager
+        if wm and type(wm.update) == "function" then
+          wm:update()
+        end
+        if type(npc.set_movement_type) == "function" and move and move.stand ~= nil then npc:set_movement_type(move.stand) end
+        if type(npc.set_mental_state) == "function" and anim and anim.danger ~= nil then npc:set_mental_state(anim.danger) end
+        if type(npc.set_body_state) == "function" and move and move.crouch ~= nil then npc:set_body_state(move.crouch) end
+        if type(npc.set_item) == "function" and object and object.idle ~= nil then npc:set_item(object.idle, nil) end
+        if type(npc.set_sight) == "function" and look and look.cur_dir ~= nil then npc:set_sight(look.cur_dir, nil, 0) end
+        if st_n then st_n._wake_order = true end
+        if state_mgr and type(state_mgr.set_state) == "function" then
+          local rise_state = (state_lib and state_lib.states and state_lib.states.wounded_zombie_rise)
+            and "wounded_zombie_rise" or "wounded_zombie"
+          local sm = st_n and st_n.state_mgr
+          if sm then
+            sm.combat = false
+            sm.alife = false
+          end
+          state_mgr.set_state(npc, rise_state, nil, nil, nil, { fast_set = true })
+        end
+        if not spawn_cb_ids[nid] then
+          deferred_prime[nid] = true
+        end
+        local pos = npc:position()
+        play_voice(npc, "rising", pos, true)
+      end
+    elseif type(npc.alive) == "function" and npc:alive() and is_zombied_comm(npc) then
+      play_voice(npc, "rising", npc:position(), true)
+    end
+  elseif type(npc.alive) == "function" and npc:alive() and is_zombied_comm(npc)
+      and utils and type(utils.load_var) == "function" then
+    local saved_until = tonumber(utils.load_var(npc, "gw_zombie_rising_until"))
+    local saved_standup = utils.load_var(npc, "gw_zombie_standup_until")
+    if saved_until ~= nil and saved_standup == nil then
+      local tg = type(time_global) == "function" and time_global() or 0
+      local rising_until = saved_until
+      if rising_until - tg > 25000 then
+        rising_until = tg + math.random(MIN_TURN_MS, MAX_TURN_MS)
+        if type(utils.save_var) == "function" then
+          utils.save_var(npc, "gw_zombie_rising_until", rising_until)
+        end
+      end
+      rising_npcs[nid] = {
+        started_at    = tg,
+        until_t       = rising_until,
+        next_pulse_at = tg + RISING_FIRST_PULSE_MS,
+        shouted       = false,
+        standup       = false,
+      }
+      if type(npc.wounded) == "function" then npc:wounded(true) end
+      if type(npc.movement_enabled) == "function" then npc:movement_enabled(false) end
+      local st_n = db and db.storage and db.storage[nid]
+      local wm = st_n and st_n.wounded and st_n.wounded.wound_manager
+      if wm and type(wm.update) == "function" then
+        wm:update()
+      end
+      if type(npc.set_movement_type) == "function" and move and move.stand ~= nil then npc:set_movement_type(move.stand) end
+      if type(npc.set_mental_state) == "function" and anim and anim.danger ~= nil then npc:set_mental_state(anim.danger) end
+      if type(npc.set_body_state) == "function" and move and move.crouch ~= nil then npc:set_body_state(move.crouch) end
+      if type(npc.set_item) == "function" and object and object.idle ~= nil then npc:set_item(object.idle, nil) end
+      if type(npc.set_sight) == "function" and look and look.cur_dir ~= nil then npc:set_sight(look.cur_dir, nil, 0) end
+      if st_n then st_n._wake_order = true end
+      if state_mgr and type(state_mgr.set_state) == "function" then
+        local rise_state = (state_lib and state_lib.states and state_lib.states.wounded_zombie_rise)
+          and "wounded_zombie_rise" or "wounded_zombie"
+        local sm = st_n and st_n.state_mgr
+        if sm then
+          sm.combat = false
+          sm.alife = false
+        end
+        state_mgr.set_state(npc, rise_state, nil, nil, nil, { fast_set = true })
+      end
+      deferred_prime[nid] = true
+    end
+  end
+end
+
+function npc_on_net_destroy(npc)
+  if not npc then return end
+  local nid = npc:id()
+  headshot_victims[nid] = nil
+  dormant_corpses[nid]  = nil
+  voice_cooldowns[nid]  = nil
+  horde_cooldowns[nid]  = nil
+  horde_targets[nid]    = nil
+  pending_raises[nid]   = nil
+  rising_pending[nid]   = nil
+  rising_npcs[nid]      = nil
+  deferred_prime[nid]   = nil
+  clear_spawn_cb(nid)
+  if gw_squad_combat and type(gw_squad_combat.clear_rising_zombied) == "function" then
+    gw_squad_combat.clear_rising_zombied(nid)
+  end
+end
+
+function actor_on_update()
+  if next(deferred_prime) then
+    process_deferred_primes()
+  end
+  if (not next(pending_raises)) and (not next(dormant_corpses)) and #active_particles == 0 and (not next(rising_npcs)) then return end
+  local tg = type(time_global) == "function" and time_global() or 0
+  if tg - last_tick_at < TICK_INTERVAL_MS then return end
+  last_tick_at = tg
+  process_pending_raises(tg)
+end
+
+function actor_on_update_slow()
+  process_pending_raises()
+end
+
+function on_level_changing()
+  reset_state()
+end
+
+function on_game_start()
+  if type(RegisterScriptCallback) ~= "function" then return end
+  RegisterScriptCallback("npc_on_hit_callback",    npc_on_hit_callback)
+  RegisterScriptCallback("npc_on_death_callback",  npc_on_death_callback)
+  RegisterScriptCallback("npc_on_net_spawn",     npc_on_net_spawn)
+  RegisterScriptCallback("npc_on_net_destroy",   npc_on_net_destroy)
+  RegisterScriptCallback("actor_on_update",      actor_on_update)
+  RegisterScriptCallback("actor_on_update_slow", actor_on_update_slow)
+  RegisterScriptCallback("on_level_changing",    on_level_changing)
+  RegisterScriptCallback("actor_on_net_destroy", on_level_changing)
+end
