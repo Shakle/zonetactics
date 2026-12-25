@@ -2,6 +2,8 @@ local gs = GetString
 local elapsedTime = nil
 local ENABLE_DELETE_LOGS = false
 local npc_in_squad_cache = {}
+
+
 local PACKED_INVENTORY_VERSION = 1
 
 -- One SHARED scan window per tick covers ALL queued squads (plan C1). The
@@ -22,7 +24,7 @@ local inventory_pack_scan_generation = 0
 -- [A3_METRICS] Temporary diagnostics for the new-game start freeze (fixes_plan A3).
 -- Counters are cheap; reports are throttled and use utils.warn so they always
 -- reach openxray_ruut.log regardless of DEV_DEBUG. Remove after A3 is fixed.
-local A3_METRICS_REPORT_INTERVAL_MS = 5000
+local A3_METRICS_REPORT_INTERVAL_MS = 0
 local A3_PACK_WARN_MS = 5
 local A3_UNPACK_WARN_MS = 5
 local A3_TICK_WARN_MS = 10
@@ -31,9 +33,13 @@ local A3_TICK_WARN_MS = 10
 -- the same value inside a frame and cannot measure per-call cost (A3 logs
 -- showed 0 ms while frames were ~180 ms). os.clock() has real resolution.
 local a3_now_ms = time_global
-if type(os) == "table" and type(os.clock) == "function" then
+if A3_METRICS_REPORT_INTERVAL_MS > 0 and type(os) == "table" and type(os.clock) == "function" then
   a3_now_ms = function()
     return os.clock() * 1000
+  end
+elseif A3_METRICS_REPORT_INTERVAL_MS <= 0 then
+  a3_now_ms = function()
+    return 0
   end
 end
 
@@ -75,6 +81,9 @@ local a3_metrics = {
 }
 
 local function a3_note_queue_add(squad_id)
+  if A3_METRICS_REPORT_INTERVAL_MS <= 0 then
+    return
+  end
   a3_metrics.queue_now = a3_metrics.queue_now + 1
   if a3_metrics.queue_now > a3_metrics.queue_peak then
     a3_metrics.queue_peak = a3_metrics.queue_now
@@ -90,13 +99,16 @@ local function a3_note_queue_remove(squad_id)
     return false
   end
   inventory_pack_queue[squad_id] = nil
-  if a3_metrics.queue_now > 0 then
+  if A3_METRICS_REPORT_INTERVAL_MS > 0 and a3_metrics.queue_now > 0 then
     a3_metrics.queue_now = a3_metrics.queue_now - 1
   end
   return true
 end
 
 local function a3_note_pack(squad_id, t0, member_count)
+  if A3_METRICS_REPORT_INTERVAL_MS <= 0 then
+    return
+  end
   local dt = a3_now_ms() - t0
   a3_metrics.pack_calls = a3_metrics.pack_calls + 1
   a3_metrics.pack_members_total = a3_metrics.pack_members_total + (member_count or 0)
@@ -117,6 +129,9 @@ local function a3_note_pack(squad_id, t0, member_count)
 end
 
 local function a3_note_unpack(squad_id, t0, requested, spawned)
+  if A3_METRICS_REPORT_INTERVAL_MS <= 0 then
+    return
+  end
   local dt = a3_now_ms() - t0
   a3_metrics.unpack_ms = a3_metrics.unpack_ms + dt
   a3_metrics.unpack_requested = a3_metrics.unpack_requested + (requested or 0)
@@ -137,6 +152,9 @@ local function a3_note_unpack(squad_id, t0, requested, spawned)
 end
 
 local function a3_report(now)
+  if A3_METRICS_REPORT_INTERVAL_MS <= 0 then
+    return
+  end
   local m = a3_metrics
   local active = m.queue_now > 0
     or m.pack_calls ~= m.snap_pack_calls
@@ -332,6 +350,7 @@ function sim_squad_scripted:init_squad_on_load()
   self:set_squad_sympathy()
   sim_board.get_sim_board():assign_squad_to_smart(self, self.smart_id)
   self.current_action = 0
+  self.assigned_target_id = self.assigned_target_id or self.current_target_id or self.latest_target_id
   --self.need_to_reset_location_masks = true
   --alun_utils.debug_write(self:name().."init_squad_on_load end")
 end
@@ -455,19 +474,55 @@ function sim_squad_scripted:update()
   end
 
   local can_recover_failed_path = not self.__next_path_fail_recovery or tg >= self.__next_path_fail_recovery
+  self.__path_fail_strikes = self.__path_fail_strikes or {}
 
+  local member_ids = {}
   for k in self:squad_members() do
-    if db.storage[k.id] and sim_brain.initialized then
-      local st = db.storage[k.id]
-      local npc = st.object
+    if k and k.id then
+      member_ids[#member_ids + 1] = k.id
+    end
+  end
+
+  if self.online and sim_brain.initialized then
+    for i = 1, #member_ids do
+      local mid = member_ids[i]
+      local st = db.storage[mid]
+      local npc = st and st.object
       if npc then
-        local is_failed = npc:is_builded_path_failed()
-        if is_failed and can_recover_failed_path then
-          sim_squad.remove_squad(self)
-          return
+        local on_game_path = game_object and game_object.game_path and
+          IsStalker(npc) and type(npc.path_type) == "function" and npc:path_type() == game_object.game_path
+        local reach_st = st.reach_task_location
+        local in_combat = (type(npc.best_enemy) == "function" and npc:best_enemy() ~= nil) or
+          (gw_squad_combat and type(gw_squad_combat.fighting_now) == "function" and gw_squad_combat.fighting_now(npc) == true)
+        local reach_managing = (reach_st and reach_st._reach_active == true) or
+          (self.current_action == 0 and self.assigned_target_id ~= nil and not in_combat)
+        if on_game_path or reach_managing then
+          self.__path_fail_strikes[mid] = nil
+        else
+          local is_failed = type(npc.is_builded_path_failed) == "function" and npc:is_builded_path_failed()
+          if is_failed then
+            local cur_lv = type(npc.level_vertex_id) == "function" and npc:level_vertex_id() or nil
+            local cur_pos = type(npc.position) == "function" and npc:position() or nil
+            local prev = self.__path_fail_strikes[mid]
+            -- Sliced A* (put_aside) temporarily marks level_path as failed across frames; only reset after >=2.5s stalled in one spot.
+            local same_spot = prev and prev.lvid == cur_lv and (not (cur_pos and prev.x) or ((cur_pos.x - prev.x) ^ 2 + (cur_pos.z - prev.z) ^ 2 < 1.0))
+            if same_spot and tg - prev.since >= 2500 then
+              if can_recover_failed_path and cur_lv and type(npc.set_dest_level_vertex_id) == "function" then
+                npc:set_dest_level_vertex_id(cur_lv)
+                self.__next_path_fail_recovery = tg + 10000
+                self.__path_fail_strikes[mid] = nil
+              end
+            elseif not same_spot then
+              self.__path_fail_strikes[mid] = {lvid = cur_lv, x = cur_pos and cur_pos.x, z = cur_pos and cur_pos.z, since = tg}
+            end
+          else
+            self.__path_fail_strikes[mid] = nil
+          end
         end
       end
     end
+  elseif next(self.__path_fail_strikes) then
+    self.__path_fail_strikes = {}
   end
 
   SendScriptCallback("squad_on_update", self)
@@ -521,6 +576,14 @@ local function get_help_target_id(squad)
   return
 end
 
+-- Arrival is a state transition, not just geometric proximity. Keep the
+-- geometric predicate unchanged for movement and other users of am_i_reached.
+local function can_finish_reach(squad, target)
+  if not IsSmart(target) or not (sim_squad and sim_squad.assault_active) then return true end
+  if sim_squad.restore_player_order then sim_squad.restore_player_order(squad) end
+  return not sim_squad.assault_active(squad, target, squad.gw_order_target == target.id)
+end
+
 -- This update is called for all squads with a scripted smart_terrain target
 function sim_squad_scripted:specific_update(script_target_id)
   --alun_utils.debug_write(strformat("%s:specific_update",self:name()))
@@ -544,12 +607,13 @@ function sim_squad_scripted:specific_update(script_target_id)
       -- if not (self.online) then
       -- TeleportSquad(self,se_target.position,se_target.m_level_vertex_id,se_target.m_game_vertex_id)
       -- end
-      if (se_target:am_i_reached(self)) then
+      if (se_target:am_i_reached(self) and can_finish_reach(self, se_target)) then
         se_target:on_after_reach(self)
         self.current_target_id = self.assigned_target_id
         self.current_action = 1
 
         self.stay_time = game.get_game_time()
+        if IsSmart(se_target) and sim_squad.settle_player_order then sim_squad.settle_player_order(self, se_target) end
       end
       return
     elseif (self.current_action == 1 and self.current_target_id == self.assigned_target_id) then
@@ -581,7 +645,8 @@ function sim_squad_scripted:generic_update()
     return -- so that squad doesn't continously try to find target which lowers FPS
   end
 
-  self.assigned_target_id = get_help_target_id(self) or self.assigned_target_id or self.current_target_id
+  local ordered = sim_squad and sim_squad.player_order_protected and sim_squad.player_order_protected(self)
+  self.assigned_target_id = (not ordered and get_help_target_id(self)) or self.assigned_target_id or self.current_target_id
 
   if self.assigned_target_id then
     self.latest_target_id = self.assigned_target_id
@@ -590,6 +655,12 @@ function sim_squad_scripted:generic_update()
   if (self.current_action) then
     local se_target =
       self.assigned_target_id and simulation_objects.get_sim_obj_registry().objects[self.assigned_target_id]
+    if not se_target and self.assigned_target_id then
+      local obj = alife_object(self.assigned_target_id)
+      if IsSquad(obj) and not obj.__gw_released and obj:npc_count() > 0 then
+        se_target = obj
+      end
+    end
 
     -- Evaluate current assigned target; make sure it is still valid
     if (se_target and se_target:target_precondition(self, true)) then
@@ -600,11 +671,12 @@ function sim_squad_scripted:generic_update()
       end
 
       if (self.current_action == 0) then
-        if (se_target:am_i_reached(self)) then
+        if (se_target:am_i_reached(self) and can_finish_reach(self, se_target)) then
           se_target:on_after_reach(self)
           self.current_target_id = self.assigned_target_id
           self.current_action = 1
           self.stay_time = game.get_game_time()
+          if IsSmart(se_target) and sim_squad.settle_player_order then sim_squad.settle_player_order(self, se_target) end
         end
         return
       elseif (self.current_action == 1 and self.current_target_id == self.assigned_target_id) then
@@ -617,6 +689,8 @@ function sim_squad_scripted:generic_update()
       end
     end
   end
+
+  if ordered then return end
 
   -- Find a new target
   local target = SIMBOARD:get_squad_target(self) or SIMBOARD:get_squad_target(self, false, true)
@@ -674,7 +748,7 @@ function sim_squad_scripted:remove_squad()
       if (smart_id and smart_id ~= MAX_COUNT_ID_SIZE) then
         local smart = alife_object(smart_id)
         if smart ~= nil then
-          smart:unregister_npc(self)
+          smart:unregister_npc(se_obj)
         end
       end
       self:unregister_member(id)
@@ -699,7 +773,9 @@ function sim_squad_scripted:remove_npc(npc_id)
     if smart_id ~= MAX_COUNT_ID_SIZE then
       local smart = alife_object(smart_id)
       if smart ~= nil then
-        smart:unregister_npc(self)
+        -- 2026-11-16: бойца, а не отряд (unregister_npc чистит запись по obj.id; с отрядом вызов не делал ничего,
+        -- запись бойца снимал только se_stalker:on_unregister при удалении объекта)
+        smart:unregister_npc(se_obj)
       end
     end
 
@@ -938,6 +1014,7 @@ function sim_squad_scripted:add_squad_member(spawn_section, spawn_position, lv_i
 
   local sim = alife()
   local obj = sim:create(spawn_section, spawn_position, lv_id, gv_id)
+  if not obj then return nil end
   if obj and obj.reroll_fe_visual then
     obj:reroll_fe_visual()
   end
@@ -960,6 +1037,210 @@ function sim_squad_scripted:add_squad_member(spawn_section, spawn_position, lv_i
   -- End Alundaio
 
   return obj.id
+end
+
+-- Пополнение сохраняет живых бойцов, ID отряда и его приказы.
+-- place (2026-11-14, gw_squad_refill.spawn_place): {pos, lvid, gvid} - где появятся новички; без него - центр точки.
+function sim_squad_scripted:reinforce_at_smart(smart, desired, place)
+  local ini = system_ini()
+  local pool = utils.parse_names(ini:r_string_ex(self:section_name(), "npc_random") or "")
+  if #pool == 0 then return 0, "invalid_section" end
+  for _, section in ipairs(pool) do if not ini:section_exist(section) then return 0, "invalid_section" end end
+  local initial = self:npc_count()
+  local added, reason = 0, "ok"
+  for _ = 1, math.max(0, desired - self:npc_count()) do
+    local bound = axr_main.alife:r_value("alife", "enable_bound_spawn_squads", 1, true)
+    local reserve = axr_main.alife:r_value("alife", "bound_spawn_squads_value", 2, 50)
+    if bound and not alife():has_enough_ids(reserve) then reason = "id_limit"; break end
+    local ok, id = pcall(self.add_squad_member, self, pool[math.random(#pool)], place and place.pos or smart.position,
+      place and place.lvid or smart.m_level_vertex_id, place and place.gvid or smart.m_game_vertex_id)
+    if not ok then printf("[map_restore] add member failed: %s", tostring(id)); reason = "error"; break end
+    if not id then reason = "refused"; break end
+    local npc = alife_object(id)
+    if npc then
+      smart:register_npc(npc)
+      SIMBOARD:setup_squad_and_group(npc)
+    end
+    added = added + 1
+  end
+  if added > 0 then
+    self:set_squad_relation()
+    self:refresh()
+    cse_alife_online_offline_group.update(self)
+    sim_offline_control.calculate_squad_power(self)
+  end
+  if self:npc_count() < desired and reason == "ok" then reason = "refused" end
+  return math.max(0, self:npc_count() - initial), reason
+end
+
+-- Штатный размер отряда: верхняя граница npc_in_squad по тем же правилам, что при создании (свой файл фракции).
+-- nil - у отряда нет случайного состава (уникальные, службы).
+function sim_squad_scripted:full_size()
+  local ini = system_ini()
+  local settings_id = self:section_name()
+  if not ini:r_string_ex(settings_id, "npc_random") then return nil end
+  local fac = self:get_squad_community()
+  local count
+  if fac then
+    local custom = npc_in_squad_cache[fac]
+    if custom == nil then
+      custom = false
+      local custom_path = strformat("misc\\squad_descr\\custom\\%s.ltx", fac)
+      if config_file_exists(custom_path) then
+        custom = ini_file(custom_path)
+      end
+      npc_in_squad_cache[fac] = custom
+    end
+    if custom and custom:section_exist(settings_id) and custom:line_exist(settings_id, "npc_in_squad") then
+      count = custom:r_string(settings_id, "npc_in_squad")
+    end
+  end
+  local range = alun_utils.str_explode(count or ini:r_string_ex(settings_id, "npc_in_squad") or "1,2", ",")
+  return tonumber(range[2]) or tonumber(range[1])
+end
+
+local function is_service_or_unique_squad(squad)
+  local fac = squad.get_squad_community and squad:get_squad_community()
+  if fac == "trader" then return true end
+  local section = squad.section_name and squad:section_name() or ""
+  if type(section) == "string" then
+    if section:find("_trader", 1, true) or
+       section:find("_mechanic", 1, true) or
+       section:find("_barmen", 1, true) or
+       section:find("_medik", 1, true) or
+       section:find("_medic", 1, true) or
+       section:find("_doctor", 1, true) or
+       section:find("_explorer", 1, true) or
+       section:find("_leader", 1, true) then
+      return true
+    end
+  end
+  if IsUniqSquad and IsUniqSquad(squad) then return true end
+  return false
+end
+
+local function pick_hidden_spawn_vertex(squad, spawn_smart, base_pos, base_lvi, base_gvi)
+  if not spawn_smart or not base_pos or not base_lvi or base_lvi >= 4294967295 or not base_gvi then
+    return base_pos, base_lvi
+  end
+  if is_service_or_unique_squad(squad) then
+    return base_pos, base_lvi
+  end
+  local al = alife and alife()
+  local gg = game_graph and game_graph()
+  local actor = db and db.actor
+  if not al or not gg or not actor or not actor:alive() then
+    return base_pos, base_lvi
+  end
+  if not gg:valid_vertex_id(base_gvi) then
+    return base_pos, base_lvi
+  end
+  local actor_gv = actor:game_vertex_id()
+  if not gg:valid_vertex_id(actor_gv) then
+    return base_pos, base_lvi
+  end
+  if gg:vertex(actor_gv):level_id() ~= gg:vertex(base_gvi):level_id() then
+    return base_pos, base_lvi
+  end
+  local actor_pos = actor:position()
+  if not actor_pos or actor_pos:distance_to_sqr(base_pos) > 85 ^ 2 then
+    return base_pos, base_lvi
+  end
+  if not level or not level.vertex_in_direction or not utils or not utils.level_vertex_position then
+    return base_pos, base_lvi
+  end
+
+  local dev = device and device()
+  local cam_pos = (dev and dev.cam_pos) or vector():set(actor_pos.x, actor_pos.y + 1.6, actor_pos.z)
+  local cam_dir = (dev and dev.cam_dir) or (actor.direction and actor:direction())
+  if not cam_pos or not cam_dir then
+    return base_pos, base_lvi
+  end
+  local cdx, cdy, cdz = cam_dir.x, cam_dir.y, cam_dir.z
+  local clen = math.sqrt(cdx * cdx + cdy * cdy + cdz * cdz)
+  if clen < 0.001 then
+    return base_pos, base_lvi
+  end
+  cdx, cdy, cdz = cdx / clen, cdy / clen, cdz / clen
+
+  local see_fn = level.ray_vision_transparency
+  local pick_fn = level.ray_pick_cover
+  local sheer_fn = level.is_sheer_island
+  local ray_dir = vector()
+
+  local function eval_spot(p)
+    local vx = p.x - cam_pos.x
+    local vy = (p.y + 1.4) - cam_pos.y
+    local vz = p.z - cam_pos.z
+    local dist = math.sqrt(vx * vx + vy * vy + vz * vz)
+    if dist < 0.001 then
+      return false, false
+    end
+    local ux, uy, uz = vx / dist, vy / dist, vz / dist
+    local dot = ux * cdx + uy * cdy + uz * cdz
+    local behind_fov = dot < 0.25
+    local occluded = false
+    if dist > 1.0 then
+      ray_dir:set(ux, uy, uz)
+      if see_fn then
+        local t = see_fn(cam_pos, ray_dir, dist - 0.5)
+        occluded = (type(t) == "number" and t < 0.15)
+      elseif pick_fn then
+        local hit = pick_fn(cam_pos, ray_dir, dist - 0.5)
+        occluded = (type(hit) == "number" and hit > 0 and hit < dist - 0.8)
+      end
+    end
+    return occluded, behind_fov
+  end
+
+  local base_actor_d2 = actor_pos:distance_to_sqr(base_pos)
+  if base_actor_d2 >= 12 ^ 2 then
+    local b_occ, b_bh = eval_spot(base_pos)
+    if b_occ or b_bh then
+      return base_pos, base_lvi
+    end
+  end
+
+  local best_pos, best_vid, best_score
+  local seen = {}
+  local probe_dir = vector()
+  local radii = { 12, 22, 32 }
+  for step = 0, 11 do
+    local ang = step * (math.pi / 6)
+    probe_dir:set(math.cos(ang), 0, math.sin(ang))
+    for ri = 1, #radii do
+      local vid = level.vertex_in_direction(base_lvi, probe_dir, radii[ri])
+      if vid and vid < 4294967295 and vid ~= base_lvi and not seen[vid] then
+        seen[vid] = true
+        if not (sheer_fn and sheer_fn(vid)) then
+          local p = utils.level_vertex_position(vid)
+          if p and math.abs(p.y - base_pos.y) <= 4.5 then
+            local da2 = actor_pos:distance_to_sqr(p)
+            if da2 >= 10 ^ 2 then
+              local occ, bh = eval_spot(p)
+              if occ or bh then
+                local tier = (occ and bh) and 300 or (occ and 200 or 100)
+                local db2 = p:distance_to_sqr(base_pos)
+                local d_base = math.sqrt(db2)
+                local d_actor = math.sqrt(da2)
+                local score = tier - d_base * 1.5 + math.min(d_actor, 45) * 0.5
+                if not best_score or score > best_score then
+                  best_score = score
+                  best_pos = p
+                  best_vid = vid
+                end
+                if occ and bh and db2 <= 24 ^ 2 then
+                  return p, vid
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  return best_pos or base_pos, best_vid or base_lvi
 end
 
 function sim_squad_scripted:create_npc(spawn_smart, pos, lvid, gvid)
@@ -1016,6 +1297,7 @@ function sim_squad_scripted:create_npc(spawn_smart, pos, lvid, gvid)
     end
 
     self.smart_id = spawn_smart.id
+    base_spawn_position, base_lvi = pick_hidden_spawn_vertex(self, spawn_smart, base_spawn_position, base_lvi, base_gvi)
   else
     base_spawn_position = pos or self.position
     base_lvi = lvid or self.m_level_vertex_id
@@ -1196,32 +1478,124 @@ function sim_squad_scripted:get_squad_community()
   return squad_community
 end
 
-function sim_squad_scripted:set_squad_community(newFaction)
-  self.player_id = newFaction
+local community_team_cache = nil
 
-  for k in self:squad_members() do
-    utils.debug(
-      "sim_squad_scripted:set_squad_community, squad=[%s] npc=[%s] id=[%s] (%s) db.storage[k.id]=[%s]",
-      self:name(),
-      k.object:name(),
-      k.object.id,
-      k.id,
-      db.storage[k.id]
-    )
-    local client_obj = db.storage[k.id] and db.storage[k.id].object
-    if client_obj then
-      client_obj:set_character_community(newFaction)
+local function get_community_team_id(faction)
+  if type(faction) ~= "string" or faction == "" then
+    return nil
+  end
+  if community_team_cache == nil then
+    local ini = type(system_ini) == "function" and system_ini() or nil
+    local raw = ini and type(ini.r_string_ex) == "function" and ini:r_string_ex("game_relations", "communities") or nil
+    if type(raw) ~= "string" or raw == "" then
+      return nil
     end
-    if k and k.id and k.object then
-      k.object:set_community(newFaction)
-      SIMBOARD:setup_squad_and_group(k.object)
+    local cache = {}
+    for name, id_str in string.gmatch(raw, "([^,%s]+)%s*,%s*(%-?%d+)") do
+      local num = tonumber(id_str)
+      if num then
+        cache[name] = num
+      end
+    end
+    community_team_cache = cache
+  end
+  return community_team_cache[faction]
+end
+
+function sim_squad_scripted:set_squad_community(newFaction)
+  if not newFaction or newFaction == "" then
+    return
+  end
+
+  local oldFaction = nil
+  if squad_community_by_behaviour and self.player_id then
+    oldFaction = squad_community_by_behaviour[self.player_id]
+  end
+  if not oldFaction then
+    oldFaction = self.player_id
+  end
+
+  local had_spot = (self.simulation_spot ~= nil) or (self.current_spot_id ~= nil and self.spot_section ~= nil)
+  local prev_spot_id = self.current_spot_id
+  if had_spot and type(self.hide) == "function" then
+    self:hide()
+    if self.current_spot_id == nil and prev_spot_id ~= nil then
+      self.current_spot_id = prev_spot_id
     end
   end
 
-  if self.simulation_spot then
-    level.map_remove_object_spot(self.id, self.simulation_spot)
-    self.simulation_spot = nil
-    self:show()
+  self.player_id = newFaction
+
+  if sim_tables and sim_tables.registered_squads then
+    local rec = nil
+    if oldFaction and oldFaction ~= newFaction and sim_tables.registered_squads[oldFaction] then
+      rec = sim_tables.registered_squads[oldFaction][self.id]
+      sim_tables.registered_squads[oldFaction][self.id] = nil
+    end
+    if newFaction ~= "trader" then
+      if not sim_tables.registered_squads[newFaction] then
+        sim_tables.registered_squads[newFaction] = {}
+      end
+      if not sim_tables.registered_squads[newFaction][self.id] then
+        sim_tables.registered_squads[newFaction][self.id] = rec or {}
+      end
+    end
+  end
+
+  local new_team = get_community_team_id(newFaction)
+
+  for k in self:squad_members() do
+    local se_member = k and (k.object or (k.id and type(alife_object) == "function" and alife_object(k.id)))
+    utils.debug(
+      "sim_squad_scripted:set_squad_community, squad=[%s] npc=[%s] id=[%s] (%s) db.storage[k.id]=[%s]",
+      self:name(),
+      se_member and se_member:name() or "nil",
+      se_member and se_member.id or "nil",
+      k and k.id or "nil",
+      k and k.id and db.storage[k.id] or "nil"
+    )
+    local client_obj = k and k.id and db.storage[k.id] and db.storage[k.id].object
+    local squad_num =
+      (client_obj and type(client_obj.squad) == "function" and client_obj:squad()) or
+      (se_member and se_member.squad) or 0
+    local group_num =
+      (client_obj and type(client_obj.group) == "function" and client_obj:group()) or
+      (se_member and se_member.group) or 0
+    if client_obj then
+      if type(client_obj.set_character_community) == "function" then
+        client_obj:set_character_community(newFaction, squad_num, group_num)
+      end
+      if newFaction == "zombied" then
+        if sr_light and type(sr_light.disable_torch) == "function" then
+          sr_light.disable_torch(client_obj, true)
+        end
+        if db.storage[k.id] then
+          db.storage[k.id].srlight_timer = nil
+        end
+      end
+    end
+    if k and k.id and se_member then
+      if type(se_member.set_community) == "function" then
+        se_member:set_community(newFaction)
+      end
+      if new_team ~= nil and se_member.team ~= nil then
+        se_member.team = new_team
+      end
+      if SIMBOARD and type(SIMBOARD.setup_squad_and_group) == "function" then
+        SIMBOARD:setup_squad_and_group(se_member)
+      end
+    end
+  end
+
+  if type(self.show) == "function" then
+    local can_show =
+      had_spot or
+      self.current_spot_id ~= nil or
+      self.registered_in_simultaion or
+      (gm_actor_hunter and gm_actor_hunter.hunters_squads and gm_actor_hunter.hunters_squads[self.id])
+    if can_show then
+      self:show()
+    end
   end
 end
 
@@ -1587,32 +1961,34 @@ local function process_inventory_pack_queue()
   end
 
   -- [A3_METRICS] per-tick accounting + throttled aggregate report.
-  local a3_t1 = a3_now_ms()
-  local m = a3_metrics
-  m.tick_calls = m.tick_calls + 1
-  m.tick_ms = m.tick_ms + (a3_t1 - a3_t0)
-  m.tick_scan_ms = m.tick_scan_ms + (a3_t_scan_done - a3_t0)
-  m.tick_release_ms = m.tick_release_ms + (a3_t1 - a3_t_scan_done)
-  m.tick_ids_scanned = m.tick_ids_scanned + a3_ids_scanned
-  m.tick_items_found = m.tick_items_found + a3_items_found
-  local a3_dt = a3_t1 - a3_t0
-  if a3_dt >= m.tick_max_ms then
-    m.tick_max_ms = a3_dt
-  end
-  if a3_dt > A3_TICK_WARN_MS then
-    utils.warn(
-      "[A3_METRICS][process_inventory_pack_queue] SLOW tick ms=%s q=%s scan_ms=%s release_ms=%s ids=%s found=%s released_entries=%s",
-      tostring(a3_dt),
-      tostring(#queue_ids),
-      tostring(a3_t_scan_done - a3_t0),
-      tostring(a3_t1 - a3_t_scan_done),
-      tostring(a3_ids_scanned),
-      tostring(a3_items_found),
-      tostring(released_entries)
-    )
-  end
-  if not m.report_t or a3_t1 - m.report_t >= A3_METRICS_REPORT_INTERVAL_MS then
-    a3_report(a3_t1)
+  if A3_METRICS_REPORT_INTERVAL_MS > 0 then
+    local a3_t1 = a3_now_ms()
+    local m = a3_metrics
+    m.tick_calls = m.tick_calls + 1
+    m.tick_ms = m.tick_ms + (a3_t1 - a3_t0)
+    m.tick_scan_ms = m.tick_scan_ms + (a3_t_scan_done - a3_t0)
+    m.tick_release_ms = m.tick_release_ms + (a3_t1 - a3_t_scan_done)
+    m.tick_ids_scanned = m.tick_ids_scanned + a3_ids_scanned
+    m.tick_items_found = m.tick_items_found + a3_items_found
+    local a3_dt = a3_t1 - a3_t0
+    if a3_dt >= m.tick_max_ms then
+      m.tick_max_ms = a3_dt
+    end
+    if a3_dt > A3_TICK_WARN_MS then
+      utils.warn(
+        "[A3_METRICS][process_inventory_pack_queue] SLOW tick ms=%s q=%s scan_ms=%s release_ms=%s ids=%s found=%s released_entries=%s",
+        tostring(a3_dt),
+        tostring(#queue_ids),
+        tostring(a3_t_scan_done - a3_t0),
+        tostring(a3_t1 - a3_t_scan_done),
+        tostring(a3_ids_scanned),
+        tostring(a3_items_found),
+        tostring(released_entries)
+      )
+    end
+    if not m.report_t or a3_t1 - m.report_t >= A3_METRICS_REPORT_INTERVAL_MS then
+      a3_report(a3_t1)
+    end
   end
 end
 
@@ -1872,6 +2248,10 @@ function sim_squad_scripted:switch_online()
       tostring(self:npc_count())
     )
   end
+  if self.sim_combat_manager and not self.sim_combat_manager.disbanded and
+      not (self.sim_combat_manager.has_valid_offline_pair and self.sim_combat_manager:has_valid_offline_pair()) then
+    self.sim_combat_manager:disband("online")
+  end
   cse_alife_online_offline_group.switch_online(self)
   self:unpack_online_inventory()
 end
@@ -2048,12 +2428,6 @@ end
 function sim_squad_scripted:get_current_task()
   local se_target = self.assigned_target_id and alife_object(self.assigned_target_id)
   if (se_target) then
-    if (se_target:clsid() == clsid.smart_terrain) then
-      local npc_info = se_target.npc_info and se_target.npc_info[self:commander_id()]
-      if (npc_info and npc_info.job) then
-        return npc_info.job.alife_task or se_target:get_alife_task() or self:get_alife_task()
-      end
-    end
     if (se_target.get_alife_task) then
       return se_target:get_alife_task()
     end
@@ -2141,6 +2515,14 @@ function sim_squad_scripted:on_reach_target(squad)
 
   SIMBOARD:assign_squad_to_smart(squad, nil)
 
+  -- 2026-11-24: режим сопровождения (beh_follower / sim_squad.followers) включаем только
+  -- для другого невраждебного отряда (pda:follow), но не при атаке врага и не на самого себя.
+  local my_fac = self.get_squad_community and self:get_squad_community()
+  local sq_fac = squad.get_squad_community and squad:get_squad_community()
+  if squad.id == self.id or (my_fac and sq_fac and game_relations.is_factions_enemies(sq_fac, my_fac)) then
+    return
+  end
+
   if squad.online and squad.current_level_id ~= self.current_level_id then
     sim_squad.set_target(squad, self.current_target_id or self.assigned_target_id)
   elseif squad.online then
@@ -2183,7 +2565,7 @@ local function getNearestSmart(list)
   return smart
 end
 function sim_squad_scripted:setRandomTarget()
-  if not IsSquad(self) then
+  if not IsSquad(self) or (sim_squad.player_order_protected and sim_squad.player_order_protected(self)) then
     return
   end
 
@@ -2198,6 +2580,12 @@ function sim_squad_scripted:setRandomTarget()
   local squadFaction = self:get_squad_community()
   local squadCommander = self:commander_id() and alife_object(self:commander_id())
   local currentLevel = game_graph():vertex(self.m_game_vertex_id):level_id()
+  local cmd_pos = (squadCommander and squadCommander.position) or self.position
+  local vertex = cmd_pos and type(level) == "table" and type(level.vertex_id) == "function" and level.vertex_id(cmd_pos) or nil
+  local sim_alife = alife()
+  local cur_lvl_name = sim_alife and type(sim_alife.level_name) == "function" and sim_alife:level_name(currentLevel) or nil
+  local linked_maps = (cur_lvl_name and simulation_objects and simulation_objects.config and
+    simulation_objects.config.r_value) and simulation_objects.config:r_value(cur_lvl_name, "target_maps", 0, "") or ""
   local smarts = {
     base = {
       empty = {},
@@ -2229,12 +2617,13 @@ function sim_squad_scripted:setRandomTarget()
       enemy = {},
       friend = {}
     },
-    other = {}
+    other = {},
+    other_linked = {}
   }
 
   for smartId, _ in pairs(SIMBOARD.smarts) do
     local smart = alife_object(smartId)
-    local smart_level_name = game_graph():vertex(smart.m_game_vertex_id):level_id() or nil
+    local smart_level_name = smart and game_graph():vertex(smart.m_game_vertex_id):level_id() or nil
 
     if smart and smart.owning_faction ~= "none" then
       local smartFaction = smart.owning_faction
@@ -2242,16 +2631,22 @@ function sim_squad_scripted:setRandomTarget()
 
       if relation < -500 then
         smarts.other[#smarts.other + 1] = smart.id
+        if linked_maps ~= "" and smart_level_name and smart_level_name ~= currentLevel and
+            sim_alife and type(sim_alife.level_name) == "function" then
+          local sl_name = sim_alife:level_name(smart_level_name)
+          if sl_name and string.find(linked_maps, sl_name, 1, true) then
+            smarts.other_linked[#smarts.other_linked + 1] = smart.id
+          end
+        end
       end
     end
     if smart and smart_level_name == currentLevel then
       local smartFaction = smart.owning_faction
       local relation = smartFaction ~= "none" and game_relations.get_factions_community(squadFaction, smartFaction) or 0
-      local vertex = level.vertex_id(squadCommander.position)
       local tableValue = {
         smartId = smart.id,
         faction = smartFaction,
-        distance = isValidVertex(vertex) and utils.level_vertex_position(vertex):distance_to(smart.position) or 0,
+        distance = vertex and isValidVertex(vertex) and utils.level_vertex_position(vertex):distance_to(smart.position) or 0,
         relation = relation
       }
 
@@ -2309,13 +2704,38 @@ function sim_squad_scripted:setRandomTarget()
         if smartFaction == "none" then
           smarts.lair.empty[#smarts.lair.empty + 1] = tableValue
         else
-          if relation < 500 then
+          if relation < -500 then
             smarts.lair.enemy[#smarts.lair.enemy + 1] = tableValue
           else
             smarts.lair.friend[#smarts.lair.friend + 1] = tableValue
           end
         end
       end
+    end
+  end
+
+  -- Свободный отряд фракции игрока (после гибели цели без приказа) остаётся на своих точках на уровне.
+  if sim_brain and sim_brain.actor_faction and squadFaction == sim_brain.actor_faction then
+    local own_friends = {}
+    for _, list in ipairs({
+      smarts.camp.friend,
+      smarts.point.friend,
+      smarts.territory.friend,
+      smarts.resource.friend,
+      smarts.base.friend
+    }) do
+      for _, value in ipairs(list) do
+        if value.smartId == self.smart_id then
+          sim_squad.set_target(self, self.smart_id)
+          return
+        end
+        own_friends[#own_friends + 1] = value
+      end
+    end
+    if #own_friends > 0 then
+      local smartId = getNearestSmart(own_friends).smartId
+      sim_squad.set_target(self, smartId)
+      return
     end
   end
 
@@ -2378,8 +2798,57 @@ function sim_squad_scripted:setRandomTarget()
     return
   end
 
-  local smartId = smarts.other[#smarts.other]
-  sim_squad.set_target(self, smartId)
+  for _, list in ipairs({
+    smarts.resource.empty,
+    smarts.base.enemy,
+    smarts.camp.enemy,
+    smarts.resource.enemy,
+    smarts.territory.enemy,
+    smarts.point.enemy,
+    smarts.lair.enemy
+  }) do
+    if #list > 0 then
+      local smartId = getNearestSmart(list).smartId
+      sim_squad.set_target(self, smartId)
+      return
+    end
+  end
+
+  local friend_lists = {
+    smarts.base.friend,
+    smarts.camp.friend,
+    smarts.resource.friend,
+    smarts.territory.friend,
+    smarts.point.friend
+  }
+  for _, list in ipairs(friend_lists) do
+    if #list > 0 then
+      local alt = {}
+      for _, value in ipairs(list) do
+        if value.smartId ~= self.smart_id then
+          alt[#alt + 1] = value
+        end
+      end
+      if #alt > 0 then
+        local smartId = getNearestSmart(alt).smartId
+        sim_squad.set_target(self, smartId)
+        return
+      end
+    end
+  end
+  for _, list in ipairs(friend_lists) do
+    if #list > 0 then
+      local smartId = getNearestSmart(list).smartId
+      sim_squad.set_target(self, smartId)
+      return
+    end
+  end
+
+  local pool = #smarts.other_linked > 0 and smarts.other_linked or smarts.other
+  local smartId = #pool > 0 and pool[math.random(#pool)] or nil
+  if smartId ~= nil then
+    sim_squad.set_target(self, smartId)
+  end
 
   return
 end

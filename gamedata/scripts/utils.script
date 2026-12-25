@@ -586,26 +586,6 @@ local function is_ctime_table(value)
     value.ms ~= nil
 end
 
-local function ctime_add_game_hours(base_ct, hours)
-  local add_h = hours or 1
-  local Y, M, D, h, m, s, ms = 0, 0, 0, 0, 0, 0, 0
-  Y, M, D, h, m, s, ms = base_ct:get(Y, M, D, h, m, s, ms)
-  h = h + add_h
-  while h >= 24 do
-    h = h - 24
-    D = D + 1
-  end
-  local out = game.CTime()
-  out:set(Y, M, D, h, m, s, ms)
-  return out
-end
-
-local DESERIALIZE_TIMER_FALLBACK_GAME_HOURS = 1
-
-local function timer_map_entry_from_invalid_save()
-  return ctime_add_game_hours(game.get_game_time(), DESERIALIZE_TIMER_FALLBACK_GAME_HOURS)
-end
-
 function serialize_timer_map(timer_map)
   local serialized = {}
   for smart_id, timer in pairs(timer_map or {}) do
@@ -618,6 +598,10 @@ function serialize_timer_map(timer_map)
   return serialized
 end
 
+-- During load_state, C++ has not called time_manager().load() yet, so
+-- game.get_game_time() still holds alife.ltx start_date/start_time.
+-- Restore valid saved CTime values directly without rejecting them against
+-- the pre-load clock; call sanitize_timer_map() once game time is loaded.
 function deserialize_timer_map(timer_map)
   local deserialized = {}
   for smart_id_key, timer in pairs(timer_map or {}) do
@@ -626,36 +610,41 @@ function deserialize_timer_map(timer_map)
       if is_ctime_table(timer) then
         local ok, restored = pcall(CTime_from_table, timer)
         if ok and restored then
-          local ok2, diff =
-            pcall(
-            function()
-              return game.get_game_time():diffSec(restored)
-            end
-          )
-          if ok2 and diff >= 0 then
-            deserialized[smart_id] = restored
-          else
-            deserialized[smart_id] = timer_map_entry_from_invalid_save()
-          end
-        else
-          deserialized[smart_id] = timer_map_entry_from_invalid_save()
+          deserialized[smart_id] = restored
         end
       elseif type(timer) == "userdata" and timer.timeToString then
-        local ok2, diff =
-          pcall(
-          function()
-            return game.get_game_time():diffSec(timer)
-          end
-        )
-        if ok2 and diff >= 0 then
-          deserialized[smart_id] = timer
-        else
-          deserialized[smart_id] = timer_map_entry_from_invalid_save()
-        end
+        deserialized[smart_id] = timer
       end
     end
   end
   return deserialized
+end
+
+-- Post-load pass: clamp only entries that are corrupt or genuinely in the
+-- future relative to the loaded game clock, resetting them to `now` so a
+-- full normal interval elapses instead of spawning immediately.
+function sanitize_timer_map(timer_map, now)
+  if type(timer_map) ~= "table" then
+    return {}, 0
+  end
+  local ref = now or (game and type(game.get_game_time) == "function" and game.get_game_time())
+  if not ref then
+    return timer_map, 0
+  end
+  local clamped = 0
+  for smart_id, timer in pairs(timer_map) do
+    local ok, diff =
+      pcall(
+      function()
+        return ref:diffSec(timer)
+      end
+    )
+    if not ok or type(diff) ~= "number" or diff ~= diff or diff < 0 then
+      timer_map[smart_id] = ref
+      clamped = clamped + 1
+    end
+  end
+  return timer_map, clamped
 end
 
 function CTimeToSec(ct)
@@ -671,33 +660,66 @@ function CTimeAddSec(ct, sec)
 end
 ---------------------------------------------------------------------------
 
--- Teleport NPC to the nearest accessible vertex.
--- Uses NPC position to find vertex, ignores provided vertex_id
+-- Resolve destination vertex to an accessible vertex and assign it.
 function send_to_nearest_accessible_vertex(npc, v_id, caller)
-  local vtemp = vector()
-  local position = npc:position()
-  local new_v_id = 0
+  local max_u32 = MAX_U32_TYPE_SIZE or 4294967295
+  local cur_v_id = type(npc.level_vertex_id) == "function" and npc:level_vertex_id() or nil
 
   if not isValidVertex(v_id) then
-    local level_id = alife():level_name(game_graph():vertex(npc:game_vertex_id()):level_id())
+    local sim = type(alife) == "function" and alife() or nil
+    local gg = type(game_graph) == "function" and game_graph() or nil
+    local gvid = type(npc.game_vertex_id) == "function" and npc:game_vertex_id() or nil
+    local level_id = sim and gg and gvid and gg:valid_vertex_id(gvid) and
+      sim:level_name(gg:vertex(gvid):level_id()) or "?"
     debug_stack(
       "Invalid vertex id=[%s] npc=[%s] npc.level_vertex_id=[%s] npc.game_vertex_id=[%s] level_id=[%s]",
       v_id,
-      npc:name(),
-      npc:level_vertex_id(),
-      npc:game_vertex_id(),
+      type(npc.name) == "function" and npc:name() or "?",
+      cur_v_id,
+      gvid,
       level_id
     )
+    if isValidVertex(cur_v_id) and npc:accessible(cur_v_id) then
+      npc:set_dest_level_vertex_id(cur_v_id)
+      return cur_v_id
+    end
+    return v_id
   end
 
-  if isValidVertex(v_id) then
-    position = utils.level_vertex_position(v_id)
+  if npc:accessible(v_id) then
+    npc:set_dest_level_vertex_id(v_id)
+    return v_id
   end
 
-  if not npc:accessible(v_id) then
+  local vtemp = vector()
+  local position = utils.level_vertex_position(v_id)
+  local new_v_id = max_u32
+
+  -- CRestrictedObject::accessible_nearest asserts !accessible(position).
+  if position and not npc:accessible(position) then
     new_v_id = npc:accessible_nearest(position, vtemp)
-  else
-    new_v_id = v_id
+  end
+
+  if not isValidVertex(new_v_id) and position and type(level) == "table" and
+      type(level.vertex_in_direction) == "function" and type(npc.position) == "function" then
+    local npos = npc:position()
+    if npos then
+      local dir = vector():set(npos.x - position.x, 0, npos.z - position.z)
+      if dir.x * dir.x + dir.z * dir.z > 0.01 then
+        dir:normalize()
+        for d = 1, 6 do
+          local cand = level.vertex_in_direction(v_id, dir, d)
+          if isValidVertex(cand) and npc:accessible(cand) then
+            new_v_id = cand
+            break
+          end
+        end
+      end
+    end
+  end
+
+  if not isValidVertex(new_v_id) and isValidVertex(cur_v_id) and npc:accessible(cur_v_id) then
+    new_v_id = cur_v_id
   end
 
   if isValidVertex(new_v_id) then
@@ -1459,6 +1481,12 @@ end
 
 function spawn_item(section, npc)
   local ini = system_ini()
+  -- A section without class (e.g. [black] from misc/postprocess.ltx) is not an object: alife():create on it
+  -- aborts the game with "Can't find variable class". Log it and skip.
+  if ini:section_exist(section) and not ini:line_exist(section, "class") then
+    error("ERROR in spawn_item. Section '%s' is not a spawnable object (no class)!", section)
+    return
+  end
   if ini:section_exist(section) then
     if alife():has_enough_ids(2) then
       alife():create(section, npc:position(), npc:level_vertex_id(), npc:game_vertex_id(), npc:id())

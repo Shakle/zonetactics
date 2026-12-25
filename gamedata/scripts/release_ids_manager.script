@@ -5,6 +5,13 @@ local max_squad_remove_per_tick = 8
 local max_meta_remove_per_tick = 24
 local pending_squad_removals = {}
 local pending_squad_removal_lookup = {}
+-- Sarcophagus (24), Monolith Control (25), Warlab (26) stay in sim_tables.labs for
+-- Campfire Save Mode and underground forced-online, but their defenders must never be wiped.
+local protected_lab_levels = {
+  [24] = true,
+  [25] = true,
+  [26] = true
+}
 
 local function queue_squad_removal(squad)
   if not IsSquad(squad) or IsUniqSquad(squad) then
@@ -86,7 +93,7 @@ local function hard_delete_meta_on_labs(limit)
   for i = 1, #sim_tables.labs do
     local lvl = sim_tables.labs[i]
 
-    if lvl ~= actor_level then
+    if lvl ~= actor_level and not protected_lab_levels[lvl] then
       for smart_id, _ in pairs(SIMBOARD.smarts) do
         if removed >= limit then
           return removed
@@ -110,11 +117,13 @@ local function removeLabsDefenceSquads()
   for i = 1, #sim_tables.labs do
     local lvl = sim_tables.labs[i]
 
-    for s, _ in pairs(sim_offline_control.squads_by_level[lvl] or {}) do
-      local squad = alife_object(s)
+    if not protected_lab_levels[lvl] then
+      for s, _ in pairs(sim_offline_control.squads_by_level[lvl] or {}) do
+        local squad = alife_object(s)
 
-      if IsSquad(squad) and not IsUniqSquad(squad) and squad.current_action == 1 then
-        queue_squad_removal(squad)
+        if IsSquad(squad) and not IsUniqSquad(squad) and squad.current_action == 1 then
+          queue_squad_removal(squad)
+        end
       end
     end
   end
@@ -198,7 +207,13 @@ function execute_destroy_callback()
 
   timer = game.get_game_time()
 
-  utils.debug("RUN release IDs, free ids: %s", utils.getEmptyEngineIdCount())
+  -- getEmptyEngineIdCount перебирает все 65535 id (~95 мс): только при включённой отладке. Раньше считалось дважды
+  -- на каждом проходе (раз в 600 игровых секунд, 30 с реальных) ради строки, которая не печатается: рывок ~190 мс
+  -- в каждые 30 с игры (2026-11-04)
+  local id_debug = DEV_DEBUG or DEV_DEBUG_DEV
+  if id_debug then
+    utils.debug("RUN release IDs, free ids: %s", utils.getEmptyEngineIdCount())
+  end
 
   local has_2000_ids = alife():has_enough_ids(2000)
 
@@ -246,7 +261,9 @@ function execute_destroy_callback()
   --   removeDefenceSquadsOnActiveLevels()
   -- end
 
-  utils.debug("FINISH release IDs, free after release ids: %s", utils.getEmptyEngineIdCount())
+  if id_debug then
+    utils.debug("FINISH release IDs, free after release ids: %s", utils.getEmptyEngineIdCount())
+  end
   return false
 end
 ---------------------------------------------------------------

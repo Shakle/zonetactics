@@ -2153,6 +2153,10 @@ function CALifeUpdateManager__on_before_change_level(packet)
   if source_level_id and sim_garrison_pack and sim_garrison_pack.pack_level then
     sim_garrison_pack.pack_level(source_level_id)
   end
+  -- 2026-11-14: игрок уходит с уровня - лишние отряды сверх лимитов точек расселяются или исчезают
+  if source_level_id and gw_garrison_balance and gw_garrison_balance.level_left then
+    gw_garrison_balance.level_left(source_level_id)
+  end
   --[[
   C++:
   net_packet.r          (&graph().actor()->m_tGraphID,sizeof(graph().actor()->m_tGraphID));

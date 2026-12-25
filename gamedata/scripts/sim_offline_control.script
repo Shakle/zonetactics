@@ -5,6 +5,51 @@ ocs_power_table = {}
 packed_squads_on_level = packed_squads_on_level or {}
 packed_npc_on_level = packed_npc_on_level or {}
 
+local SERVICE_SQUAD_PATTERNS = {"_trader", "_mechanic", "_medik", "_barmen", "_explorer"}
+
+local function mutant_section_power(section)
+  local s = string.lower(section or "")
+  if string.find(s, "chimera") or string.find(s, "gigant") or string.find(s, "controller") or
+      string.find(s, "psy_dog") then
+    return 28
+  end
+  if string.find(s, "bloodsucker") or string.find(s, "karlik") or string.find(s, "burer") or
+      string.find(s, "snork") or string.find(s, "poltergeist") or string.find(s, "lurker") or
+      string.find(s, "psysucker") then
+    return 20
+  end
+  if string.find(s, "boar") or string.find(s, "flesh") or string.find(s, "fracture") or
+      string.find(s, "izlom") or string.find(s, "zombie") or string.find(s, "pseudodog") then
+    return 12
+  end
+  if string.find(s, "dog") or string.find(s, "cat") or string.find(s, "tushkano") or string.find(s, "rat") then
+    return 6
+  end
+  return 10
+end
+
+local function section_rank_power(section, faction, npc_count)
+  local rank_val = 0
+  if faction and sim_tables.squads_power_by_rank[faction] then
+    for rank_name, value in pairs(sim_tables.squads_power_by_rank[faction]) do
+      if string.find(section, rank_name) then
+        rank_val = rank_val + value
+      end
+    end
+  end
+  if faction == "monster" and rank_val == 0 then
+    return mutant_section_power(section)
+  end
+  if rank_val > 0 and faction ~= "monster" and npc_count and npc_count > 0 and npc_count < 3 then
+    -- Scale human rank bonus by remaining headcount so a lone survivor does not keep full-squad power.
+    rank_val = rank_val * (0.4 + 0.2 * npc_count)
+  end
+  if rank_val > 0 and faction == "zombied" then
+    rank_val = math.floor(rank_val * 0.80)
+  end
+  return rank_val
+end
+
 function calculate_squad_power(squad)
   local power = 15
 
@@ -37,15 +82,8 @@ function calculate_squad_power(squad)
 
   local section = type(squad.section_name) == "function" and squad:section_name() or ""
 
-  power = power + npc_count * 2
-
-  if faction and sim_tables.squads_power_by_rank[faction] then
-    for rank_name, value in pairs(sim_tables.squads_power_by_rank[faction]) do
-      if string.find(section, rank_name) then
-        power = power + value
-      end
-    end
-  end
+  power = power + npc_count * (faction == "monster" and 4 or 2)
+  power = power + section_rank_power(section, faction, npc_count)
 
   if string.find(section, "_sim_squad_leader") and faction then
     power = power + (ui_mm_faction_editor.GetFactionLeaderBoost(faction) or 0)
@@ -62,12 +100,50 @@ function calculate_squad_power(squad)
   return power
 end
 
-function estimate_npc_count(section)
+local custom_npc_in_squad_cache = {}
+
+local function get_custom_npc_in_squad(section, faction)
+  if type(section) ~= "string" or section == "" then
+    return nil
+  end
+  if not faction or faction == "" then
+    faction = string.match(section, "^(.-)_sim_squad_")
+  end
+  if not faction or faction == "" then
+    return nil
+  end
+  if type(config_file_exists) ~= "function" or type(ini_file) ~= "function" then
+    return nil
+  end
+
+  local custom = custom_npc_in_squad_cache[faction]
+  if custom == nil then
+    custom = false
+    local custom_path = "misc\\squad_descr\\custom\\" .. tostring(faction) .. ".ltx"
+    if config_file_exists(custom_path) then
+      custom = ini_file(custom_path)
+    end
+    custom_npc_in_squad_cache[faction] = custom
+  end
+
+  if custom and (type(custom.section_exist) ~= "function" or custom:section_exist(section)) and
+      (type(custom.line_exist) ~= "function" or custom:line_exist(section, "npc_in_squad")) then
+    if type(custom.r_string_ex) == "function" then
+      return custom:r_string_ex(section, "npc_in_squad")
+    elseif type(custom.r_string) == "function" then
+      return custom:r_string(section, "npc_in_squad")
+    end
+  end
+
+  return nil
+end
+
+function estimate_npc_count(section, faction)
   if type(section) ~= "string" or section == "" then
     return 3
   end
 
-  local ini = system_ini()
+  local ini = type(system_ini) == "function" and system_ini() or nil
   if not ini or not ini:section_exist(section) then
     return 3
   end
@@ -80,7 +156,7 @@ function estimate_npc_count(section)
     end
   end
 
-  local in_squad_line = ini:r_string_ex(section, "npc_in_squad")
+  local in_squad_line = get_custom_npc_in_squad(section, faction) or ini:r_string_ex(section, "npc_in_squad")
   if in_squad_line and in_squad_line ~= "" then
     local nums = {}
     for n in string.gmatch(in_squad_line, "%-?%d+") do
@@ -102,23 +178,20 @@ function estimate_npc_count(section)
   return npc_count
 end
 
-function estimate_squad_power(section, faction)
+function estimate_squad_power(section, faction, npc_count_override)
   local power = 15
-  local npc_count = estimate_npc_count(section)
-
-  if faction and sim_tables.squads_power_by_rank[faction] then
-    for rank_name, value in pairs(sim_tables.squads_power_by_rank[faction]) do
-      if string.find(section or "", rank_name) then
-        power = power + value
-      end
-    end
+  local npc_count = npc_count_override
+  if type(npc_count) ~= "number" or npc_count < 0 then
+    npc_count = estimate_npc_count(section, faction)
   end
+
+  power = power + section_rank_power(section or "", faction, npc_count)
 
   if string.find(section or "", "_sim_squad_leader") and faction then
     power = power + (ui_mm_faction_editor.GetFactionLeaderBoost(faction) or 0)
   end
 
-  power = power + npc_count * 2
+  power = power + npc_count * (faction == "monster" and 4 or 2)
 
   if faction then
     power = power + (ui_mm_faction_editor.GetFactionBoost(faction) or 0)
@@ -128,11 +201,18 @@ function estimate_squad_power(section, faction)
 end
 
 local META_COMBAT_TRIGGER_DIST = 75
+local META_COMBAT_TRIGGER_DIST_ENGAGED = 110
 local META_COMBAT_TRIGGER_DIST_MONSTER = 30
--- Rolls per attacker update against a packed garrison. The garrison has no update of its own (it
--- is not a live squad), so this approximates the two rolls a live sim_combat_manager pair makes
--- per tick (one per side) with a single roll count driven by the attacker's own update.
+local META_COMBAT_ROLL_INTERVAL_MS = 7500
+local META_COMBAT_MAX_ROLLS = 10
 local META_COMBAT_ROLLS_PER_UPDATE_DEFAULT = 2
+
+local function squad_eligible_online_state(squad)
+  if not squad then return false end
+  if not squad.online then return true end
+  return sim_combat_manager and type(sim_combat_manager.mixed_pair_allowed) == "function" and
+    sim_combat_manager.mixed_pair_allowed(squad, {online = false}) or false
+end
 
 local function get_meta_combat_rolls()
   return axr_main.config:r_value("mm_options", "meta_combat_rolls_per_update", 2, META_COMBAT_ROLLS_PER_UPDATE_DEFAULT)
@@ -146,11 +226,93 @@ local function is_hostile_to(faction, other_faction)
   local monster_conflict =
     (faction == "monster" or other_faction == "monster") and not (faction == "monster" and other_faction == "monster")
   if monster_conflict then
+    local human_f = faction == "monster" and other_faction or faction
+    local base_f = type(get_base_faction) == "function" and get_base_faction(human_f) or human_f
+    if xr_combat_ignore and xr_combat_ignore.faction_mutant_alliance and
+        xr_combat_ignore.faction_mutant_alliance[base_f] == true then
+      return false
+    end
     return true
   end
 
   local relation = game_relations.get_factions_community(faction, other_faction)
   return relation ~= nil and relation < 0
+end
+
+local function disengage_blocks(squad, other_id, smart_id)
+  if not squad then
+    return false
+  end
+  local until_t = squad.gw_ocs_disengage_until
+  local now = type(time_global) == "function" and time_global() or 0
+  if not (until_t and now < until_t) then
+    if squad.gw_ocs_disengage_ids ~= nil then
+      squad.gw_ocs_disengage_ids = nil
+    end
+    if squad.gw_ocs_disengage_smart_id ~= nil then
+      squad.gw_ocs_disengage_smart_id = nil
+    end
+    return false
+  end
+  if squad.gw_ocs_disengage_ids == nil and squad.gw_ocs_disengage_smart_id == nil then
+    return true
+  end
+  if other_id ~= nil then
+    return squad.gw_ocs_disengage_ids ~= nil and squad.gw_ocs_disengage_ids[other_id] == true
+  end
+  if smart_id ~= nil then
+    return squad.gw_ocs_disengage_smart_id ~= nil and squad.gw_ocs_disengage_smart_id == smart_id
+  end
+  return false
+end
+
+-- Shared eligibility gate for both squad-vs-squad and squad-vs-packed-garrison offline combat.
+local function can_participate_in_offline_combat(squad, allow_in_manager)
+  if not IsSquad(squad) or squad.__gw_released or squad.registered_in_simultaion ~= true or not squad_eligible_online_state(squad) then
+    return false
+  end
+  if squad:npc_count() <= 0 then
+    return false
+  end
+  if not allow_in_manager and squad.sim_combat_manager and not squad.sim_combat_manager.disbanded then
+    return false
+  end
+  if squad.scripted_target and squad.scripted_target ~= "" then
+    return false
+  end
+  if squad.gw_shielded == true then
+    return false
+  end
+  if disengage_blocks(squad, nil, nil) then
+    return false
+  end
+  if axr_companions and axr_companions.companion_squads and axr_companions.companion_squads[squad.id] then
+    return false
+  end
+  if gm_actor_hunter and gm_actor_hunter.isHuntersSquad and gm_actor_hunter.isHuntersSquad(squad) then
+    return false
+  end
+  if type(get_object_story_id) == "function" and get_object_story_id(squad.id) ~= nil then
+    return false
+  end
+  local section = type(squad.section_name) == "function" and squad:section_name() or ""
+  for i = 1, #SERVICE_SQUAD_PATTERNS do
+    if string.find(section, SERVICE_SQUAD_PATTERNS[i]) then
+      return false
+    end
+  end
+  if type(get_object_story_id) == "function" and type(squad.squad_members) == "function" then
+    for k in squad:squad_members() do
+      if k and k.id and get_object_story_id(k.id) ~= nil then
+        return false
+      end
+    end
+  end
+  return true
+end
+
+local function is_meta_combat_candidate(squad)
+  return can_participate_in_offline_combat(squad, false)
 end
 
 local function meta_entry_power(entry)
@@ -172,45 +334,172 @@ local function live_squad_power(squad)
   return p
 end
 
--- Squads that may fight a packed garrison by proximity: the same population the live combat loop
--- below draws from, minus squads already busy with a live fight. current_action is intentionally
--- NOT checked here (the live loop does not check it either): a squad resting at its own smart can
--- still exchange blows with a nearby packed hostile garrison, same as it would a live one.
-local function is_meta_combat_candidate(squad)
-  if not IsSquad(squad) or squad.registered_in_simultaion ~= true or squad.online then
-    return false
-  end
-
-  if squad.sim_combat_manager and not squad.sim_combat_manager.disbanded then
-    return false
-  end
-
-  if squad.scripted_target and squad.scripted_target ~= "" then
-    return false
-  end
-
-  if axr_companions and axr_companions.companion_squads and axr_companions.companion_squads[squad.id] then
-    return false
-  end
-
-  if gm_actor_hunter and gm_actor_hunter.isHuntersSquad and gm_actor_hunter.isHuntersSquad(squad) then
-    return false
-  end
-
-  return true
-end
+-- Note: is_meta_combat_candidate is defined above via can_participate_in_offline_combat.
 
 local function first_hostile_entry_index(meta, faction)
   for i, entry in ipairs(meta) do
-    if is_hostile_to(faction, entry.faction) then
+    local is_combat = not (sim_garrison_pack and type(sim_garrison_pack.is_combat_meta_entry) == "function") or
+      sim_garrison_pack.is_combat_meta_entry(entry)
+    if is_combat and is_hostile_to(faction, entry.faction) then
       return i
     end
   end
   return nil
 end
 
+local function check_smart_owner(smart)
+  if not smart then
+    return
+  end
+  if type(smart.check_owner) == "function" then
+    smart:check_owner()
+  elseif sim_smart and type(sim_smart.check_owner) == "function" then
+    sim_smart.check_owner(smart)
+  end
+end
+
+local function purge_hostile_nonleader_service_meta(smart, meta, faction)
+  if type(meta) ~= "table" or #meta == 0 then return false end
+  local is_combat_fn = sim_garrison_pack and type(sim_garrison_pack.is_combat_meta_entry) == "function" and
+    sim_garrison_pack.is_combat_meta_entry or nil
+  if not is_combat_fn then return false end
+  local removed = false
+  for i = #meta, 1, -1 do
+    local entry = meta[i]
+    if entry and not is_combat_fn(entry) and not string.find(entry.section or "", "_leader") and
+        is_hostile_to(faction, entry.faction) then
+      if type(sim_garrison_pack.remove_meta_entry) == "function" then
+        sim_garrison_pack.remove_meta_entry(smart, i)
+      else
+        table.remove(meta, i)
+      end
+      removed = true
+    end
+  end
+  return removed
+end
+
+-- Офлайн-позиция отряда - точка вершины игрового графа. Движок двигает отряд каждые ~5 с (update_positions), а
+-- скриптовое обновление, где ищется противник, приходит редко: в логе 8-9 ноября 2026 примерно раз в 20-25 с.
+-- Прежняя проверка «враг ближе 75 м прямо сейчас» пропускала встречу: за 25 с два встречных отряда проходят
+-- 150 м и оказываются по разные стороны. Поэтому сравнивается путь обоих отрядов с их прошлых обновлений:
+-- положения линейно по времени на общем отрезке времени, ближайшее сближение.
+local TRACK_MAX_AGE_MS = 360000 -- старше - отряд долго не обновлялся, путь не известен
+-- Дальше, чем 180 м + 12 м/с за прошедшее время, - скачок (переход, сон, выход из онлайна), а не путь. Офлайн отряд
+-- идёт 3 м/с реального времени при time_factor 10 и 6 м/с при time_factor 20 (рабочая копия, alife.ltx).
+local TRACK_JUMP_BASE = 180
+local TRACK_JUMP_SPEED = 12
+
+local function track_of(squad, now, out)
+  local p = squad.position
+  out.x1, out.y1, out.z1 = p.x, p.y, p.z
+  out.x0, out.y0, out.z0, out.t0 = out.x1, out.y1, out.z1, now
+  local last = squad.gw_ocs_track
+  if last and last.lvl == squad.current_level_id and last.t < now and now - last.t <= TRACK_MAX_AGE_MS then
+    local dx, dy, dz = out.x1 - last.x, out.y1 - last.y, out.z1 - last.z
+    local max_len = TRACK_JUMP_BASE + TRACK_JUMP_SPEED * (now - last.t) / 1000
+    if dx * dx + dy * dy + dz * dz <= max_len * max_len then
+      out.x0, out.y0, out.z0, out.t0 = last.x, last.y, last.z, last.t
+    end
+  end
+  out.now = now
+  return out
+end
+
+local function remember_track(squad, now)
+  local p = squad.position
+  if not p then
+    return
+  end
+  local last = squad.gw_ocs_track
+  if not last then
+    last = {}
+    squad.gw_ocs_track = last
+  end
+  last.x, last.y, last.z, last.t, last.lvl = p.x, p.y, p.z, now, squad.current_level_id
+end
+
+local function track_at(tr, t)
+  local span = tr.now - tr.t0
+  if span <= 0 then
+    return tr.x1, tr.y1, tr.z1
+  end
+  local k = (t - tr.t0) / span
+  if k < 0 then
+    k = 0
+  elseif k > 1 then
+    k = 1
+  end
+  return tr.x0 + (tr.x1 - tr.x0) * k, tr.y0 + (tr.y1 - tr.y0) * k, tr.z0 + (tr.z1 - tr.z0) * k
+end
+
+-- Квадрат наименьшего расстояния между двумя отрядами за общее время их путей (до сейчас).
+local function closest_approach_sqr(a, b)
+  local ts = math.max(a.t0, b.t0)
+  local ax, ay, az = track_at(a, ts)
+  local bx, by, bz = track_at(b, ts)
+  local rx, ry, rz = ax - bx, ay - by, az - bz
+  local vx, vy, vz = (a.x1 - ax) - (b.x1 - bx), (a.y1 - ay) - (b.y1 - by), (a.z1 - az) - (b.z1 - bz)
+  local vv = vx * vx + vy * vy + vz * vz
+  local k = 0
+  if vv > 1e-6 then
+    k = -(rx * vx + ry * vy + rz * vz) / vv
+    if k < 0 then
+      k = 0
+    elseif k > 1 then
+      k = 1
+    end
+  end
+  rx, ry, rz = rx + vx * k, ry + vy * k, rz + vz * k
+  return rx * rx + ry * ry + rz * rz
+end
+
+local other_track = {}
+local meta_own_track = {}
+local meta_smart_track = {}
+
+function register_fresh_squad(squad)
+  if not IsSquad(squad) or squad.__gw_released then
+    return false
+  end
+  local squad_id = squad.id
+  if type(squad_id) ~= "number" or squad_id <= 0 or (MAX_COUNT_ID_SIZE and squad_id >= MAX_COUNT_ID_SIZE) then
+    return false
+  end
+  local lvl = squad.current_level_id
+  local gg = type(game_graph) == "function" and game_graph() or nil
+  if gg and squad.m_game_vertex_id and
+      (type(gg.valid_vertex_id) ~= "function" or gg:valid_vertex_id(squad.m_game_vertex_id)) then
+    local v = gg:vertex(squad.m_game_vertex_id)
+    if v and type(v.level_id) == "function" then
+      lvl = v:level_id()
+    end
+  end
+  if lvl ~= nil then
+    if squad.current_level_id ~= nil and squad.current_level_id ~= lvl and squads_by_level[squad.current_level_id] then
+      squads_by_level[squad.current_level_id][squad_id] = nil
+    end
+    squad.current_level_id = lvl
+    if not squads_by_level[lvl] then
+      squads_by_level[lvl] = {}
+    end
+    squads_by_level[lvl][squad_id] = true
+  end
+  calculate_squad_power(squad)
+  if squad.position then
+    local now = type(time_global) == "function" and time_global() or 0
+    if type(now) == "number" then
+      remember_track(squad, now)
+    end
+  end
+  return true
+end
+
 -- Is `smart` (already known to hold packed meta) within combat range of squad and still hostile?
 local function meta_smart_in_range(squad, smart, faction)
+  if disengage_blocks(squad, nil, smart.id) then
+    return false
+  end
   if not smart.position or not squad.position then
     return false
   end
@@ -222,9 +511,31 @@ local function meta_smart_in_range(squad, smart, faction)
   end
 
   local monster_conflict = (faction == "monster") ~= (meta[idx].faction == "monster")
-  local trigger = monster_conflict and META_COMBAT_TRIGGER_DIST_MONSTER or META_COMBAT_TRIGGER_DIST
+  local targeted = squad.meta_combat_smart_id == smart.id or squad.assigned_target_id == smart.id or squad.current_target_id == smart.id
+  local trigger = monster_conflict and META_COMBAT_TRIGGER_DIST_MONSTER or (targeted and META_COMBAT_TRIGGER_DIST_ENGAGED or META_COMBAT_TRIGGER_DIST)
 
-  return squad.position:distance_to_sqr(smart.position) <= trigger * trigger
+  local dist_sqr = squad.position:distance_to_sqr(smart.position)
+  if squad.gw_ocs_track and type(time_global) == "function" then
+    local now = time_global()
+    local p, sp = squad.position, smart.position
+    if type(now) == "number" and type(p.x) == "number" and type(sp.x) == "number" then
+      local own = track_of(squad, now, meta_own_track)
+      if own.t0 < now then
+        meta_smart_track.x0, meta_smart_track.y0, meta_smart_track.z0 = sp.x, sp.y, sp.z
+        meta_smart_track.x1, meta_smart_track.y1, meta_smart_track.z1 = sp.x, sp.y, sp.z
+        meta_smart_track.t0, meta_smart_track.now = own.t0, now
+        local swept = closest_approach_sqr(own, meta_smart_track)
+        if swept < dist_sqr then
+          dist_sqr = swept
+        end
+      end
+    end
+  end
+
+  if dist_sqr <= trigger * trigger then
+    return true, dist_sqr
+  end
+  return false
 end
 
 -- Nearest in-range meta smart on the squad's level holding at least one entry hostile to it.
@@ -238,9 +549,9 @@ local function find_meta_smart_near(squad, faction, level_id)
 
   for smart_id, _ in pairs(sim_garrison_pack.get_meta_smart_ids_on_level(level_id)) do
     local smart = alife_object(smart_id)
-    if IsSmart(smart) and meta_smart_in_range(squad, smart, faction) then
-      local dist = squad.position:distance_to_sqr(smart.position)
-      if not best_dist or dist < best_dist then
+    if IsSmart(smart) then
+      local in_range, dist = meta_smart_in_range(squad, smart, faction)
+      if in_range and (not best_dist or dist < best_dist) then
         best_smart, best_dist = smart, dist
       end
     end
@@ -256,6 +567,13 @@ local function meta_engage(squad, smart)
     "[META_COMBAT] engage squad_id=%s faction=%s smart=%s",
     tostring(squad.id),
     tostring(squad:get_squad_community()),
+    smart:name()
+  )
+  printf(
+    "[offline_meta_fight] started: %s (%s, %s) vs garrison %s",
+    squad:name(),
+    tostring(squad:get_squad_community()),
+    squad:npc_count(),
     smart:name()
   )
 
@@ -275,8 +593,151 @@ local function meta_disengage(squad, smart_name, reason)
     tostring(smart_name),
     tostring(reason)
   )
+  printf(
+    "[offline_meta_fight] over (%s): %s at %s",
+    tostring(reason or "disengaged"),
+    squad:name(),
+    tostring(smart_name)
+  )
 
   squad.meta_combat_smart_id = nil
+  squad.gw_meta_roll_at = nil
+end
+
+local function meta_combat_side_counts(squad, smart, faction, meta)
+  local allies = 1
+  local lvl = squad.current_level_id
+  local lvl_squads = lvl and squads_by_level[lvl]
+  if lvl_squads then
+    for s_id, _ in pairs(lvl_squads) do
+      if s_id ~= squad.id then
+        local other = alife_object(s_id)
+        if IsSquad(other) and not other.__gw_released and other:npc_count() > 0 then
+          local other_f = other:get_squad_community()
+          if other_f and other_f ~= "" and not is_hostile_to(faction, other_f) then
+            if other.meta_combat_smart_id == smart.id or
+                (is_meta_combat_candidate(other) and meta_smart_in_range(other, smart, other_f)) then
+              allies = allies + 1
+            end
+          end
+        end
+      end
+    end
+  end
+
+  local enemies = 0
+  local is_combat_fn = sim_garrison_pack and type(sim_garrison_pack.is_combat_meta_entry) == "function" and
+    sim_garrison_pack.is_combat_meta_entry or nil
+  for _, entry in ipairs(meta) do
+    local is_combat = not is_combat_fn or is_combat_fn(entry)
+    if is_combat and (entry.npc_count == nil or entry.npc_count > 0) and is_hostile_to(faction, entry.faction) then
+      enemies = enemies + 1
+    end
+  end
+
+  return allies, math.max(1, enemies)
+end
+
+local ZOMBIED_PROTECTED_TOKENS = {
+  "leader", "zver", "trader", "mechanic", "barmen", "medik", "unik", "story", "companion"
+}
+
+local function is_protected_zombied_section(sec)
+  if type(sec) ~= "string" then
+    return false
+  end
+  local lower = string.lower(sec)
+  for i = 1, #ZOMBIED_PROTECTED_TOKENS do
+    if string.find(lower, ZOMBIED_PROTECTED_TOKENS[i], 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
+local function grow_packed_zombied_entry(smart, entry, loser_squad, se_victim, loser_faction)
+  if not (entry and entry.faction == "zombied") then
+    return false
+  end
+  if is_protected_zombied_section(entry.section) then
+    return false
+  end
+  local vf = loser_faction or
+    (loser_squad and type(loser_squad.get_squad_community) == "function" and loser_squad:get_squad_community())
+  if not vf or vf == "zombied" or vf == "monster" or (is_squad_monster and is_squad_monster[vf]) then
+    return false
+  end
+  if not se_victim or not se_victim.id then
+    return false
+  end
+  if type(IsMonster) == "function" and IsMonster(se_victim) then
+    return false
+  end
+  if loser_squad then
+    if axr_companions and axr_companions.companion_squads and axr_companions.companion_squads[loser_squad.id] then
+      return false
+    end
+    if (loser_squad.story_id and loser_squad.story_id ~= "") or
+        (loser_squad.scripted_target and loser_squad.scripted_target ~= "") then
+      return false
+    end
+    if type(get_object_story_id) == "function" and get_object_story_id(loser_squad.id) ~= nil then
+      return false
+    end
+    local lsec = type(loser_squad.section_name) == "function" and loser_squad:section_name() or nil
+    if is_protected_zombied_section(lsec) then
+      return false
+    end
+  end
+  local vid = se_victim.id
+  if type(get_object_story_id) == "function" and get_object_story_id(vid) ~= nil then
+    return false
+  end
+  if story_objects and type(story_objects.get_story_objects_registry) == "function" then
+    local reg = story_objects.get_story_objects_registry()
+    if reg and type(reg.get_story_id) == "function" and reg:get_story_id(vid) ~= nil then
+      return false
+    end
+  end
+  local vsec = type(se_victim.section_name) == "function" and se_victim:section_name() or nil
+  if is_protected_zombied_section(vsec) then
+    return false
+  end
+  if axr_companions and axr_companions.non_task_companions and axr_companions.non_task_companions[vid] then
+    return false
+  end
+
+  local max_size = (gw_zombied and type(gw_zombied.OFFLINE_MAX_ZOMBIED_SQUAD_SIZE) == "number") and
+    gw_zombied.OFFLINE_MAX_ZOMBIED_SQUAD_SIZE or 6
+  local prev_count = tonumber(entry.npc_count) or 0
+  if prev_count <= 0 or prev_count >= max_size then
+    return false
+  end
+  local chance = (gw_zombied and type(gw_zombied.OFFLINE_RAISE_CHANCE) == "number") and
+    gw_zombied.OFFLINE_RAISE_CHANCE or 12
+  if chance <= 0 or math.random(100) > chance then
+    return false
+  end
+
+  local new_count = prev_count + 1
+  entry.npc_count = new_count
+  local old_rank = section_rank_power(entry.section or "", "zombied", prev_count)
+  local new_rank = section_rank_power(entry.section or "", "zombied", new_count)
+  local delta_power = 2 + math.max(0, math.floor((new_rank - old_rank) + 0.5))
+  entry.power = (entry.power or (15 + prev_count * 2)) + delta_power
+
+  local smart_lvl = loser_squad and loser_squad.current_level_id or nil
+  if smart and smart.m_game_vertex_id and type(game_graph) == "function" then
+    local gg = game_graph()
+    if gg and (type(gg.valid_vertex_id) ~= "function" or gg:valid_vertex_id(smart.m_game_vertex_id)) then
+      local v = gg:vertex(smart.m_game_vertex_id)
+      if v and type(v.level_id) == "function" then
+        smart_lvl = v:level_id()
+      end
+    end
+  end
+  adjust_packed_counters(smart_lvl, "zombied", 0, 1)
+  return true
 end
 
 -- Tick-based fight between a squad and a packed garrison it is close to: mirrors the live
@@ -314,30 +775,79 @@ local function meta_combat_tick(squad)
     return
   end
 
+  local now = time_global()
+  local just_engaged = false
   if squad.meta_combat_smart_id ~= smart.id then
     meta_engage(squad, smart)
+    squad.gw_meta_roll_at = now
+    just_engaged = true
   end
 
-  for _ = 1, get_meta_combat_rolls() do
+  local cfg_rolls = math.max(1, get_meta_combat_rolls())
+  local rolls = 0
+  if just_engaged then
+    -- Fire one opening exchange on initial engage without double-volleying passing squads.
+    rolls = 1
+  else
+    local step_ms = math.max(2000, math.floor((META_COMBAT_ROLL_INTERVAL_MS * 2) / cfg_rolls))
+    if not squad.gw_meta_roll_at then
+      squad.gw_meta_roll_at = now
+    end
+    rolls = math.floor((now - squad.gw_meta_roll_at) / step_ms)
+    if rolls <= 0 then
+      return
+    end
+    if rolls > META_COMBAT_MAX_ROLLS then
+      rolls = META_COMBAT_MAX_ROLLS
+      squad.gw_meta_roll_at = now
+    else
+      squad.gw_meta_roll_at = squad.gw_meta_roll_at + rolls * step_ms
+    end
+  end
+
+  for _ = 1, rolls do
     local meta = sim_garrison_pack.get_meta_entries(smart.id)
     local idx = first_hostile_entry_index(meta, faction)
     if not idx then
+      purge_hostile_nonleader_service_meta(smart, meta, faction)
+      check_smart_owner(smart)
       meta_disengage(squad, smart:name(), "garrison destroyed")
       return
     end
 
     local entry = meta[idx]
-    local roll = math.random(30, 70) + (live_squad_power(squad) - meta_entry_power(entry))
+    local allies, enemies = meta_combat_side_counts(squad, smart, faction, meta)
+    local flank_bonus = allies > enemies and math.min(12, (allies - enemies) * 4) or 0
+    local enemy_flank = enemies > allies and math.min(12, (enemies - allies) * 4) or 0
+    local roll = math.random(30, 70) + ((live_squad_power(squad) + flank_bonus) - (meta_entry_power(entry) + enemy_flank))
 
     if roll >= 50 then
+      local entry_faction = entry.faction
+      local entry_section = entry.section
       local wiped = sim_garrison_pack.damage_meta_entry(smart, idx)
+      if gw_zombied and type(gw_zombied.on_offline_kill) == "function" and entry_faction ~= "monster" then
+        gw_zombied.on_offline_kill(
+          squad,
+          {player_id = entry_faction, section_name = function() return entry_section end},
+          {id = -1, section_name = function() return entry_section end, position = smart.position}
+        )
+      end
       utils.debug(
         "[META_COMBAT] hit squad_id=%s smart=%s entry_wiped=%s",
         tostring(squad.id),
         smart:name(),
         tostring(wiped)
       )
-    else
+      if wiped then
+        local remaining_meta = sim_garrison_pack.get_meta_entries(smart.id)
+        if not first_hostile_entry_index(remaining_meta, faction) then
+          purge_hostile_nonleader_service_meta(smart, remaining_meta, faction)
+          check_smart_owner(smart)
+          meta_disengage(squad, smart:name(), "garrison destroyed")
+          return
+        end
+      end
+    elseif not (allies > enemies and math.random() > (enemies / allies)) then
       local squad_npcs = {}
       for k in squad:squad_members() do
         squad_npcs[#squad_npcs + 1] = k
@@ -352,7 +862,11 @@ local function meta_combat_tick(squad)
       local squad_id = squad.id
       local was_last_member = #squad_npcs <= 1
       local victim = squad_npcs[math.random(#squad_npcs)]
+      local se_victim = alife_object(victim.id)
 
+      sim_combat_manager.notify_if_offline_npc_killed_faction_leader(
+        se_victim, squad, nil, entry.faction)
+      grow_packed_zombied_entry(smart, entry, squad, se_victim, faction)
       squad:remove_npc(victim.id)
 
       utils.debug("[META_COMBAT] loss squad_id=%s smart=%s", tostring(squad_id), smart:name())
@@ -369,6 +883,11 @@ function squad_on_update(squad)
     return
   end
 
+  local scan_now = type(time_global) == "function" and time_global() or nil
+  if type(scan_now) == "number" then
+    squad.gw_ocs_last_scan = scan_now
+  end
+
   calculate_squad_power(squad)
 
   local gg = game_graph()
@@ -382,10 +901,6 @@ function squad_on_update(squad)
     squads_by_level[lvl][squad.id] = true
   end
 
-  if squad.online then
-    return
-  end
-
   if squad.sim_combat_manager and not squad.sim_combat_manager.disbanded then
     squad.sim_combat_manager:simulate(squad)
 
@@ -395,6 +910,10 @@ function squad_on_update(squad)
     if squad.__gw_released then
       return
     end
+  end
+
+  if squad.online and not squad_eligible_online_state(squad) then
+    return
   end
 
   local last = squad.current_level_id
@@ -413,42 +932,77 @@ function squad_on_update(squad)
 
   meta_combat_tick(squad)
 
+  -- meta_combat_tick мог выбить последнего бойца (squad:remove_npc освобождает отряд)
+  if squad.__gw_released then
+    return
+  end
+
   local f0 = squad:get_squad_community()
 
-  for s, _ in pairs(squads_by_level[lvl]) do
-    local squad2 = alife_object(s)
-    if squad2 and squad2.registered_in_simultaion and not squad2.online then
-      local f1 = squad2:get_squad_community()
-      if squad.position and squad2.position then
-        local d = squad.position:distance_to_sqr(squad2.position)
-        local relation = game_relations.get_factions_community(f0, f1)
-        local isMonsterConflict =
-          (f0 == "monster" or f1 == "monster") and not (f0 == "monster" and f1 == "monster") and d < (30 * 30)
-        local isHostileFaction = relation and relation < 0 and d < (75 * 75)
+    if squad.position then
+      local now = time_global()
+      if can_participate_in_offline_combat(squad, true) then
+        local own = track_of(squad, now, {})
 
-        if isNotHunters(squad, squad2) and (isMonsterConflict or isHostileFaction) then
-          local power1 = ocs_power_table[squad.id]
-          local power2 = ocs_power_table[squad2.id]
+        for s, _ in pairs(squads_by_level[lvl] or {}) do
+          local squad2 = alife_object(s)
+          if squad2 and s ~= squad.id and can_participate_in_offline_combat(squad2, true) and squad2.position and
+              not disengage_blocks(squad, squad2.id, nil) and not disengage_blocks(squad2, squad.id, nil) then
+            local f1 = squad2:get_squad_community()
+            if is_hostile_to(f0, f1) and isNotHunters(squad, squad2) then
+              local monster_conflict = (f0 == "monster" or f1 == "monster") and not (f0 == "monster" and f1 == "monster")
+              local d = closest_approach_sqr(own, track_of(squad2, now, other_track))
+              if (monster_conflict and d < (30 * 30)) or (not monster_conflict and d < (75 * 75)) then
+                local power1 = ocs_power_table[squad.id]
+                if not power1 or power1 <= 0 then
+                  power1 = calculate_squad_power(squad)
+                end
+                local power2 = ocs_power_table[squad2.id]
+                if not power2 or power2 <= 0 then
+                  power2 = calculate_squad_power(squad2)
+                end
 
-          if power1 and power1 > 0 and power2 and power2 > 0 then
-            set_sim_combat_manager(squad, squad2)
+                if power1 and power1 > 0 and power2 and power2 > 0 then
+                  set_sim_combat_manager(squad, squad2, math.sqrt(d))
+                end
+              end
+            end
           end
         end
       end
+
+      remember_track(squad, now)
     end
-  end
 end
 
 function isNotHunters(squad1, squad2)
   return not gm_actor_hunter.isHuntersSquad(squad1) and not gm_actor_hunter.isHuntersSquad(squad2)
 end
 
-function set_sim_combat_manager(squad1, squad2)
-  if squad1.sim_combat_manager and squad2.sim_combat_manager then
+-- Действующий менеджер боя отряда. Ссылку на распущенный менеджер снимает: раньше она блокировала отряд - оба
+-- отряда «с менеджером» не сводились, а регистрация в распущенный менеджер молча ничего не делала.
+local function live_combat_manager(squad)
+  local manager = squad.sim_combat_manager
+  if manager and manager.disbanded then
+    squad.sim_combat_manager = nil
+    squad.combat_target_id = nil
+    return nil
+  end
+  return manager
+end
+
+function set_sim_combat_manager(squad1, squad2, dist)
+  local manager1, manager2 = live_combat_manager(squad1), live_combat_manager(squad2)
+  if manager1 and manager2 then
+    if not rawequal(manager1, manager2) then
+      manager1:absorb(manager2)
+    end
     return
   end
 
-  if squad1.online or squad2.online then
+  if (squad1.online and squad2.online) or
+      (sim_combat_manager and type(sim_combat_manager.mixed_pair_allowed) == "function" and
+        not sim_combat_manager.mixed_pair_allowed(squad1, squad2)) then
     return
   end
 
@@ -459,11 +1013,11 @@ function set_sim_combat_manager(squad1, squad2)
     return
   end
 
-  if squad1.sim_combat_manager then
-    squad1.sim_combat_manager:register(squad2, squad1.id)
+  if manager1 then
+    manager1:register(squad2, squad1.id)
     return
-  elseif squad2.sim_combat_manager then
-    squad2.sim_combat_manager:register(squad1, squad2.id)
+  elseif manager2 then
+    manager2:register(squad1, squad2.id)
     return
   end
 
@@ -473,6 +1027,17 @@ function set_sim_combat_manager(squad1, squad2)
   end
 
   local group = sim_combat_manager.sim_combat_manager()
+  printf(
+    "[offline_fight] #%s started: %s (%s, %s) vs %s (%s, %s), %s m",
+    group.serial,
+    squad1:name(),
+    squad1:get_squad_community(),
+    squad1:npc_count(),
+    squad2:name(),
+    squad2:get_squad_community(),
+    squad2:npc_count(),
+    math.floor(dist or squad1.position:distance_to(squad2.position))
+  )
   group:register(squad1, squad2.id)
   group:register(squad2, squad1.id)
 end
@@ -584,21 +1149,244 @@ local function squad_on_npc_death(squad, npc, killer)
   calculate_squad_power(squad) -- FIXED
 end
 
+local OCS_SCAN_INTERVAL_MS = 1500
+local OCS_SCAN_ACTIVE_BUDGET = 8
+local OCS_SCAN_IDLE_BUDGET = 2
+local ocs_scan_next_at = 0
+local ocs_scan_cursor = 1
+local ocs_scan_idle_cursor = 1
+local ocs_scan_level = nil
+
+local function reset_ocs_scanner()
+  ocs_scan_next_at = 0
+  ocs_scan_cursor = 1
+  ocs_scan_idle_cursor = 1
+  ocs_scan_level = nil
+end
+
+local function get_actor_level_id()
+  local sim = type(alife) == "function" and alife() or nil
+  if not sim then
+    return nil
+  end
+  if type(sim.level_id) == "function" then
+    local lvl = sim:level_id()
+    if lvl ~= nil then
+      return lvl
+    end
+  end
+  local gg = type(game_graph) == "function" and game_graph() or nil
+  local actor = type(sim.actor) == "function" and sim:actor() or nil
+  if gg and actor and actor.m_game_vertex_id and
+      (type(gg.valid_vertex_id) ~= "function" or gg:valid_vertex_id(actor.m_game_vertex_id)) then
+    local v = gg:vertex(actor.m_game_vertex_id)
+    if v and type(v.level_id) == "function" then
+      return v:level_id()
+    end
+  end
+  return nil
+end
+
+local function resolve_actor_lvl_squad(id, lvl_tbl, actor_lvl, gg)
+  local sq = alife_object(id)
+  if not IsSquad(sq) or sq.__gw_released then
+    lvl_tbl[id] = nil
+    return nil
+  end
+  local sq_lvl = sq.current_level_id
+  if gg and sq.m_game_vertex_id and
+      (type(gg.valid_vertex_id) ~= "function" or gg:valid_vertex_id(sq.m_game_vertex_id)) then
+    local v = gg:vertex(sq.m_game_vertex_id)
+    if v and type(v.level_id) == "function" then
+      sq_lvl = v:level_id()
+    end
+  end
+  if sq_lvl ~= nil and sq_lvl ~= actor_lvl then
+    lvl_tbl[id] = nil
+    sq.current_level_id = sq_lvl
+    if not squads_by_level[sq_lvl] then
+      squads_by_level[sq_lvl] = {}
+    end
+    squads_by_level[sq_lvl][id] = true
+    return nil
+  end
+  return sq
+end
+
+local function actor_on_update()
+  local now = type(time_global) == "function" and time_global() or nil
+  if type(now) ~= "number" then
+    return
+  end
+  if ocs_scan_next_at > 0 and now < ocs_scan_next_at then
+    return
+  end
+  ocs_scan_next_at = now + OCS_SCAN_INTERVAL_MS
+
+  local actor_lvl = get_actor_level_id()
+  if actor_lvl == nil then
+    return
+  end
+  if ocs_scan_level ~= actor_lvl then
+    ocs_scan_level = actor_lvl
+    ocs_scan_cursor = 1
+    ocs_scan_idle_cursor = 1
+  end
+
+  local lvl_tbl = squads_by_level[actor_lvl]
+  if not lvl_tbl then
+    return
+  end
+
+  local ids = {}
+  for id, _ in pairs(lvl_tbl) do
+    ids[#ids + 1] = id
+  end
+  local count = #ids
+  if count == 0 then
+    ocs_scan_cursor = 1
+    ocs_scan_idle_cursor = 1
+    return
+  end
+  table.sort(ids)
+
+  local gg = type(game_graph) == "function" and game_graph() or nil
+  local selected = {}
+  local selected_set = {}
+
+  if ocs_scan_cursor < 1 or ocs_scan_cursor > count then
+    ocs_scan_cursor = 1
+  end
+  local idx = ocs_scan_cursor
+  local checked = 0
+  local active_used = 0
+  while checked < count and active_used < OCS_SCAN_ACTIVE_BUDGET do
+    local id = ids[idx]
+    idx = idx + 1
+    if idx > count then
+      idx = 1
+    end
+    checked = checked + 1
+    if lvl_tbl[id] then
+      local sq = resolve_actor_lvl_squad(id, lvl_tbl, actor_lvl, gg)
+      if sq and sq.registered_in_simultaion == true then
+        local last_scan = sq.gw_ocs_last_scan
+        if not (type(last_scan) == "number" and now >= last_scan and (now - last_scan) < OCS_SCAN_INTERVAL_MS) then
+          local has_mgr = sq.sim_combat_manager ~= nil and not sq.sim_combat_manager.disbanded
+          local is_active = (not sq.online or has_mgr) and
+            (sq.current_action == 0 or has_mgr or sq.meta_combat_smart_id ~= nil)
+          if is_active then
+            selected[#selected + 1] = id
+            selected_set[id] = true
+            active_used = active_used + 1
+          end
+        end
+      end
+    end
+  end
+  ocs_scan_cursor = idx
+
+  if ocs_scan_idle_cursor < 1 or ocs_scan_idle_cursor > count then
+    ocs_scan_idle_cursor = 1
+  end
+  local idle_idx = ocs_scan_idle_cursor
+  local idle_checked = 0
+  local idle_used = 0
+  while idle_checked < count and idle_used < OCS_SCAN_IDLE_BUDGET do
+    local id = ids[idle_idx]
+    idle_idx = idle_idx + 1
+    if idle_idx > count then
+      idle_idx = 1
+    end
+    idle_checked = idle_checked + 1
+    if lvl_tbl[id] and not selected_set[id] then
+      local sq = resolve_actor_lvl_squad(id, lvl_tbl, actor_lvl, gg)
+      if sq and sq.registered_in_simultaion == true and not sq.online then
+        local last_scan = sq.gw_ocs_last_scan
+        if not (type(last_scan) == "number" and now >= last_scan and (now - last_scan) < OCS_SCAN_INTERVAL_MS) then
+          local has_mgr = sq.sim_combat_manager ~= nil and not sq.sim_combat_manager.disbanded
+          local is_active = sq.current_action == 0 or has_mgr or sq.meta_combat_smart_id ~= nil
+          if not is_active then
+            selected[#selected + 1] = id
+            selected_set[id] = true
+            idle_used = idle_used + 1
+          end
+        end
+      end
+    end
+  end
+  ocs_scan_idle_cursor = idle_idx
+
+  for i = 1, #selected do
+    local sq = alife_object(selected[i])
+    if IsSquad(sq) and not sq.__gw_released then
+      squad_on_update(sq)
+    end
+  end
+end
+
+function rebuild_squads_by_level()
+  reset_ocs_scanner()
+  squads_by_level = {}
+  local gg = type(game_graph) == "function" and game_graph() or nil
+  if not gg or not SIMBOARD or not SIMBOARD.squads then
+    return
+  end
+  for id, _ in pairs(SIMBOARD.squads) do
+    local squad = alife_object(id)
+    if IsSquad(squad) and squad.m_game_vertex_id and gg:valid_vertex_id(squad.m_game_vertex_id) then
+      local lvl = gg:vertex(squad.m_game_vertex_id):level_id()
+      squad.current_level_id = lvl
+      if not squads_by_level[lvl] then
+        squads_by_level[lvl] = {}
+      end
+      squads_by_level[lvl][squad.id] = true
+      calculate_squad_power(squad)
+    end
+  end
+end
+
+local function on_time_skip_step(step_ms)
+  if type(step_ms) ~= "number" or step_ms <= 0 then
+    return
+  end
+  rebuild_squads_by_level()
+  for id, _ in pairs((SIMBOARD and SIMBOARD.squads) or {}) do
+    local squad = alife_object(id)
+    if IsSquad(squad) and squad.registered_in_simultaion == true and not squad.online then
+      if squad.sim_combat_manager and not squad.sim_combat_manager.disbanded then
+        squad.sim_combat_manager:simulate(squad)
+      elseif not squad.__gw_released then
+        meta_combat_tick(squad)
+      end
+    end
+  end
+end
+
 local function save_state(m_data)
   m_data.packed_squads_on_level = packed_squads_on_level
   m_data.packed_npc_on_level = packed_npc_on_level
+  m_data.gw_ocs_specified_power_add = specified_power_add
 end
 
 local function load_state(m_data)
+  reset_ocs_scanner()
+  custom_npc_in_squad_cache = {}
   packed_squads_on_level = m_data.packed_squads_on_level or {}
   packed_npc_on_level = m_data.packed_npc_on_level or {}
+  specified_power_add = m_data.gw_ocs_specified_power_add or {}
 
   m_data.packed_squads_on_level = nil
   m_data.packed_npc_on_level = nil
+  m_data.gw_ocs_specified_power_add = nil
 end
 
 function on_game_start()
+  reset_ocs_scanner()
   RegisterScriptCallback("squad_on_npc_death", squad_on_npc_death)
   RegisterScriptCallback("save_state", save_state)
   RegisterScriptCallback("load_state", load_state)
+  RegisterScriptCallback("actor_on_first_update", rebuild_squads_by_level)
+  RegisterScriptCallback("actor_on_update", actor_on_update)
+  RegisterScriptCallback("alife_on_time_skip_step", on_time_skip_step)
 end

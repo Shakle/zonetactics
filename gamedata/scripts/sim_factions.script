@@ -159,26 +159,26 @@ function update_faction(faction)
     gm_actor_hunter.spawn_squads(faction)
   end
 
-  if faction_information[faction].respawn_attack < 30 then
-    faction_information[faction].respawn_attack = 30
-  end
-
   if faction_information[faction].respawn_defend < 30 then
     faction_information[faction].respawn_defend = 30
   end
 
   if faction_information[faction].base_count <= 4 then
     faction_information[faction].respawn_attack =
-      (faction_information[faction].respawn_attack * 0.5) * (speed_spawn / 100)
+      faction_information[faction].respawn_attack * 0.5
   end
 
   if faction_information[faction].base_count >= 20 then
     faction_information[faction].respawn_attack =
-      (faction_information[faction].respawn_attack * 2) * (speed_spawn / 100)
+      faction_information[faction].respawn_attack * 2
   end
   if faction_information[faction].base_count >= 50 then
     faction_information[faction].respawn_attack =
-      (faction_information[faction].respawn_attack * 2) * (speed_spawn / 100)
+      faction_information[faction].respawn_attack * 2
+  end
+
+  if faction_information[faction].respawn_attack < 30 then
+    faction_information[faction].respawn_attack = 30
   end
 
   if faction == sim_brain.actor_faction and faction_information[faction].base_count > 0 then
