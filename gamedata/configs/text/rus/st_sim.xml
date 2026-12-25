@@ -167,8 +167,35 @@
     <string id="st_sim_smart_attack_squad_timer">
         <text>Атакующий отряд будет готов через:</text>
     </string>
+    <string id="st_gw_attack_no_targets">
+        <text>Атакующий отряд не выходит: нет целей</text>
+    </string>
     <string id="st_sim_smart_def_squad_timer">
         <text>Защитный отряд будет готов через:</text>
+    </string>
+    <string id="st_gw_defense_full">
+        <text>Защитный отряд не нужен: гарнизон уже есть (свыше двух отрядов - только присланные)</text>
+    </string>
+    <string id="st_gw_defense_limit">
+        <text>Защитный отряд не нужен: на точке предел отрядов</text>
+    </string>
+    <string id="st_gw_defense_cap">
+        <text>Защитный отряд отложен: предел гарнизонов группировки</text>
+    </string>
+    <string id="st_gw_defense_wait">
+        <text>Защитный отряд задерживается</text>
+    </string>
+    <string id="st_gw_defense_wait_actor">
+        <text>Защитный отряд задерживается: вы слишком близко</text>
+    </string>
+    <string id="st_gw_attack_wait_actor">
+        <text>Атакующий отряд задерживается: вы слишком близко</text>
+    </string>
+    <string id="st_gw_attack_full">
+        <text>Атакующий отряд ждёт: цели заняты</text>
+    </string>
+    <string id="st_gw_attack_wait">
+        <text>Атакующий отряд задерживается</text>
     </string>
     <string id="st_sim_smart_mutant_squad_timer">
         <text>Мутанты придут через:</text>
@@ -278,6 +305,9 @@
     <string id="st_sim_squad_in">
         <text>В отряде</text>
     </string>
+    <string id="st_sim_squad_wounded">
+        <text>Ранены</text>
+    </string>
     <string id="st_sim_squad_power">
         <text>Сила отряда</text>
     </string>
@@ -345,5 +375,20 @@
     </string>
     <string id="st_sim_control_lair">
         <text>логово</text>
+    </string>
+    <string id="st_sim_squad_near_commander">
+        <text>Рядом с командиром (50 м)</text>
+    </string>
+    <string id="st_sim_squad_refill_timer">
+        <text>Пополнение через %d:%02d</text>
+    </string>
+    <string id="st_sim_squad_refill_combat">
+        <text>Пополнение после боя</text>
+    </string>
+    <string id="st_sim_squad_refill_nearby">
+        <text>Пополнение ждёт: бойцы не появляются ближе 40 м от игрока</text>
+    </string>
+    <string id="st_sim_squad_refill_waiting">
+        <text>Пополнение готово, ждём бойцов</text>
     </string>
 </string_table>

@@ -186,7 +186,9 @@ uniqueSmarts = {
   ["x162_st_poltergeist"] = {1, 1, 1, 1, 0},
   -- l12_stancia_2
   ["aes2_eastbase"] = {1, 1, 0, 0, 0},
-  ["aes2_monolith_mainbase"] = {1, 1, 1, 0, 0}
+  ["aes2_monolith_mainbase"] = {1, 1, 1, 0, 0},
+  -- l12u_sarcofag
+  ["sar_monolith_general"] = {1, 1, 0, 0, 0}
 }
 
 mutants_tier_by_lvl = {
@@ -1002,13 +1004,13 @@ level_links = {
   [15] = {[12] = true, [18] = true},
   [16] = {[13] = true, [17] = true, [30] = true},
   [17] = {[16] = true, [18] = true, [24] = true, [27] = true},
-  [18] = {[15] = true, [17] = true, [19] = true, [24] = true, [25] = true},
+  [18] = {[15] = true, [17] = true, [19] = true, [25] = true},
   [19] = {[18] = true, [26] = true},
   [20] = {[4] = true},
   [21] = {[6] = true},
   [22] = {[10] = true},
   [23] = {[13] = true},
-  [24] = {[17] = true, [18] = true, [25] = true},
+  [24] = {[17] = true, [25] = true},
   [25] = {[18] = true, [24] = true},
   [26] = {[19] = true},
   [27] = {[17] = true, [28] = true},

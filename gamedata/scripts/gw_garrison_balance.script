@@ -1,0 +1,282 @@
+-- Расселение гарнизонов (2026-11-14).
+-- Лимит отрядов на точку (sim_smart.smart_spawn_limit: база 5, лагерь 4, ресурс 3, территория и точка 2, логово 1)
+-- проверялся только при создании отряда. Отряды, пришедшие на точку сами - все, кто её штурмовал, присланные
+-- приказом, - оставались на ней навсегда, а базы досылали новые на освободившиеся места. Журнал 13 ноября: на
+-- Кордоне около 128 отрядов при вместимости 73 по лимитам, на Предбаннике около 168 при 65; игрок: "на маленькой
+-- точке с десяток отрядов - плохо для перформанса и бессмысленно".
+-- Решение игрока: "пусть расселяются, а при уходе с локации лишние исчезают".
+--   * Уровень игрока: рядовой отряд, стоящий на своей точке сверх её лимита дольше GRACE_MS (игрок успевает собрать
+--     ударную группу и отдать приказ, отряды после штурма - перевести дух), уходит на ближайшую свою точку того же
+--     уровня, где есть место; по одному отряду с точки за проверку. Места нет - остаётся стоять.
+--   * Уровень без игрока и уход игрока с уровня (level_left): лишнее сверх лимита точки переводится на свои точки
+--     того же уровня со свободным местом (упакованные гарнизоны - сразу, записью), а чему места не нашлось -
+--     исчезает.
+-- Не трогаются: службы, лидеры, уникальные, сюжетные и купленные (спутники) отряды, охотники, ведомые, отряды в
+-- бою и в пути: в лимит гарнизона они не входят. Свободное место на точке-получателе считается так же, как у
+-- спавна (sim_smart.get_squad_count_without_unique и squads_on_the_way), поэтому расселение и спавн не спорят.
+
+local ini = ini_file("ai_tweaks\\gw_squad_combat.ltx")
+local ENABLED = ini:r_bool_ex("settings", "garrison_balance", true)
+local CHECK_MS = ini:r_float_ex("settings", "garrison_check_ms") or 20000
+local GRACE_MS = ini:r_float_ex("settings", "garrison_surplus_grace_ms") or 300000
+local AI_GRACE_MS = 75000
+local CALM_MS = 60000
+ini = nil
+
+function is_enabled()
+  return ENABLED == true
+end
+
+-- smart id -> время следующей проверки; squad id -> с какого времени отряд лишний на своей точке
+local next_check, surplus_since, marks = {}, {}, 0
+
+local SERVICE = {"_sim_squad_trader", "_sim_squad_mechanic", "_sim_squad_barmen", "_sim_squad_medik",
+  "_sim_squad_medic", "_sim_squad_doctor", "_sim_squad_explorer", "_sim_squad_leader", "_sim_squad_unik"}
+
+local function is_named_single_section(section)
+  return type(section) == "string" and sim_garrison_pack and
+    type(sim_garrison_pack.is_named_single_section) == "function" and
+    sim_garrison_pack.is_named_single_section(section) == true
+end
+
+local function is_regular_combat_meta(pack, entry)
+  if type(entry) ~= "table" or not pack then return false end
+  if type(pack.is_regular_combat_meta_entry) == "function" then
+    return pack.is_regular_combat_meta_entry(entry) == true
+  end
+  local is_combat = type(pack.is_combat_meta_entry) ~= "function" or pack.is_combat_meta_entry(entry)
+  return is_combat and not is_named_single_section(entry.section)
+end
+
+local function limit_of(smart)
+  if not smart.props then return nil end
+  local ok, kind = pcall(utils.get_smart_type_name, smart)
+  if not ok then return nil end
+  local limits = sim_smart.smart_spawn_limit
+  return limits[kind] or limits.base or 5
+end
+
+local function level_of(smart)
+  if smart.level_id then return smart.level_id end
+  local graph = game_graph()
+  if not graph:valid_vertex_id(smart.m_game_vertex_id) then return nil end
+  return graph:vertex(smart.m_game_vertex_id):level_id()
+end
+
+-- Рядовой отряд группировки, который стоит на этой точке гарнизоном
+local function regular(squad, smart, faction)
+  if not (IsSquad(squad) and squad.registered_in_simultaion == true and squad.current_action == 1) then return false end
+  if squad.smart_id ~= smart.id or squad.current_target_id ~= smart.id then return false end
+  if squad:get_squad_community() ~= faction or IsUniqSquad(squad) or IsLeaderSquad(squad) then return false end
+  local section = squad:section_name()
+  if type(section) ~= "string" or section:find(faction .. "_sim_squad_", 1, true) ~= 1 then return false end
+  for i = 1, #SERVICE do
+    if section:find(SERVICE[i], 1, true) then return false end
+  end
+  if is_named_single_section(section) then return false end
+  if sim_tables and sim_tables.ignore and sim_tables.ignore[section] then return false end
+  if squad.scripted_target and squad.scripted_target ~= "" then return false end
+  if axr_companions and axr_companions.companion_squads and axr_companions.companion_squads[squad.id] then return false end
+  if gm_actor_hunter and gm_actor_hunter.isHuntersSquad and gm_actor_hunter.isHuntersSquad(squad) then return false end
+  if sim_squad.followers and sim_squad.followers[squad.id] then return false end
+  if squad.meta_combat_smart_id or (squad.sim_combat_manager and not squad.sim_combat_manager.disbanded) then
+    return false
+  end
+  local n = (gw_squad_roster and type(gw_squad_roster.count) == "function") and gw_squad_roster.count(squad) or (squad and type(squad.npc_count) == "function" and squad:npc_count() or 0)
+  return n > 0
+end
+
+-- Стоящие на точке рядовые отряды: сильные и старые - первыми, лишними считаются последние
+local function standing(smart, faction)
+  local board = SIMBOARD.smarts[smart.id]
+  local list = {}
+  for id in pairs(board and board.squads or {}) do
+    local squad = utils.resolve_board_squad(board.squads, id, "gw_garrison_balance.standing")
+    if regular(squad, smart, faction) then list[#list + 1] = squad end
+  end
+  table.sort(list, function(a, b)
+    local rc = gw_squad_roster and type(gw_squad_roster.count) == "function" and gw_squad_roster.count or nil
+    local na = rc and rc(a) or (a and type(a.npc_count) == "function" and a:npc_count() or 0)
+    local nb = rc and rc(b) or (b and type(b.npc_count) == "function" and b:npc_count() or 0)
+    if na ~= nb then return na > nb end
+    return a.id < b.id
+  end)
+  return list
+end
+
+local function room_at(smart, faction)
+  local limit = limit_of(smart)
+  if not limit then return 0 end
+  -- pending_arrivals: посланные сюда только что и ещё не попавшие в список точки (см. sim_smart.note_sent)
+  return limit - sim_smart.get_squad_count_without_unique(smart, faction) - sim_smart.squads_on_the_way(smart, faction) -
+    (sim_smart.pending_arrivals and sim_smart.pending_arrivals(smart) or 0)
+end
+
+local function send(squad, dest)
+  if not sim_squad.set_target(squad, dest.id, false, "garrison_balance") then return false end
+  if sim_smart.note_sent then sim_smart.note_sent(dest, squad) end
+  return true
+end
+
+-- куда ушли лишние: до трёх названий
+local function place(where, dest)
+  local name = dest:name()
+  if not where then return name end
+  if where:find(name, 1, true) then return where end
+  local _, commas = where:gsub(", ", "")
+  if commas >= 2 then return where:find("...", 1, true) and where or (where .. ", ...") end
+  return where .. ", " .. name
+end
+
+-- Ближайшая своя точка того же уровня, где отрядов (стоящих и идущих к ней) меньше лимита
+local function nearest_with_room(smart, faction, level_id)
+  local info = sim_levels.level_information and sim_levels.level_information[level_id]
+  local best, best_d
+  for _, id in ipairs(info and info.smarts or {}) do
+    local other = id ~= smart.id and alife_object(id)
+    if IsSmart(other) and other.owning_faction == faction and other.position and room_at(other, faction) > 0 then
+      local d = smart.position:distance_to_sqr(other.position)
+      if not best_d or d < best_d then best, best_d = other, d end
+    end
+  end
+  return best
+end
+
+local function calm(squad, tg)
+  if not (gw_squad_combat and gw_squad_combat.last_combat_at) then return true end
+  local last = gw_squad_combat.last_combat_at(squad)
+  return last <= 0 or last > tg or tg - last >= CALM_MS
+end
+
+local function report(smart, faction, limit, count, moved, dropped, where)
+  if moved + dropped == 0 then return end
+  printf("[garrison_balance] %s (%s, limit %s): %s squads of %s, %s moved%s, %s dismissed", smart:name(),
+    tostring(utils.get_smart_type_name(smart)), limit, count, faction, moved, where and (" to " .. where) or "", dropped)
+end
+
+-- away - игрока на уровне нет (или он его покидает): лишнее переводится записью или исчезает
+local function balance(smart, faction, level_id, away, tg)
+  local limit = limit_of(smart)
+  if not limit then return 0, 0 end
+  -- гарнизон точки: стоящие на ней рядовые отряды и упакованные боевые записи группировки
+  local list = standing(smart, faction)
+  local pack = sim_garrison_pack
+  local meta = pack and pack.get_meta_entries and pack.get_meta_entries(smart.id) or {}
+  local count = #list
+  for i = 1, #meta do
+    local entry = meta[i]
+    if entry.faction == faction and (tonumber(entry.npc_count) or 0) > 0 and is_regular_combat_meta(pack, entry) then
+      count = count + 1
+    end
+  end
+  local surplus = count - limit
+  if surplus <= 0 then
+    for i = 1, #list do surplus_since[list[i].id] = nil end
+    return 0, 0
+  end
+  local moved, dropped, where = 0, 0, nil
+
+  if away then
+    -- сначала живые отряды (пришли на точку уже без игрока): они занимают объекты и ID, записи - нет
+    for i = #list, 1, -1 do
+      if surplus <= 0 then break end
+      local squad = list[i]
+      if not (sim_squad.player_order_protected and sim_squad.player_order_protected(squad)) then
+        local dest = nearest_with_room(smart, faction, level_id)
+        if dest and send(squad, dest) then
+          moved, where = moved + 1, place(where, dest)
+        else
+          sim_squad.remove_squad(squad, "garrison surplus")
+          dropped = dropped + 1
+        end
+        surplus_since[squad.id] = nil
+        surplus = surplus - 1
+      end
+    end
+    -- упакованные гарнизоны: с конца списка, запись переносится на точку с местом или снимается
+    for i = #meta, 1, -1 do
+      if surplus <= 0 then break end
+      local entry = meta[i]
+      if entry.faction == faction and (tonumber(entry.npc_count) or 0) > 0 and is_regular_combat_meta(pack, entry) then
+        local dest = nearest_with_room(smart, faction, level_id)
+        local taken = pack.remove_meta_entry(smart, i)
+        if taken then
+          if dest and pack.insert_meta_entry(dest, taken) then
+            moved, where = moved + 1, place(where, dest)
+          else
+            dropped = dropped + 1
+          end
+          surplus = surplus - 1
+        end
+      end
+    end
+  else
+    local first = math.max(1, #list - surplus + 1)
+    for i = 1, first - 1 do surplus_since[list[i].id] = nil end
+    for i = #list, first, -1 do
+      local id = list[i].id
+      if not surplus_since[id] or surplus_since[id] > tg then
+        if marks > 2000 then surplus_since, marks = {}, 0 end
+        surplus_since[id], marks = tg, marks + 1
+      end
+    end
+    local grace_ms = (sim_brain and faction == sim_brain.actor_faction) and GRACE_MS or math.min(GRACE_MS, AI_GRACE_MS)
+    for i = #list, first, -1 do
+      local squad = list[i]
+      if tg - surplus_since[squad.id] >= grace_ms and calm(squad, tg) and
+          not (sim_squad.player_order_protected and sim_squad.player_order_protected(squad)) then
+        local dest = nearest_with_room(smart, faction, level_id)
+        if dest and send(squad, dest) then
+          surplus_since[squad.id] = nil
+          moved, where = 1, dest:name()
+        end
+        break -- по одному отряду с точки за проверку
+      end
+    end
+  end
+
+  if faction == sim_brain.actor_faction or dropped > 0 then report(smart, faction, limit, count, moved, dropped, where) end
+  return moved, dropped
+end
+
+local function owner_of(smart)
+  local faction = IsSmart(smart) and smart.owning_faction
+  if not faction or faction == "none" or faction == "monster" or faction == "zombied" then return nil end
+  return faction
+end
+
+-- Из sim_smart.smart_terrain_on_update: каждая точка, не чаще CHECK_MS
+function update(smart)
+  if not ENABLED then return end
+  local faction = owner_of(smart)
+  if not (faction and SIMBOARD and SIMBOARD.smarts and SIMBOARD.smarts[smart.id]) then return end
+  local tg = time_global()
+  local due = next_check[smart.id]
+  if due and tg < due and due - tg <= CHECK_MS then return end
+  next_check[smart.id] = tg + CHECK_MS
+  local level_id = level_of(smart)
+  if not level_id then return end
+  balance(smart, faction, level_id, level_id ~= alife():level_id(), tg)
+end
+
+-- Игрок покидает уровень (после sim_garrison_pack.pack_level): лишнее на этом уровне расселяется записью или исчезает
+function level_left(level_id)
+  if not (ENABLED and level_id and SIMBOARD and SIMBOARD.smarts) then return 0, 0 end
+  local ids = {}
+  for smart_id in pairs(SIMBOARD.smarts) do ids[#ids + 1] = smart_id end
+  table.sort(ids)
+  local tg, moved, dropped = time_global(), 0, 0
+  for _, smart_id in ipairs(ids) do
+    local board = SIMBOARD.smarts[smart_id]
+    local smart = board and board.smrt
+    local faction = owner_of(smart)
+    if faction and level_of(smart) == level_id then
+      local m, d = balance(smart, faction, level_id, true, tg)
+      moved, dropped = moved + m, dropped + d
+    end
+  end
+  if moved + dropped > 0 then
+    printf("[garrison_balance] level %s left: %s squads moved to free points, %s dismissed", tostring(level_id), moved, dropped)
+  end
+  return moved, dropped
+end

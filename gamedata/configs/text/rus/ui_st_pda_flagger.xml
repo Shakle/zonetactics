@@ -147,4 +147,25 @@
 	<string id="ui_st_debug_flagger_remove_squads">
 		<text>Удалить все сквады</text>
 	</string>
+    <string id="ui_st_debug_flagger_spawn_full"><text>Полный спавн</text></string>
+    <string id="ui_st_debug_flagger_capacity"><text>Бойцы</text></string>
+    <string id="ui_st_debug_flagger_squads"><text>Отряды</text></string>
+    <string id="ui_st_debug_flagger_combat"><text>Боевые отряды</text></string>
+    <string id="ui_st_debug_flagger_free"><text>Свободно</text></string>
+    <string id="ui_st_debug_flagger_service"><text>Служебные</text></string>
+    <string id="ui_st_debug_flagger_on_way"><text>в пути</text></string>
+    <string id="ui_st_debug_flagger_spawn_title"><text>Спавн отряда</text></string>
+    <string id="ui_st_debug_flagger_spawn_result"><text>Создано отрядов</text></string>
+    <string id="ui_st_debug_flagger_reason_ok"><text>Готово</text></string>
+    <string id="ui_st_debug_flagger_reason_full"><text>Нет свободных мест</text></string>
+    <string id="ui_st_debug_flagger_reason_no_faction"><text>Группировка игрока неизвестна</text></string>
+    <string id="ui_st_debug_flagger_reason_no_board"><text>Точка недоступна в симуляции</text></string>
+    <string id="ui_st_debug_flagger_reason_id_limit"><text>Недостаточно свободных ID объектов</text></string>
+    <string id="ui_st_debug_flagger_reason_invalid_section"><text>Нет подходящего обычного отряда</text></string>
+    <string id="ui_st_debug_flagger_reason_error"><text>Ошибка создания; подробности в логе</text></string>
+    <string id="ui_st_debug_flagger_reason_refused"><text>Симуляция отказала в создании</text></string>
+    <string id="ui_st_debug_flagger_reason_empty"><text>Созданный отряд пуст</text></string>
+    <string id="ui_st_debug_flagger_restore"><text>Восстановить отряды</text></string>
+    <string id="ui_st_debug_flagger_restore_result"><text>Восстановлено отрядов</text></string>
+    <string id="ui_st_debug_flagger_restore_added"><text>Добавлено бойцов</text></string>
 </string_table>

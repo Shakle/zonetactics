@@ -16,71 +16,60 @@ local price = {
   lair = -5000
 }
 
+local function capture_blocked(smart)
+  local owner = smart.owning_faction
+  local reason
+  if owner and owner ~= "none" then
+    reason = "point owner " .. owner
+  elseif smart.time_to_capture ~= nil then
+    reason = "another capture in progress"
+  elseif sim_smart.hostile_squad_at_point(smart, sim_brain.actor_faction, capture_dist) then
+    reason = "hostile squad nearby"
+  end
+  if reason and smart.manual_capture ~= nil then
+    printf("[smart_capture] %s: cancelled (%s)", smart:name(), reason)
+    abort_manual_capture(smart)
+  end
+  return reason ~= nil
+end
+
 function smart_terrain_on_update(smart)
-  if not sim_brain.initialized then
+  if not sim_brain.initialized or not db.actor or not smart.props or not smart.online then
+    if smart.manual_capture ~= nil then abort_manual_capture(smart, true) end
     return
   end
 
-  if not smart.props or not smart.online then
-    return
-  end
-
-  local dist = db.actor:position():distance_to_sqr(smart.position)
-
-  if dist > capture_dist then
+  if db.actor:position():distance_to_sqr(smart.position) >= capture_dist then
     showed_no_money[smart:name()] = false
-  end
-
-  if dist > capture_dist and smart.manual_capture == nil then
+    if smart.manual_capture ~= nil then abort_manual_capture(smart) end
     return
   end
 
-  if
-    dist < capture_dist and smart.manual_capture == nil and smart.owning_faction ~= "none" and
-      smart.owning_faction ~= nil
-   then
-    return
-  end
+  if capture_blocked(smart) then return end
 
   local smart_type_name = utils.get_smart_type_name(smart)
   local can_be_captured = axr_main.config:r_value("mm_options", "enable_capture_" .. smart_type_name, 1, true)
   local has_manual_capture = axr_main.config:r_value("mm_options", "enable_manual_capture", 1, true)
+  if not can_be_captured then
+    if smart.manual_capture ~= nil then abort_manual_capture(smart, true) end
+    return
+  end
 
-  if can_be_captured then
-    local cap_type = has_manual_capture and "manual" or "slow"
+  local precondition = has_manual_capture and manual_capture_precondition or slow_capture_precondition
+  if not precondition(smart) then
+    if smart.manual_capture ~= nil then abort_manual_capture(smart, true) end
+    return
+  end
 
-    local precondition
-    if cap_type == "manual" then
-      precondition = manual_capture_precondition(smart)
-    else
-      precondition = slow_capture_precondition(smart)
-    end
-
-    if not precondition then
-      return
-    end
-
-    if dist < capture_dist and smart.manual_capture == nil then
-      if cap_type == "manual" then
-        start_manual_capture(smart)
-      else
-        start_slow_capture(smart)
-      end
-    elseif dist < capture_dist and smart.manual_capture ~= nil then
-      if cap_type == "manual" then
-        process_manual_capture(smart)
-        finish_manual_capture(smart)
-      else
-        process_slow_capture(smart)
-        finish_slow_capture(smart)
-      end
-    elseif dist > capture_dist then
-      if cap_type == "manual" then
-        abort_manual_capture(smart)
-      else
-        abort_slow_capture(smart)
-      end
-    end
+  if smart.manual_capture == nil then
+    local start = has_manual_capture and start_manual_capture or start_slow_capture
+    start(smart)
+  elseif time_global() >= smart.manual_capture then
+    local finish = has_manual_capture and finish_manual_capture or finish_slow_capture
+    finish(smart)
+  else
+    local progress = has_manual_capture and process_manual_capture or process_slow_capture
+    progress(smart)
   end
 end
 
@@ -143,15 +132,11 @@ function slow_capture_precondition(smart)
 end
 
 function start_manual_capture(smart)
-  local time_global = time_global()
-  
-  if (has_alife_info("achieved_smart_capture")) then
-    capture_time = achieved_smart_capture_time
-  end
-
+  local duration = has_alife_info("achieved_smart_capture") and achieved_smart_capture_time or capture_time
   local script_to_text_smart = gs(smart:name())
 
-  smart.manual_capture = time_global + capture_time
+  smart.manual_capture_duration = duration
+  smart.manual_capture = time_global() + duration
   send_msg(smart, "start", script_to_text_smart)
 
   SendScriptCallback("smart_terrain_on_capture_start", smart)
@@ -169,10 +154,25 @@ function process_slow_capture(smart)
   process_manual_capture(smart)
 end
 
+local function clear_capture(smart)
+  smart.manual_capture = nil
+  smart.manual_capture_duration = nil
+end
+
+local function spawn_capture_squad(source, faction, target)
+  local squad = sim_squad.create_squad(source, faction, target, nil, nil, 1)
+  if IsSquad(squad) and squad:npc_count() > 0 then return squad end
+
+  if IsSquad(squad) then sim_squad.remove_squad(squad) end
+  local destination = target or source
+  printf("[smart_capture] %s: squad creation failed for %s", destination:name(), faction)
+  abort_manual_capture(destination)
+end
+
 function finish_manual_capture(smart)
   local time_global = time_global()
 
-  if time_global < smart.manual_capture then
+  if not smart.manual_capture or time_global < smart.manual_capture or capture_blocked(smart) then
     return
   end
 
@@ -181,10 +181,13 @@ function finish_manual_capture(smart)
   local script_to_text_smart = gs(smart:name())
   local cost = price[smart_type_name]
 
-  smart.manual_capture = nil
+  clear_capture(smart)
+  local squad = spawn_capture_squad(smart, actor_faction)
+  if not squad then return end
 
+  printf("[smart_capture] %s: %s captured, created squad %s (%s members)", smart:name(), actor_faction,
+    squad:name(), squad:npc_count())
   send_msg(smart, "fast_finish", script_to_text_smart, math.abs(cost))
-  sim_squad.create_squad(smart, actor_faction, nil, nil, nil, 1)
   db.actor:give_money(cost)
 
   SendScriptCallback("smart_terrain_on_capture_finished", smart)
@@ -195,52 +198,51 @@ end
 function finish_slow_capture(smart)
   local time_global = time_global()
 
-  if time_global < smart.manual_capture then
+  if not smart.manual_capture or time_global < smart.manual_capture or capture_blocked(smart) then
     return
   end
 
   local actor_faction = sim_brain.actor_faction
   local script_to_text_smart = gs(smart:name())
 
-  smart.manual_capture = nil
+  local first_base = base_count == 0
+  local source, nearest_smart_name = smart, nil
+  if not first_base then
+    local nearest_smart_id
+    nearest_smart_id, nearest_smart_name = sim_smart.get_nearest_base_on_same_level(smart, actor_faction)
+    if not nearest_smart_id then
+      nearest_smart_id, nearest_smart_name = sim_smart.get_nearest_base_on_other_levels(smart, actor_faction)
+    end
+    source = nearest_smart_id and alife_object(nearest_smart_id)
+    if not IsSmart(source) then
+      printf("[smart_capture] %s: no base available to dispatch %s", smart:name(), actor_faction)
+      abort_manual_capture(smart)
+      return
+    end
+  end
+
+  clear_capture(smart)
+  local squad = spawn_capture_squad(source, actor_faction, not first_base and smart or nil)
+  if not squad then return end
+
   sim_smart.already_captured_smarts[smart.id] = true
-
   SendScriptCallback("smart_terrain_on_capture_finished", smart)
-
   xr_statistic.inc_smart()
 
-  if base_count == 0 then
-    sim_squad.create_squad(smart, actor_faction, nil, nil, nil, 1)
-    send_msg(smart, "slow_finish_first", script_to_text_smart)
-
+  if first_base then
     base_count = base_count + 1
-
-    return
-  end
-
-  local nearest_smart_id, nearest_smart_name = sim_smart.get_nearest_base_on_same_level(smart, actor_faction)
-  if not nearest_smart_id then
-    nearest_smart_id, nearest_smart_name = sim_smart.get_nearest_base_on_other_levels(smart, actor_faction)
-  end
-  if nearest_smart_id then
-    local fromSmart = alife_object(nearest_smart_id)
-    local squad = sim_squad.create_squad(fromSmart, actor_faction, smart, nil, nil, 1)
-    if squad then
-      local commanderID = squad:commander_id()
-      local commander = commanderID and alife_object(commanderID)
-      local commanderName = commander and commander.character_name and commander:character_name()
-
-      send_msg(smart, "slow_finish", script_to_text_smart, commanderName, nearest_smart_name)
-    end
+    send_msg(smart, "slow_finish_first", script_to_text_smart)
+  else
+    local commander_id = squad:commander_id()
+    local commander = commander_id and alife_object(commander_id)
+    local commander_name = commander and commander.character_name and commander:character_name()
+    send_msg(smart, "slow_finish", script_to_text_smart, commander_name, nearest_smart_name)
   end
 end
 
-function abort_manual_capture(smart)
-  local script_to_text_smart = gs(smart:name())
-
-  smart.manual_capture = nil
-  send_msg(smart, "abort", script_to_text_smart)
-
+function abort_manual_capture(smart, silent)
+  clear_capture(smart)
+  if not silent then send_msg(smart, "abort", gs(smart:name())) end
   SendScriptCallback("smart_terrain_on_capture_aborted", smart)
 end
 

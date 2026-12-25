@@ -81,7 +81,7 @@ function CPsiStormManager:start(manual)
     return
   end
   local level_name = level.name()
-  if level_name == "l11_hospital" or level_weathers.valid_levels[level_name] ~= true then
+  if level_name == "l11_hospital" or level_name == "l12_stancia_2" or level_name == "l13_generators" or level_weathers.valid_levels[level_name] ~= true then
     xr_statistic.inc_counter("storms")
     self:skip_psi_storm()
     return
@@ -246,7 +246,7 @@ function CPsiStormManager:update()
       return
     end
     local level_name = level.name()
-    if (level_name == "l11_hospital" or level_weathers.valid_levels[level_name] ~= true) then
+    if (level_name == "l11_hospital" or level_name == "l12_stancia_2" or level_name == "l13_generators" or level_weathers.valid_levels[level_name] ~= true) then
       if (self.started) then
         self:finish()
       else

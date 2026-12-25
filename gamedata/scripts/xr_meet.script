@@ -66,6 +66,18 @@ function evaluator_contact:evaluate()
       return false
     end
 
+    local is_svc = xr_combat_ignore and type(xr_combat_ignore.is_service_npc) == "function" and
+      xr_combat_ignore.is_service_npc(self.object) or false
+    if not is_svc and not self.object:is_talking() and gw_squad_combat ~= nil and (
+        (type(gw_squad_combat.combat_active) == "function" and gw_squad_combat.combat_active(self.object)) or
+        (type(gw_squad_combat.player_order_active) == "function" and gw_squad_combat.player_order_active(self.object)) or
+        (type(gw_squad_combat.assault_march_active) == "function" and gw_squad_combat.assault_march_active(self.object)) or
+        (type(gw_squad_combat.transit_march_active) == "function" and gw_squad_combat.transit_march_active(self.object))) then
+      self.a.gtfo = nil
+      self.a.dtimer = nil
+      return false
+    end
+
     -- Looting states (search_corpse/pickup_crouch) no longer block meet:
     -- corpse_detection/gather_items actions abort on their own via the
     -- meet precondition, so the npc pauses looting and talks instead.
@@ -104,6 +116,12 @@ function evaluator_contact:evaluate()
       self.a.commander_threat = nil
     end
 
+    if self.a.meet_manager.current_distance == "far" and not self.object:is_talking() then
+      local far_anim = xr_logic.pick_section_from_condlist(db.actor, self.object, self.a.far_anim)
+      if tostring(far_anim) == "nil" then
+        return false
+      end
+    end
     return self.a.meet_manager.current_distance ~= nil
   end
   return false
@@ -319,6 +337,7 @@ function Cmeet_manager:update()
 
   self.__stimer = not self.__stimer and tg + 500 or self.__stimer
   if not (tg < self.__stimer) then
+    self.__stimer = tg + 500
     -- Определение, в каком радиусе находимся
     local distance = self.npc:position():distance_to(db.actor:position())
 
@@ -353,12 +372,14 @@ function Cmeet_manager:update()
       end
     end
 
+    local far_dist = g_tonumber(xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.far_distance)) or 0
+    local close_dist = g_tonumber(xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.close_distance)) or 0
     local is_object_far =
       actor_visible and
-      distance <= g_tonumber(xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.far_distance))
+      distance <= (far_dist + (self.current_distance == "far" and 1.2 or 0))
     local is_object_close =
       (actor_visible and
-      distance <= g_tonumber(xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.close_distance))) or
+      distance <= (close_dist + (self.current_distance == "close" and 1.2 or 0))) or
       (self.npc:is_talking() and self.a.meet_on_talking)
 
     --printf("!!! %s %s %s", self.npc:name(), tostring(is_object_far), tostring(is_object_close))

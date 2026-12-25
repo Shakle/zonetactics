@@ -119,15 +119,85 @@ local function precond_heli(se_obj, smart, job)
   return not xr_conditions.surge_started() and utils.is_day()
 end
 
+local function is_patrol_sheer_island(path_name, smart)
+  if not (smart and smart.is_on_actor_level) then
+    return false
+  end
+  if not (path_name and level and type(level.is_sheer_island) == "function" and type(patrol) == "function") then
+    return false
+  end
+  local ok, ptr = pcall(patrol, path_name)
+  if not (ok and ptr and type(ptr.level_vertex_id) == "function") then
+    return false
+  end
+  local ok2, lvid = pcall(ptr.level_vertex_id, ptr, 0)
+  if not (ok2 and type(lvid) == "number" and lvid < (MAX_U32_TYPE_SIZE or 4294967295)) then
+    return false
+  end
+  return level.is_sheer_island(lvid) == true
+end
+
+local function is_job_sheer_island_raw(job, smart)
+  if not (job and smart and smart.is_on_actor_level and level and type(level.is_sheer_island) == "function") then
+    return false
+  end
+  local task = job.alife_task
+  if task and type(task.level_vertex_id) == "function" then
+    local ok, lvid = pcall(task.level_vertex_id, task)
+    if ok and type(lvid) == "number" and lvid < (MAX_U32_TYPE_SIZE or 4294967295) then
+      return level.is_sheer_island(lvid) == true
+    end
+  end
+  if job.sheer_island ~= nil then
+    return job.sheer_island == true
+  end
+  if type(job.section) == "string" then
+    local pname = string.gsub(job.section, "^logic@follower_", "", 1)
+    if pname == job.section then
+      pname = string.gsub(job.section, "^logic@", "", 1)
+    end
+    if utils and type(utils.level_patrol_path_exists) == "function" and utils.level_patrol_path_exists(pname) then
+      return is_patrol_sheer_island(pname, smart)
+    end
+    local sc = se_smart_cover and se_smart_cover.registered_smartcovers and se_smart_cover.registered_smartcovers[pname]
+    if sc and (type(sc) == "table" or type(sc) == "userdata") then
+      local ok_sc, lvid = pcall(function() return sc.m_level_vertex_id end)
+      if ok_sc and type(lvid) == "number" and lvid < (MAX_U32_TYPE_SIZE or 4294967295) then
+        return level.is_sheer_island(lvid) == true
+      end
+    end
+  end
+  return false
+end
+
+local function is_job_sheer_island(job, smart)
+  if not (smart and smart.is_on_actor_level) then
+    return false
+  end
+  if not is_job_sheer_island_raw(job, smart) then
+    return false
+  end
+  if type(smart.stalker_jobs) == "table" and #smart.stalker_jobs > 0 then
+    for idx = 1, #smart.stalker_jobs do
+      local other = smart.stalker_jobs[idx]
+      if other and other ~= job and not is_job_sheer_island_raw(other, smart) then
+        return true
+      end
+    end
+    return false
+  end
+  return true
+end
+
 local function precond_surge(se_obj, smart, job)
-  if se_obj:community() == "zombied" then
+  if se_obj:community() == "zombied" or is_job_sheer_island(job, smart) then
     return false
   end
   return xr_conditions.surge_started()
 end
 
 local function precond_safe_job_sleeper(se_obj, smart, job)
-  if se_obj:community() == "zombied" then
+  if se_obj:community() == "zombied" or is_job_sheer_island(job, smart) then
     return false
   end
 
@@ -155,7 +225,40 @@ local function precond_safe_job_sleeper(se_obj, smart, job)
   return job.precondition_params.is_safe_job ~= false
 end
 
+local function is_explorer_npc(se_obj)
+  if not se_obj then
+    return false
+  end
+  local st = db and db.storage and se_obj.id and db.storage[se_obj.id]
+  local npc = st and st.object or
+    (level and type(level.object_by_id) == "function" and se_obj.id and level.object_by_id(se_obj.id))
+  if npc and xr_conditions and type(xr_conditions.is_npc_explorer) == "function" then
+    local ok, res = pcall(xr_conditions.is_npc_explorer, nil, npc)
+    if ok and res then
+      return true
+    end
+  end
+  local sec = type(se_obj.section_name) == "function" and se_obj:section_name() or nil
+  if type(sec) == "string" and string.find(sec, "_explorer", 1, true) then
+    return true
+  end
+  local nm = type(se_obj.name) == "function" and se_obj:name() or nil
+  if type(nm) == "string" and string.find(nm, "_explorer", 1, true) then
+    return true
+  end
+  local squad = se_obj.group_id and SIMBOARD and SIMBOARD.squads and SIMBOARD.squads[se_obj.group_id]
+  local sq_sec = squad and type(squad.section_name) == "function" and squad:section_name() or nil
+  if type(sq_sec) == "string" and string.find(sq_sec, "_sim_squad_explorer", 1, true) then
+    return true
+  end
+  return false
+end
+
 local function precond_safe_job(se_obj, smart, job)
+  if is_explorer_npc(se_obj) or is_job_sheer_island(job, smart) then
+    return false
+  end
+
   if smart.smart_alarm_time == nil then
     return true
   end
@@ -181,7 +284,7 @@ local function precond_safe_job_patrol(se_obj, smart, job)
     return false
   end
 
-  if se_obj:community() == "zombied" then
+  if se_obj:community() == "zombied" or is_explorer_npc(se_obj) or is_job_sheer_island(job, smart) then
     return false
   end
 
@@ -206,6 +309,10 @@ local function precond_safe_job_patrol(se_obj, smart, job)
 end
 
 local function precond_collector(se_obj, smart, job)
+  if is_explorer_npc(se_obj) or is_job_sheer_island(job, smart) then
+    return false
+  end
+
   local st = db.storage[se_obj.id]
   local npc = st and st.object or level.object_by_id(se_obj.id)
 
@@ -228,13 +335,17 @@ local function precond_collector(se_obj, smart, job)
 end
 
 local function precond_animpoint(se_obj, smart, job)
-  if se_obj:community() == "zombied" then
+  if se_obj:community() == "zombied" or is_job_sheer_island(job, smart) then
     return false
   end
   return true
 end
 
 local function precond_safe_job_guard(se_obj, smart, job)
+  if is_explorer_npc(se_obj) or is_job_sheer_island(job, smart) then
+    return false
+  end
+
   if smart.smart_alarm_time == nil then
     return true
   end
@@ -260,13 +371,51 @@ local function precond_guard_follower(se_obj, smart, job, npc_info)
 end
 
 local function precond_sniper(se_obj, smart, job)
-  if se_obj:community() == "zombied" then
+  if se_obj:community() == "zombied" or is_explorer_npc(se_obj) or is_job_sheer_island(job, smart) then
     return false
+  end
+  local st = db and db.storage and se_obj.id and db.storage[se_obj.id]
+  local npc = st and st.object
+  if npc and type(npc.best_weapon) == "function" then
+    local w = (type(npc.active_item) == "function" and npc:active_item()) or npc:best_weapon()
+    if w and IsWeapon and not IsWeapon(w) then
+      w = npc:best_weapon()
+    end
+    if w then
+      if gw_squad_tactics and type(gw_squad_tactics.shoot_range) == "function" then
+        if gw_squad_tactics.shoot_range(w) < 75 then
+          return false
+        end
+      elseif (IsPistol and IsPistol(w)) or (IsShotgun and IsShotgun(w)) then
+        return false
+      end
+    end
+  end
+  if type(se_obj.rank) == "function" then
+    local rnk = se_obj:rank()
+    if type(rnk) == "number" then
+      if rnk < 1000 then
+        return false
+      end
+      if rnk < 3000 and smart and smart.npc_info then
+        for other_id, other_info in pairs(smart.npc_info) do
+          local other_se = other_info and other_info.se_obj
+          if other_se and other_id ~= se_obj.id and type(other_se.rank) == "function" and
+              other_se:rank() >= 3000 and
+              (type(other_se.community) ~= "function" or other_se:community() ~= "zombied") then
+            return false
+          end
+        end
+      end
+    end
   end
   return true
 end
 
 local function precond_camper(se_obj, smart, job)
+  if is_explorer_npc(se_obj) or is_job_sheer_island(job, smart) then
+    return false
+  end
   return true
 end
 
@@ -285,6 +434,14 @@ local function precond_trade_job(se_obj, smart, job)
 
   local st = db.storage[se_obj.id]
   return st and st.has_items_to_sell or false
+end
+
+-- в выброс часовые уходят в укрытия (работы surge), после - возвращаются на посты
+local function precond_sentry(se_obj, smart, job)
+  if se_obj:community() == "zombied" or is_explorer_npc(se_obj) then
+    return false
+  end
+  return not xr_conditions.surge_started()
 end
 
 -- Job info lookup table
@@ -308,7 +465,8 @@ job_info_by_job_type_id = {
   [16] = {job_type = "point_job", prior = 40}, -- mob home
   [17] = {job_type = "heli_path_job", prior = 45}, -- heli_move
   [18] = {job_type = "heli_hide_job", prior = 100, precondition_function = precond_heli_hide, prefix_name = ""}, -- heli_hide
-  [19] = {job_type = "point_job", prior = 3}
+  [19] = {job_type = "point_job", prior = 3},
+  [20] = {job_type = "point_job", prior = 20, precondition_function = precond_sentry} -- sentry (gw_squad_combat)
 }
 
 ------------------------------------------------------------------------------------
@@ -338,6 +496,7 @@ local function init_campfire_point_jobs(smart, stalker_jobs, gname)
         gname,
         "\n",
         "meet = meet@generic_lager\n",
+        "sound_idle = state\n",
         "use_camp = {!npc_community(zombied)} true, false\n",
         "anim = {=npc_community(zombied)} guard, {=npc_community(monolith)} trans_0, {=npc_community(deathsquadron)} trans_0, sit_ass\n"
       }
@@ -380,6 +539,7 @@ local function init_generic_point_jobs(smart, stalker_jobs, gname)
         name,
         "]\n",
         "meet = meet@generic_lager\n",
+        "sound_idle = state\n",
         "smart = ",
         gname,
         "\n",
@@ -412,6 +572,7 @@ local function init_surge_jobs(smart, stalker_jobs, gname)
 
   while utils.level_patrol_path_exists(gname .. "_surge_" .. i .. "_walk") do
     name = gname .. "_surge_" .. i .. "_walk"
+    if #stalker_jobs == 0 or not is_patrol_sheer_island(name, smart) then
     rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 2})
 
     if ltx then
@@ -464,6 +625,7 @@ local function init_surge_jobs(smart, stalker_jobs, gname)
 
       ltx = ltx .. build_ltx_string(parts)
     end
+    end
     i = i + 1
   end
 end
@@ -474,6 +636,7 @@ local function init_sleep_jobs(smart, stalker_jobs, gname)
 
   while utils.level_patrol_path_exists(gname .. "_sleep_" .. i) do
     name = gname .. "_sleep_" .. i
+    if #stalker_jobs == 0 or not is_patrol_sheer_island(name, smart) then
     rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 3})
 
     if ltx then
@@ -515,6 +678,7 @@ local function init_sleep_jobs(smart, stalker_jobs, gname)
 
       ltx = ltx .. build_ltx_string(parts)
     end
+    end
     i = i + 1
   end
 end
@@ -525,6 +689,7 @@ local function init_collector_jobs(smart, stalker_jobs, gname)
 
   while utils.level_patrol_path_exists(gname .. "_collector_" .. i .. "_walk") do
     name = gname .. "_collector_" .. i .. "_walk"
+    if #stalker_jobs == 0 or not is_patrol_sheer_island(name, smart) then
     rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 4})
 
     if ltx then
@@ -576,6 +741,7 @@ local function init_collector_jobs(smart, stalker_jobs, gname)
 
       ltx = ltx .. build_ltx_string(parts)
     end
+    end
     i = i + 1
   end
 end
@@ -586,6 +752,7 @@ local function init_walker_jobs(smart, stalker_jobs, gname)
 
   while utils.level_patrol_path_exists(gname .. "_walker_" .. i .. "_walk") do
     name = gname .. "_walker_" .. i .. "_walk"
+    if #stalker_jobs == 0 or not is_patrol_sheer_island(name, smart) then
     rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 5})
 
     if ltx then
@@ -637,6 +804,7 @@ local function init_walker_jobs(smart, stalker_jobs, gname)
 
       ltx = ltx .. build_ltx_string(parts)
     end
+    end
     i = i + 1
   end
 end
@@ -649,7 +817,7 @@ local function init_patrol_jobs(smart, stalker_jobs, gname)
     name = gname .. "_patrol_" .. i .. "_walk"
     ptr = patrol(name)
     -- FIX 5: Added nil check for ptr
-    if ptr then
+    if ptr and (#stalker_jobs == 0 or not is_patrol_sheer_island(name, smart)) then
       wp_prop = utils.parse_waypoint_data(name, ptr:flags(0), ptr:name(0))
       job_count = wp_prop and wp_prop.count or 3
 
@@ -669,6 +837,7 @@ local function init_patrol_jobs(smart, stalker_jobs, gname)
           name,
           "]\n",
           "meet = meet@generic_lager\n",
+          "sound_idle = state\n",
           "formation = back\n",
           "path_walk = patrol_",
           tostring(i),
@@ -717,6 +886,17 @@ local function init_animpoint_jobs(smart, stalker_jobs, gname)
   while se_smart_cover and se_smart_cover.registered_smartcovers and
     se_smart_cover.registered_smartcovers[gname .. "_animpoint_" .. i] ~= nil do
     name = gname .. "_animpoint_" .. i
+    local sc_obj = se_smart_cover.registered_smartcovers[name]
+    local sc_sheer = false
+    if #stalker_jobs > 0 and smart and smart.is_on_actor_level and level and
+        type(level.is_sheer_island) == "function" and
+        (type(sc_obj) == "table" or type(sc_obj) == "userdata") then
+      local ok_sc, sc_lv = pcall(function() return sc_obj.m_level_vertex_id end)
+      sc_sheer = ok_sc and type(sc_lv) == "number" and
+        sc_lv < (MAX_U32_TYPE_SIZE or 4294967295) and
+        level.is_sheer_island(sc_lv) == true
+    end
+    if not sc_sheer then
     rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 7})
 
     if ltx then
@@ -759,6 +939,7 @@ local function init_animpoint_jobs(smart, stalker_jobs, gname)
 
       ltx = ltx .. build_ltx_string(parts)
     end
+    end
     i = i + 1
   end
 
@@ -767,6 +948,17 @@ local function init_animpoint_jobs(smart, stalker_jobs, gname)
   while se_smart_cover and se_smart_cover.registered_smartcovers and
     se_smart_cover.registered_smartcovers[gname .. "_surge_animpoint_" .. i] ~= nil do
     name = gname .. "_surge_animpoint_" .. i
+    local sc_obj = se_smart_cover.registered_smartcovers[name]
+    local sc_sheer = false
+    if #stalker_jobs > 0 and smart and smart.is_on_actor_level and level and
+        type(level.is_sheer_island) == "function" and
+        (type(sc_obj) == "table" or type(sc_obj) == "userdata") then
+      local ok_sc, sc_lv = pcall(function() return sc_obj.m_level_vertex_id end)
+      sc_sheer = ok_sc and type(sc_lv) == "number" and
+        sc_lv < (MAX_U32_TYPE_SIZE or 4294967295) and
+        level.is_sheer_island(sc_lv) == true
+    end
+    if not sc_sheer then
     rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 8})
 
     if ltx then
@@ -809,6 +1001,7 @@ local function init_animpoint_jobs(smart, stalker_jobs, gname)
 
       ltx = ltx .. build_ltx_string(parts)
     end
+    end
     i = i + 1
   end
 end
@@ -820,12 +1013,11 @@ local function init_guard_jobs(smart, stalker_jobs, gname)
 
   while utils.level_patrol_path_exists(gname .. "_guard_" .. i .. "_walk") do
     name = gname .. "_guard_" .. i .. "_walk"
+    if #stalker_jobs == 0 or not is_patrol_sheer_island(name, smart) then
     rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 9})
     rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@follower_" .. name, job_type_id = 10})
 
     if ltx then
-      -- FIX 2: Proper random number generation
-      math.randomseed(os.time() + i)
       local guard_timeout = math.random(20000, 21000)
 
       -- Main guard job
@@ -840,6 +1032,7 @@ local function init_guard_jobs(smart, stalker_jobs, gname)
         name,
         "]\n",
         "meet = meet@generic_lager\n",
+        "sound_idle = state\n",
         "path_walk = guard_",
         g_tostring(i),
         "_walk\n"
@@ -1007,6 +1200,7 @@ local function init_guard_jobs(smart, stalker_jobs, gname)
 
       ltx = ltx .. build_ltx_string(parts)
     end
+    end
     i = i + 1
   end
 end
@@ -1017,6 +1211,7 @@ local function init_sniper_jobs(smart, stalker_jobs, gname)
 
   while utils.level_patrol_path_exists(gname .. "_sniper_" .. i .. "_walk") do
     name = gname .. "_sniper_" .. i .. "_walk"
+    if #stalker_jobs == 0 or not is_patrol_sheer_island(name, smart) then
     rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 11})
 
     if ltx then
@@ -1048,7 +1243,9 @@ local function init_sniper_jobs(smart, stalker_jobs, gname)
           "def_state_campering = ",
           state,
           "\n",
-          "def_state_campering_fire = hide_fire\n"
+          "def_state_campering_fire = hide_fire\n",
+          -- без тревоги пост стоит спокойно и осматривает сектор, а не сидит наизготовку за укрытием
+          "scan_state = guard_na\n"
         }
 
         if utils.level_patrol_path_exists(gname .. "_sniper_" .. i .. "_look") then
@@ -1075,6 +1272,7 @@ local function init_sniper_jobs(smart, stalker_jobs, gname)
         ltx = ltx .. build_ltx_string(parts)
       end
     end
+    end
     i = i + 1
   end
 end
@@ -1085,6 +1283,7 @@ local function init_camper_jobs(smart, stalker_jobs, gname)
 
   while utils.level_patrol_path_exists(gname .. "_camper_" .. i .. "_walk") do
     name = gname .. "_camper_" .. i .. "_walk"
+    if #stalker_jobs == 0 or not is_patrol_sheer_island(name, smart) then
     rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 12})
 
     if ltx then
@@ -1142,6 +1341,7 @@ local function init_camper_jobs(smart, stalker_jobs, gname)
 
         ltx = ltx .. build_ltx_string(parts)
       end
+    end
     end
     i = i + 1
   end
@@ -1250,6 +1450,87 @@ local function init_beh_jobs(smart, stalker_jobs, gname)
       ltx = ltx .. build_ltx_string(parts)
     end
     i = i + 1
+  end
+end
+
+-- Часовые (gw_squad_combat.sentry_settings): первые пришедшие на точку встают в круговое охранение - каждый в
+-- свой сектор вокруг центра, лицом наружу; остальные - к костру. Приоритет выше анимточек, брожения и костров,
+-- ниже снайперов, охраны и патрулей. Добавляются, только если своих караульных работ у точки меньше нужного
+local props_ini
+local WATCH_JOB_TYPES = {[6] = true, [9] = true, [11] = true, [12] = true} -- patrol, guard, sniper, camper
+
+local function init_sentry_jobs(smart, stalker_jobs, gname)
+  local cfg = gw_squad_combat and gw_squad_combat.sentry_settings and gw_squad_combat.sentry_settings() or nil
+  if not cfg then
+    return
+  end
+
+  props_ini = props_ini or ini_file("misc\\simulation_objects_props.ltx")
+  local is_base = props_ini:section_exist(gname) and (props_ini:r_float_ex(gname, "base") or 0) > 0
+  local count = is_base and cfg.base or cfg.point
+  if not is_base and smart.max_population and smart.max_population >= 3 then
+    count = count + 1
+  end
+  for i = 1, #stalker_jobs do
+    if WATCH_JOB_TYPES[stalker_jobs[i].job_type_id] then
+      count = count - 1
+    end
+  end
+  if smart.is_on_actor_level then
+    if gw_squad_combat and gw_squad_combat.log then gw_squad_combat.log("smart %s: %s sentry jobs%s", gname, math.max(count, 0), is_base and " (base)" or "") end
+  end
+
+  local name
+  for i = 1, count do
+    name = gname .. "_sentry_" .. i
+    rawset(stalker_jobs, #stalker_jobs + 1, {section = "logic@" .. name, job_type_id = 20})
+
+    if ltx then
+      local parts = {
+        "\n[logic@",
+        name,
+        "]\n",
+        "active = cover@",
+        name,
+        "\n\n",
+        "[cover@",
+        name,
+        "]\n",
+        "meet = meet@generic_lager\n",
+        "sound_idle = state\n",
+        "smart = ",
+        gname,
+        "\n",
+        "radius_min = ",
+        tostring(cfg.radius_min),
+        "\n",
+        "radius_max = ",
+        tostring(cfg.radius_max),
+        "\n",
+        "sector = ",
+        tostring(i),
+        "\n",
+        "sectors = ",
+        tostring(count),
+        "\n",
+        "use_attack_direction = false\n",
+        "anim = guard_chasovoy\n"
+      }
+
+      if smart.def_restr then
+        parts[#parts + 1] = "out_restr = "
+        parts[#parts + 1] = smart.def_restr
+        parts[#parts + 1] = "\n"
+      end
+
+      if smart.base_on_actor_control and smart.base_on_actor_control.ignore_zone then
+        parts[#parts + 1] = "combat_ignore_cond = {=npc_in_zone("
+        parts[#parts + 1] = smart.base_on_actor_control.ignore_zone
+        parts[#parts + 1] = ")} true\ncombat_ignore_keep_when_attacked = true\n"
+      end
+
+      ltx = ltx .. build_ltx_string(parts)
+    end
   end
 end
 
@@ -1516,6 +1797,15 @@ local function add_exclusive_job(smart, sect, work_field, smart_ini, job_table)
     end
   end
 
+  -- Места отдыха точки (анимточки у костра, prior 45 почти у всех точек) - для любого, без условия suitable:
+  -- после постов (снайперы, кемперы, патрули, охрана, часовые), иначе пришедшие первыми садились к костру.
+  -- Работы для определённых NPC (suitable) и особые (prior выше 100) - как были
+  local has_suitable = job_ini_file:line_exist(lsec, "suitable")
+  local rest_prior = scheme == "animpoint" and gw_squad_combat and gw_squad_combat.rest_prior and gw_squad_combat.rest_prior() or nil
+  if rest_prior and new_prior > rest_prior and new_prior <= 100 and not has_suitable then
+    new_prior = rest_prior
+  end
+
   if not job_suitable then
     local new_job = {
       section = lsec,
@@ -1524,7 +1814,9 @@ local function add_exclusive_job(smart, sect, work_field, smart_ini, job_table)
       job_type = job_type,
       prior = new_prior,
       prefix_name = prefix,
-      exclusive = true
+      exclusive = true,
+      has_suitable = has_suitable,
+      scheme = scheme
     }
     if is_monster then
       g_rawset(smart.monster_jobs, #smart.monster_jobs + 1, new_job)
@@ -1547,7 +1839,9 @@ local function add_exclusive_job(smart, sect, work_field, smart_ini, job_table)
     precondition_params = {condlist = condlist},
     precondition_function = precond_exclusive,
     prefix_name = prefix,
-    exclusive = true
+    exclusive = true,
+    has_suitable = has_suitable,
+    scheme = scheme
   }
   if is_monster then
     g_rawset(smart.monster_jobs, #smart.monster_jobs + 1, new_job)
@@ -1631,6 +1925,7 @@ function load_job(smart)
   init_sniper_jobs(smart, stalker_jobs, gname)
   init_camper_jobs(smart, stalker_jobs, gname)
   init_beh_jobs(smart, stalker_jobs, gname)
+  init_sentry_jobs(smart, stalker_jobs, gname)
 
   init_monster_jobs(smart, monster_jobs, gname)
 

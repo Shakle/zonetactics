@@ -1,4 +1,20 @@
 local tm = {}
+local trade_ini_cache = {}
+
+local function get_trade_ini(cfg)
+  if type(cfg) ~= "string" or cfg == "" then
+    return nil
+  end
+  local cached = trade_ini_cache[cfg]
+  if cached ~= nil then
+    return cached
+  end
+  local ini = ini_file(cfg)
+  if ini ~= nil and (type(ini.section_exist) ~= "function" or ini:section_exist("trader")) then
+    trade_ini_cache[cfg] = ini
+  end
+  return ini
+end
 
 local TRADE_MEDIC = "misc\\trade\\trade_medic.ltx"
 local TRADE_BARMEN = "misc\\trade\\trade_barmen.ltx"
@@ -65,14 +81,13 @@ function trade_init(npc, cfg)
   end
 
   local id = npc:id()
-  if (tm[id] and tm[id].cfg_ltx == cfg) then
-    tm[id].config = ini_file(cfg)
+  if (tm[id] and tm[id].cfg_ltx == cfg and tm[id].config ~= nil) then
     return
   end
 
   tm[id] = empty_table(tm[id])
   tm[id].cfg_ltx = cfg
-  tm[id].config = ini_file(cfg)
+  tm[id].config = get_trade_ini(cfg)
   if not (tm[id].config and tm[id].config:section_exist("trader")) then
     utils.error("trade_manager: trade config [%s] for npc [%s] has no [trader] section.", cfg, npc:name())
     tm[id] = nil
@@ -200,7 +215,7 @@ function load_state(id, m_data)
 
   tm[id] = tm[id] or {}
   tm[id].cfg_ltx = m_data.trade_manager.cfg_ltx
-  tm[id].config = ini_file(tm[id].cfg_ltx)
+  tm[id].config = get_trade_ini(tm[id].cfg_ltx)
   if not (tm[id].config and tm[id].config:section_exist("trader")) then
     utils.error("trade_manager: loaded trade config [%s] for npc [%s] has no [trader] section.", tm[id].cfg_ltx, npc:name())
     tm[id] = nil
@@ -269,7 +284,7 @@ function load(obj, packet)
     return
   end
 
-  tm[id].config = ini_file(tm[id].cfg_ltx)
+  tm[id].config = get_trade_ini(tm[id].cfg_ltx)
   local valid_config = tm[id].config and tm[id].config:section_exist("trader")
   if not valid_config then
     utils.error("trade_manager: loaded trade config [%s] for npc [%s] has no [trader] section.", tm[id].cfg_ltx, obj:name())
