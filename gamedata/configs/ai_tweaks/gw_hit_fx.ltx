@@ -1,0 +1,24 @@
+; NPC blood, sparks and hit impact effects (scripts\gw_hit_fx.script)
+[settings]
+enabled                    = true
+enable_skeleton_wallmarks  = true   ; set r__wallmarks_on_skeleton 1 on game load (bullet/blood marks on NPC bodies)
+wallmark_ttl               = 90     ; minimum r__wallmark_ttl in seconds (0 = do not raise)
+max_distance               = 75     ; skip visual/audio effects beyond this distance from camera/actor (m)
+max_active_particles       = 48     ; cap simultaneous active script particles (FPS guard)
+per_npc_cooldown_ms        = 40     ; coalesce buckshot pellets / extreme RoF bursts on the same NPC
+per_npc_sound_cooldown_ms  = 75     ; minimum ms between extra 3D impact sounds on the same NPC
+global_sound_window_ms     = 100    ; sliding window for global impact sound budget
+global_sound_max_in_window = 4      ; max extra impact sounds per window
+blood_enabled              = true   ; directional blood sprays, drops, exit wounds, headshots
+sparks_enabled             = true   ; sparks & ricochets on heavy armor, helmets, exoskeletons, electric hits
+cloth_dust_enabled         = true   ; fabric/dust puff on armored torso/limb hits
+wounded_bleed_enabled      = true   ; periodic blood drip particles from wounded NPCs
+corpse_bleed_enabled       = true   ; brief settling blood drips around fresh corpses
+death_burst_enabled        = true   ; extra blood burst on lethal / high-damage / shotgun / explosive kills
+sounds_enabled             = true   ; enhanced 3D flesh / armor metal / ricochet impact sounds
+sound_volume               = 0.85   ; base volume multiplier for 3D impact sounds (0..1)
+wounded_bleed_interval_ms  = 1100   ; ms between drip puffs on wounded NPCs
+corpse_bleed_duration_ms   = 4500   ; ms a fresh corpse continues bleeding particles after death
+corpse_bleed_interval_ms   = 1100   ; ms between drip puffs on fresh corpses
+max_bleeding_entities      = 6      ; cap simultaneous wounded + fresh corpse bleeders
+debug                      = false
