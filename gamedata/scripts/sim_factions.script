@@ -1,0 +1,187 @@
+faction_timers = {}
+faction_information = {}
+dominating_factions = {}
+
+function update()
+  for _, faction in pairs(sim_tables.active_factions) do
+    update_faction(faction)
+    update_total_power(faction)
+  end
+
+  SendScriptCallback("on_after_factions_update")
+end
+
+function update_total_power(faction)
+  if not (faction_information[faction]) then
+    init_faction(faction)
+
+    printf("faction init %s", faction)
+    return
+  end
+
+  if faction_information[faction].total_power == nil then
+    faction_information[faction].total_power = 0
+  end
+
+  local delta =
+    (faction_information[faction].passive_npc + faction_information[faction].active_npc * 1.25 +
+    (faction_information[faction].base_count * 4.5) +
+    (faction_information[faction].resource_count * 2.25) +
+    (faction_information[faction].respawn_attack * 1.25))
+  if delta < 0 then
+    delta = 0
+  end
+  faction_information[faction].total_power = faction_information[faction].total_power + delta
+  faction_information[faction].total_power = math.floor(faction_information[faction].total_power)
+end
+
+function init_faction(faction)
+  faction_information[faction] = {}
+  faction_information[faction].base_count = 0
+  faction_information[faction].resource_count = 0
+  faction_information[faction].territory_count = 0
+  faction_information[faction].lair_count = 0
+  faction_information[faction].camp_count = 0
+  faction_information[faction].point_count = 0
+  faction_information[faction].all_smart_count = 0
+  faction_information[faction].total_power = 0
+  faction_information[faction].passive_npc = 0
+  faction_information[faction].active_npc = 0
+  faction_information[faction].faction_passive_npc_limit = 0
+  faction_information[faction].faction_active_npc_limit = 0
+  faction_information[faction].respawn_defend = 0
+  faction_information[faction].respawn_attack = 0
+  faction_information[faction].respawn_unique = 0
+  faction_information[faction].respawn_patrol = 0
+  faction_information[faction].respawn_hunters = 0
+  faction_information[faction].level = 0
+  faction_information[faction].squad_count = 0
+end
+
+function pick_random_faction()
+  return sim_tables.active_factions[math.random(1, #sim_tables.active_factions)]
+end
+function get_rand_live_faction(...)
+  -- all args is exclude list
+  local faction = pick_random_faction()
+
+  local isNotSuitFaction = function(f, ...)
+    if includes(f, ...) then
+      return true
+    end
+
+    if
+      faction_information[f] and
+        (faction_information[f].passive_npc ~= 0 or faction_information[f].active_npc ~= 0 or
+          faction_information[f].total_power ~= 0)
+     then
+      return false
+    end
+
+    return true
+  end
+
+  local tries = 0
+  while isNotSuitFaction(faction, ...) and tries < 100 do
+    faction = pick_random_faction()
+    tries = tries + 1
+  end
+
+  return faction
+end
+
+function update_faction(faction)
+  if not faction_information[faction] then
+    init_faction(faction)
+    utils.debug("update faction init %s", faction)
+  end
+
+  faction_information[faction].base_count = 0
+  faction_information[faction].resource_count = 0
+  faction_information[faction].territory_count = 0
+  faction_information[faction].lair_count = 0
+  faction_information[faction].camp_count = 0
+  faction_information[faction].point_count = 0
+  faction_information[faction].all_smart_count = 0
+  faction_information[faction].passive_npc = 0
+  faction_information[faction].active_npc = 0
+  faction_information[faction].faction_passive_npc_limit = 0
+  faction_information[faction].faction_active_npc_limit = 0
+  faction_information[faction].squad_count = 0
+
+  for _, lvl in pairs(sim_tables.active_levels) do
+    local info = sim_levels.level_information[lvl].faction_stats
+
+    if (info and info[faction]) then
+      local squad_count, num_active, num_inactive = sim_offline_control.calc_npc_on_level(lvl, faction)
+
+      faction_information[faction].squad_count = faction_information[faction].squad_count + squad_count
+      faction_information[faction].base_count = faction_information[faction].base_count + info[faction].base_count
+      faction_information[faction].resource_count =
+        faction_information[faction].resource_count + info[faction].resource_count
+      faction_information[faction].territory_count =
+        faction_information[faction].territory_count + info[faction].territory_count
+      faction_information[faction].lair_count = faction_information[faction].lair_count + info[faction].lair_count
+      faction_information[faction].camp_count = faction_information[faction].camp_count + info[faction].camp_count
+      faction_information[faction].point_count = faction_information[faction].point_count + info[faction].point_count
+      faction_information[faction].active_npc = faction_information[faction].active_npc + num_active
+      faction_information[faction].passive_npc = faction_information[faction].passive_npc + num_inactive
+
+      faction_information[faction].all_smart_count =
+        faction_information[faction].base_count + faction_information[faction].resource_count +
+        faction_information[faction].territory_count +
+        faction_information[faction].lair_count +
+        faction_information[faction].camp_count +
+        faction_information[faction].point_count
+    end
+  end
+
+  local speed_spawn = axr_main.config:r_value("mm_options", "speed_spawn", 2, 100)
+
+  faction_information[faction].faction_passive_npc_limit = utils.round(faction_information[faction].base_count * 11)
+  faction_information[faction].faction_active_npc_limit =
+    utils.round(25 + (faction_information[faction].base_count + faction_information[faction].resource_count))
+  faction_information[faction].respawn_defend =
+    utils.round(math.random(150, 200) - (faction_information[faction].resource_count * 3))
+  faction_information[faction].respawn_attack =
+    utils.round((math.random(100, 150) - (faction_information[faction].resource_count * 3)) * (speed_spawn / 100))
+  faction_information[faction].respawn_patrol =
+    utils.round(math.random(70, 120) - (faction_information[faction].resource_count * 3))
+  faction_information[faction].respawn_unique = 10
+
+  local actor_hunters = axr_main.config:r_value("mm_options", "enable_actor_hunters", 1, false)
+
+  if gm_actor_hunter.hasFactionLevel(faction) and actor_hunters then
+    -- local level = gm_actor_hunter.wantedTable[faction].level
+    -- local time = 60 - (60 * (level / 10 - 0.3))
+    faction_information[faction].respawn_hunters = 60
+
+    gm_actor_hunter.spawn_squads(faction)
+  end
+
+  if faction_information[faction].respawn_attack < 30 then
+    faction_information[faction].respawn_attack = 30
+  end
+
+  if faction_information[faction].respawn_defend < 30 then
+    faction_information[faction].respawn_defend = 30
+  end
+
+  if faction_information[faction].base_count <= 4 then
+    faction_information[faction].respawn_attack =
+      (faction_information[faction].respawn_attack * 0.5) * (speed_spawn / 100)
+  end
+
+  if faction_information[faction].base_count >= 20 then
+    faction_information[faction].respawn_attack =
+      (faction_information[faction].respawn_attack * 2) * (speed_spawn / 100)
+  end
+  if faction_information[faction].base_count >= 50 then
+    faction_information[faction].respawn_attack =
+      (faction_information[faction].respawn_attack * 2) * (speed_spawn / 100)
+  end
+
+  if faction == sim_brain.actor_faction and faction_information[faction].base_count > 0 then
+    sim_smart.has_base = false
+  end
+end

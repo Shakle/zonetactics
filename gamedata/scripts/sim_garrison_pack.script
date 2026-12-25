@@ -1,0 +1,678 @@
+packed_garrisons = packed_garrisons or {}
+
+local service_section_masks = {
+  "_sim_squad_trader",
+  "_sim_squad_mechanic",
+  "_sim_squad_barmen",
+  "_sim_squad_medik",
+  "_sim_squad_medic",
+  "_sim_squad_unik",
+  "_sim_squad_explorer",
+  "_sim_squad_leader"
+}
+
+-- Service slot detection for packed entries; same tokens sim_smart.check_npc matches on squad names.
+local service_slot_order = {"mechanic", "trader", "barmen", "medik", "unik", "explorer"}
+local service_slot_masks = {
+  mechanic = {"mechanic", "tech", "drunk"},
+  trader = {"trader", "petrenko"},
+  barmen = {"barmen"},
+  medik = {"medik", "medic", "doctor"},
+  unik = {"unik"},
+  explorer = {"explorer"}
+}
+
+local UNPACK_RETRY_INTERVAL_MS = 10000
+
+-- true while pack_level removes packed squads: squad_on_remove listeners
+-- (death news etc.) must not treat packing as squad death
+local packing_in_progress = false
+-- actor level whose smarts still hold meta that has to become live squads
+local pending_unpack_level_id = nil
+local next_unpack_retry_tg = 0
+
+local function get_level_id_from_obj(obj)
+  if not obj or not obj.m_game_vertex_id then
+    return nil
+  end
+  local gg = game_graph()
+  if not gg or not gg:valid_vertex_id(obj.m_game_vertex_id) then
+    return nil
+  end
+  return gg:vertex(obj.m_game_vertex_id):level_id()
+end
+
+local function get_actor_level_id()
+  local sim = alife()
+  return sim and sim:level_id() or nil
+end
+
+-- level_id -> {smart_id = true}, only smarts currently holding a non-empty meta.
+-- Lets sim_offline_control.meta_combat_tick find nearby packed garrisons for a travelling
+-- squad without scanning every smart on the level on every update.
+local meta_smarts_by_level = {}
+local EMPTY_META_SMART_IDS = {}
+
+local function index_add(level_id, smart_id)
+  if not level_id or not smart_id then
+    return
+  end
+  if not meta_smarts_by_level[level_id] then
+    meta_smarts_by_level[level_id] = {}
+  end
+  meta_smarts_by_level[level_id][smart_id] = true
+end
+
+local function index_remove(level_id, smart_id)
+  if not level_id or not meta_smarts_by_level[level_id] then
+    return
+  end
+  meta_smarts_by_level[level_id][smart_id] = nil
+end
+
+-- Returns the {smart_id = true} table for a level, or a shared empty table. Read-only: never mutate the result.
+function get_meta_smart_ids_on_level(level_id)
+  if not level_id then
+    return EMPTY_META_SMART_IDS
+  end
+  return meta_smarts_by_level[level_id] or EMPTY_META_SMART_IDS
+end
+
+-- Rebuilds the index from the board after a load (the index itself is not persisted).
+function rebuild_meta_smart_index()
+  meta_smarts_by_level = {}
+
+  if not SIMBOARD or not SIMBOARD.smarts then
+    return
+  end
+
+  for smart_id, board_smart in pairs(SIMBOARD.smarts) do
+    local meta = board_smart and board_smart.meta
+    if type(meta) == "table" and #meta > 0 then
+      local smart = board_smart.smrt
+      if IsSmart(smart) then
+        index_add(get_level_id_from_obj(smart), smart_id)
+      end
+    end
+  end
+end
+
+local function clone_meta_array(meta)
+  local result = {}
+  if type(meta) ~= "table" then
+    return result
+  end
+  for i, entry in ipairs(meta) do
+    result[i] = {
+      section = entry.section,
+      faction = entry.faction,
+      power = entry.power,
+      npc_count = entry.npc_count
+    }
+  end
+  return result
+end
+
+-- Single source of truth: SIMBOARD.smarts[id].meta and packed_garrisons[id] always share one table.
+-- packed_garrisons additionally keeps meta of smarts that are not on the board (see save_state).
+local function get_board_meta(smart_id)
+  if not SIMBOARD or not SIMBOARD.smarts or not SIMBOARD.smarts[smart_id] then
+    return nil
+  end
+  local board_smart = SIMBOARD.smarts[smart_id]
+  if type(board_smart.meta) ~= "table" then
+    if type(packed_garrisons[smart_id]) ~= "table" then
+      packed_garrisons[smart_id] = {}
+    end
+    board_smart.meta = packed_garrisons[smart_id]
+  end
+  return board_smart.meta
+end
+
+function ensure_meta_for_smart(smart_id)
+  local meta = get_board_meta(smart_id)
+  if meta then
+    packed_garrisons[smart_id] = meta
+    return meta
+  end
+
+  if type(packed_garrisons[smart_id]) ~= "table" then
+    packed_garrisons[smart_id] = {}
+  end
+  return packed_garrisons[smart_id]
+end
+
+function is_packing()
+  return packing_in_progress
+end
+
+function is_service_section(section)
+  if type(section) ~= "string" then
+    return false
+  end
+
+  for _, mask in ipairs(service_section_masks) do
+    if string.find(section, mask) then
+      return true
+    end
+  end
+
+  return false
+end
+
+function is_combat_meta_entry(entry)
+  if type(entry) ~= "table" then
+    return false
+  end
+  return not is_service_section(entry.section)
+end
+
+local function service_slot_for(section)
+  if type(section) ~= "string" then
+    return nil
+  end
+
+  for _, slot in ipairs(service_slot_order) do
+    for _, mask in ipairs(service_slot_masks[slot]) do
+      if string.find(section, mask) then
+        return slot
+      end
+    end
+  end
+
+  return nil
+end
+
+function get_meta_entries(smart_or_id)
+  local smart_id = type(smart_or_id) == "userdata" and smart_or_id.id or smart_or_id
+  if type(smart_id) ~= "number" then
+    return {}
+  end
+
+  return ensure_meta_for_smart(smart_id)
+end
+
+function get_meta_count(smart_or_id, faction)
+  local count = 0
+  for _, entry in ipairs(get_meta_entries(smart_or_id)) do
+    if not faction or entry.faction == faction then
+      count = count + 1
+    end
+  end
+  return count
+end
+
+function get_meta_npc_count(smart_or_id, faction)
+  local count = 0
+  for _, entry in ipairs(get_meta_entries(smart_or_id)) do
+    if not faction or entry.faction == faction then
+      count = count + (entry.npc_count or 0)
+    end
+  end
+  return count
+end
+
+-- Packed service squads per slot (trader/mechanic/barmen/medik/unik/explorer); used by
+-- sim_smart.check_npc so that a packed trader still occupies its slot.
+function get_meta_service_counts(smart_or_id)
+  local counts = {trader = 0, mechanic = 0, barmen = 0, medik = 0, unik = 0, explorer = 0}
+  for _, entry in ipairs(get_meta_entries(smart_or_id)) do
+    local slot = service_slot_for(entry.section)
+    if slot then
+      counts[slot] = counts[slot] + 1
+    end
+  end
+  return counts
+end
+
+function recalc_smart_population(smart_id)
+  if not SIMBOARD or not SIMBOARD.smarts or not SIMBOARD.smarts[smart_id] then
+    return
+  end
+
+  local board_smart = SIMBOARD.smarts[smart_id]
+  local live_count = smart_terrain.smart_terrain_squad_count(board_smart.squads or {})
+  local packed_count = get_meta_count(smart_id)
+  board_smart.population = live_count + packed_count
+end
+
+function attach_meta_to_board_smart(smart_id)
+  if not SIMBOARD or not SIMBOARD.smarts or not SIMBOARD.smarts[smart_id] then
+    return
+  end
+
+  local board_smart = SIMBOARD.smarts[smart_id]
+  if type(packed_garrisons[smart_id]) ~= "table" then
+    packed_garrisons[smart_id] = type(board_smart.meta) == "table" and board_smart.meta or {}
+  end
+  board_smart.meta = packed_garrisons[smart_id]
+
+  recalc_smart_population(smart_id)
+end
+
+local function adjust_packed_delta(level_id, faction, squad_delta, npc_delta)
+  if sim_offline_control and sim_offline_control.adjust_packed_counters then
+    sim_offline_control.adjust_packed_counters(level_id, faction, squad_delta, npc_delta)
+  end
+end
+
+-- Meta must not stay packed on the actor's level (e.g. a partial unpack because of the ID gate,
+-- or any other insert_meta_entry call that lands on the current level): retry from actor_on_update_slow.
+function schedule_unpack_retry(level_id)
+  if not level_id or packing_in_progress then
+    return
+  end
+  pending_unpack_level_id = level_id
+end
+
+function insert_meta_entry(smart, entry)
+  if not IsSmart(smart) or type(entry) ~= "table" then
+    return false
+  end
+
+  local smart_id = smart.id
+  local meta = ensure_meta_for_smart(smart_id)
+  local prev = #meta
+  meta[prev + 1] = {
+    section = entry.section,
+    faction = entry.faction,
+    power = entry.power,
+    npc_count = entry.npc_count
+  }
+
+  if #meta ~= prev + 1 then
+    return false
+  end
+
+  packed_garrisons[smart_id] = meta
+
+  local level_id = get_level_id_from_obj(smart)
+  adjust_packed_delta(level_id, entry.faction, 1, entry.npc_count or 0)
+  recalc_smart_population(smart_id)
+  index_add(level_id, smart_id)
+
+  if level_id and level_id == get_actor_level_id() then
+    schedule_unpack_retry(level_id)
+  end
+
+  return true
+end
+
+function remove_meta_entry(smart, index)
+  if not IsSmart(smart) then
+    return nil
+  end
+
+  local smart_id = smart.id
+  local meta = ensure_meta_for_smart(smart_id)
+  local entry = table.remove(meta, index)
+
+  if not entry then
+    return nil
+  end
+
+  packed_garrisons[smart_id] = meta
+
+  local level_id = get_level_id_from_obj(smart)
+  adjust_packed_delta(level_id, entry.faction, -1, -(entry.npc_count or 0))
+  recalc_smart_population(smart_id)
+
+  if #meta == 0 then
+    index_remove(level_id, smart_id)
+  end
+
+  return entry
+end
+
+function clear_meta_entries(smart)
+  if not IsSmart(smart) then
+    return
+  end
+
+  local meta = ensure_meta_for_smart(smart.id)
+  for i = #meta, 1, -1 do
+    remove_meta_entry(smart, i)
+  end
+end
+
+-- Removes one member from a packed entry: the arithmetic-loss counterpart of squad:remove_npc()
+-- for a live squad, used by sim_offline_control.meta_combat_tick when the attacker wins a roll.
+-- Returns true when the entry's last member was removed (the entry itself is gone from meta).
+function damage_meta_entry(smart, index)
+  if not IsSmart(smart) then
+    return false
+  end
+
+  local meta = ensure_meta_for_smart(smart.id)
+  local entry = meta[index]
+  if not entry then
+    return false
+  end
+
+  entry.npc_count = math.max(0, (entry.npc_count or 1) - 1)
+  entry.power = math.max(1, (entry.power or 15) - 2)
+
+  local level_id = get_level_id_from_obj(smart)
+  adjust_packed_delta(level_id, entry.faction, 0, -1)
+
+  if entry.npc_count <= 0 then
+    remove_meta_entry(smart, index)
+    return true
+  end
+
+  return false
+end
+
+local function can_pack_squad(squad, level_id)
+  if not IsSquad(squad) then
+    return false
+  end
+
+  if squad.registered_in_simultaion ~= true or squad.current_action ~= 1 then
+    return false
+  end
+
+  if not squad.smart_id or squad.smart_id ~= squad.current_target_id then
+    return false
+  end
+
+  if IsLeaderSquad(squad) then
+    return false
+  end
+
+  if squad:get_squad_community() == "monster" then
+    return false
+  end
+
+  if squad.scripted_target and squad.scripted_target ~= "" then
+    return false
+  end
+
+  if axr_companions and axr_companions.companion_squads and axr_companions.companion_squads[squad.id] then
+    return false
+  end
+
+  if gm_actor_hunter and gm_actor_hunter.isHuntersSquad and gm_actor_hunter.isHuntersSquad(squad) then
+    return false
+  end
+
+  if squad.sim_combat_manager and not squad.sim_combat_manager.disbanded then
+    return false
+  end
+
+  local squad_level = get_level_id_from_obj(squad)
+  if not squad_level or squad_level ~= level_id then
+    return false
+  end
+
+  return true
+end
+
+local function make_entry_from_squad(squad)
+  local faction = squad:get_squad_community()
+  local section = type(squad.section_name) == "function" and squad:section_name() or nil
+  local npc_count = squad:npc_count() or 0
+
+  if type(section) ~= "string" or section == "" then
+    return nil
+  end
+
+  local power = sim_offline_control and sim_offline_control.ocs_power_table and sim_offline_control.ocs_power_table[squad.id]
+  if not power and sim_offline_control and sim_offline_control.calculate_squad_power then
+    power = sim_offline_control.calculate_squad_power(squad)
+  end
+  if not power and sim_offline_control and sim_offline_control.estimate_squad_power then
+    power = sim_offline_control.estimate_squad_power(section, faction)
+  end
+  if not power then
+    power = 15 + npc_count * 2
+  end
+
+  return {
+    section = section,
+    faction = faction,
+    power = power,
+    npc_count = npc_count
+  }
+end
+
+function pack_level(level_id)
+  if not level_id or not SIMBOARD or not SIMBOARD.smarts then
+    return 0
+  end
+
+  local packed = 0
+  local t0 = os.clock()
+  packing_in_progress = true
+
+  for smart_id, board_smart in pairs(SIMBOARD.smarts) do
+    local smart = board_smart and board_smart.smrt
+    if IsSmart(smart) and get_level_id_from_obj(smart) == level_id then
+      local squads = board_smart.squads or {}
+      local squad_ids = {}
+      for squad_id, _ in pairs(squads) do
+        squad_ids[#squad_ids + 1] = squad_id
+      end
+
+      for _, squad_id in ipairs(squad_ids) do
+        local squad = utils.resolve_board_squad(squads, squad_id, "sim_garrison_pack.pack_level")
+        if squad and can_pack_squad(squad, level_id) then
+          local entry = make_entry_from_squad(squad)
+          if entry and insert_meta_entry(smart, entry) then
+            sim_squad.remove_squad(squad)
+            packed = packed + 1
+          end
+        end
+      end
+    end
+  end
+
+  packing_in_progress = false
+
+  utils.debug(
+    "[GARRISON_PACK] pack_level level_id=%s packed=%s ms=%s",
+    tostring(level_id),
+    tostring(packed),
+    tostring(math.floor((os.clock() - t0) * 1000))
+  )
+
+  return packed
+end
+
+local function spawn_from_meta_entry(smart, entry)
+  if not IsSmart(smart) or type(entry) ~= "table" or not entry.section then
+    return nil
+  end
+
+  local faction = entry.faction
+  if not faction or faction == "" then
+    local guessed = string.match(entry.section, "^(.-)_sim_squad_")
+    faction = guessed or smart.owning_faction
+  end
+
+  local squad = sim_squad.create_squad(smart, faction, nil, entry.section)
+  if not IsSquad(squad) then
+    return nil
+  end
+
+  -- same state a squad gets when it arrives at a smart (sim_squad.squad_update / generic_update)
+  local now = game.get_game_time()
+  squad.current_action = 1
+  squad.current_target_id = smart.id
+  squad.assigned_target_id = smart.id
+  squad.latest_target_id = smart.id
+  squad.arrive_time = now
+  squad.stay_time = now
+  squad.wait_time = math.random(10, 60)
+
+  if sim_offline_control and sim_offline_control.ocs_power_table then
+    sim_offline_control.ocs_power_table[squad.id] = entry.power or sim_offline_control.ocs_power_table[squad.id]
+  end
+
+  return squad
+end
+
+function spawn_for_order_from_meta(smart, target_id, action, count_mode, faction, include_service)
+  if not IsSmart(smart) then
+    return 0, nil
+  end
+
+  local spawned = 0
+  local first_id = nil
+  local meta = ensure_meta_for_smart(smart.id)
+
+  local i = 1
+  while i <= #meta do
+    local entry = meta[i]
+    local same_faction = (not faction) or entry.faction == faction
+    local allowed = include_service or not is_service_section(entry.section)
+
+    if same_faction and allowed then
+      local squad = spawn_from_meta_entry(smart, entry)
+      if IsSquad(squad) then
+        remove_meta_entry(smart, i)
+        if target_id then
+          sim_squad.set_target(squad, target_id)
+        end
+
+        spawned = spawned + 1
+        if not first_id then
+          first_id = squad.id
+        end
+
+        if count_mode == "One" then
+          break
+        end
+      else
+        break
+      end
+    else
+      i = i + 1
+    end
+  end
+
+  return spawned, first_id
+end
+
+-- Returns unpacked count and the number of entries still left in meta on this level
+-- (spawn refused by the ID gate in sim_squad.create_squad). Leftovers are retried later.
+function unpack_level(level_id)
+  if not level_id or not SIMBOARD or not SIMBOARD.smarts then
+    return 0, 0
+  end
+
+  local unpacked = 0
+  local remaining = 0
+
+  for smart_id, board_smart in pairs(SIMBOARD.smarts) do
+    local smart = board_smart and board_smart.smrt
+    if IsSmart(smart) and get_level_id_from_obj(smart) == level_id then
+      local meta = ensure_meta_for_smart(smart_id)
+      while #meta > 0 do
+        local squad = spawn_from_meta_entry(smart, meta[1])
+        if not IsSquad(squad) then
+          break
+        end
+
+        remove_meta_entry(smart, 1)
+        unpacked = unpacked + 1
+      end
+
+      remaining = remaining + #meta
+      recalc_smart_population(smart_id)
+    end
+  end
+
+  if remaining > 0 then
+    pending_unpack_level_id = level_id
+  elseif pending_unpack_level_id == level_id then
+    pending_unpack_level_id = nil
+  end
+
+  if unpacked > 0 or remaining > 0 then
+    utils.debug(
+      "[GARRISON_PACK] unpack_level level_id=%s unpacked=%s remaining=%s",
+      tostring(level_id),
+      tostring(unpacked),
+      tostring(remaining)
+    )
+  end
+
+  return unpacked, remaining
+end
+
+local function save_state(m_data)
+  local result = {}
+
+  -- board meta tables are aliased into packed_garrisons, so this covers smarts on the board
+  -- as well as smarts that were removed from it (DEACTIVATE_SIM_ON_NON_LINKED_LEVELS)
+  for smart_id, meta in pairs(packed_garrisons) do
+    if type(smart_id) == "number" and type(meta) == "table" and #meta > 0 then
+      result[smart_id] = clone_meta_array(meta)
+    end
+  end
+
+  m_data.packed_garrisons = result
+end
+
+local function load_state(m_data)
+  local loaded = m_data.packed_garrisons or {}
+  packed_garrisons = {}
+
+  for smart_id, meta in pairs(loaded) do
+    packed_garrisons[smart_id] = clone_meta_array(meta)
+  end
+
+  m_data.packed_garrisons = nil
+end
+
+function apply_loaded_meta_to_board()
+  if not SIMBOARD or not SIMBOARD.smarts then
+    return
+  end
+
+  for smart_id, _ in pairs(SIMBOARD.smarts) do
+    attach_meta_to_board_smart(smart_id)
+  end
+end
+
+local function actor_on_first_update()
+  apply_loaded_meta_to_board()
+  rebuild_meta_smart_index()
+
+  local lvl = get_actor_level_id()
+  if lvl then
+    unpack_level(lvl)
+  end
+
+  if sim_offline_control and sim_offline_control.rebuild_packed_counters_from_meta then
+    sim_offline_control.rebuild_packed_counters_from_meta(packed_garrisons)
+  end
+end
+
+local function actor_on_update_slow()
+  if not pending_unpack_level_id then
+    return
+  end
+
+  local tg = time_global()
+  if tg < next_unpack_retry_tg then
+    return
+  end
+  next_unpack_retry_tg = tg + UNPACK_RETRY_INTERVAL_MS
+
+  local lvl = get_actor_level_id()
+  if not lvl or lvl ~= pending_unpack_level_id then
+    pending_unpack_level_id = nil
+    return
+  end
+
+  unpack_level(lvl)
+end
+
+function on_game_start()
+  RegisterScriptCallback("save_state", save_state)
+  RegisterScriptCallback("load_state", load_state)
+  RegisterScriptCallback("actor_on_first_update", actor_on_first_update)
+  RegisterScriptCallback("actor_on_update_slow", actor_on_update_slow)
+end

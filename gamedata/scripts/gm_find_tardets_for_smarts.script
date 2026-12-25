@@ -1,0 +1,563 @@
+local TACTIC_WEIGHTS = {
+  proffi      = { base = 450,  free_base = 210, resource = 400,  point = 390, target = 350, camp = 210, territory = 200, land = 190, lair = 180 },
+  novice      = { base = 150,  free_base = 300, resource = 120,  point = 300, target = 200, camp = 120, territory = 120, land = 150, lair = 40,  no_cross = true },
+  experienced = { base = 300,  free_base = 250, resource = 300,  point = 320, target = 300, camp = 170, territory = 180, land = 170, lair = 120 },
+  veteran     = { base = 650,  free_base = 250, resource = 650,  point = 300, target = 350, camp = 220, territory = 220, land = 190, lair = 180 },
+  master      = { base = 900,  free_base = 350, resource = 900,  point = 450, target = 400, camp = 300, territory = 300, land = 250, lair = 220 },
+  legend      = { base = 1300, free_base = 500, resource = 1100, point = 900, target = 600, camp = 600, territory = 600, land = 500, lair = 400 }
+}
+
+-- Generic scorer for rank tactics: per-target weights come from TACTIC_WEIGHTS;
+-- their magnitude sets aggression/range. no_cross = faction stays on its own level.
+local function score_by_weights(smart, other, w)
+  local level = game_graph():vertex(smart.m_game_vertex_id):level_id()
+  local other_level = game_graph():vertex(other.m_game_vertex_id):level_id()
+  local faction = smart.owning_faction
+  local same_level = (alife():level_name(level) == alife():level_name(other_level))
+  local priority = 0
+
+  if w.no_cross and not same_level then
+    return 0
+  end
+
+  if same_level then
+    if other.props.base and other.props.base > 0 then
+      priority = priority + w.base
+      if other.owning_faction == "none" then priority = priority + w.free_base end
+    end
+    if other.props.resource and other.props.resource > 0 then priority = priority + w.resource end
+    if sim_smart.isPoint(other) then priority = priority + w.point end
+    if other.target_smarts and other.target_smarts[smart.id] then priority = priority + w.target end
+    if other.props.camp and other.props.camp > 0 then priority = priority + w.camp end
+    if other.props.territory and other.props.territory > 0 then priority = priority + w.territory end
+    if not other.props.lair then priority = priority + w.land end
+    if other.props.lair and other.props.lair > 0 then priority = priority + w.lair end
+    if other.props[faction] then priority = priority + (other.props[faction] * 1) end
+  end
+
+  if other.props[faction] then priority = priority + (other.props[faction] * 1) end
+  if other.props.base and other.props.base > 0 then
+    priority = priority + 15
+    if other.owning_faction == "none" then priority = priority + 5 end
+  end
+  if other.props.resource and other.props.resource > 0 then priority = priority + 10 end
+  if other.target_smarts and other.target_smarts[smart.id] then priority = priority + 7 end
+  if sim_smart.isPoint(other) then priority = priority + 5 end
+  if other.props.territory and other.props.territory > 0 then priority = priority + 3 end
+  if other.props.camp and other.props.camp > 0 then priority = priority + 3 end
+  if other.props.lair and other.props.lair > 0 then priority = priority + 1 end
+  if not other.props.lair and (other_level == level) then priority = priority + 5 end
+
+  return priority
+end
+
+local target_tactics = {
+  default = function(smart, other)
+    local level = game_graph():vertex(smart.m_game_vertex_id):level_id()
+    local other_level = game_graph():vertex(other.m_game_vertex_id):level_id()
+    local faction = smart.owning_faction
+    local level_id_from = alife():level_name(level)
+    local level_id_to = alife():level_name(other_level)
+    local priority = 0
+    local dist = smart.global_position:distance_to_sqr(other.global_position)
+
+    if (other.props.base > 0) and (level_id_from == level_id_to) then
+      priority = priority + 450
+
+      if other.owning_faction == "none" and (level_id_from == level_id_to) then
+        priority = priority + 440
+      end
+    end
+
+    if (other.props.resource > 0) and (level_id_from == level_id_to) then
+      priority = priority + 400
+    end
+
+    if sim_smart.isPoint(other) and (level_id_from == level_id_to) then
+      priority = priority + 390
+    end
+
+    if (other.target_smarts) and (level_id_from == level_id_to) then
+      if (other.target_smarts[smart.id]) and (level_id_from == level_id_to) then
+        priority = priority + 350
+      end
+    end
+
+    if (other.props.camp > 0) and (level_id_from == level_id_to) then
+      priority = priority + 210
+    end
+
+    if (other.props.territory > 0) and (level_id_from == level_id_to) then
+      priority = priority + 200
+    end
+
+    if not (other.props.lair) and (level_id_from == level_id_to) then
+      if (other_level == level) and (level_id_from == level_id_to) then
+        priority = priority + 190
+      end
+    end
+
+    if (other.props.lair > 0) and (level_id_from == level_id_to) then
+      priority = priority + 180
+    end
+
+    if (other.props[faction]) and (level_id_from == level_id_to) then
+      priority = priority + (other.props[faction] * 1)
+    end
+
+    if (other.props[faction]) then
+      priority = priority + (other.props[faction] * 1)
+    end
+
+    if (other.props.base > 0) then
+      priority = priority + 15
+
+      if other.owning_faction == "none" then
+        priority = priority + 5
+      end
+    end
+
+    if (other.props.resource > 0) then
+      priority = priority + 10
+    end
+
+    if (other.target_smarts) then
+      if (other.target_smarts[smart.id]) then
+        priority = priority + 7
+      end
+    end
+
+    if sim_smart.isPoint(other) then
+      priority = priority + 5
+    end
+
+    if (other.props.territory > 0) then
+      priority = priority + 3
+    end
+
+    if (other.props.camp > 0) then
+      priority = priority + 3
+    end
+
+    if (other.props.lair > 0) then
+      priority = priority + 1
+    end
+
+    if not (other.props.lair) then
+      if (other_level == level) then
+        priority = priority + 5
+      end
+    end
+
+    return priority
+  end,
+  novice = function(smart, other) return score_by_weights(smart, other, TACTIC_WEIGHTS.novice) end,
+  experienced = function(smart, other) return score_by_weights(smart, other, TACTIC_WEIGHTS.experienced) end,
+  proffi = function(smart, other) return score_by_weights(smart, other, TACTIC_WEIGHTS.proffi) end,
+  veteran = function(smart, other) return score_by_weights(smart, other, TACTIC_WEIGHTS.veteran) end,
+  master = function(smart, other) return score_by_weights(smart, other, TACTIC_WEIGHTS.master) end,
+  legend = function(smart, other) return score_by_weights(smart, other, TACTIC_WEIGHTS.legend) end,
+  aggressive = function(smart, other)
+    local level = game_graph():vertex(smart.m_game_vertex_id):level_id()
+    local other_level = game_graph():vertex(other.m_game_vertex_id):level_id()
+    local faction = smart.owning_faction
+    local level_id_from = alife():level_name(level)
+    local level_id_to = alife():level_name(other_level)
+    local priority = 0
+
+    if (other.props.base > 0) and (level_id_from == level_id_to) then
+      priority = priority + 500
+
+      if other.owning_faction == "none" and (level_id_from == level_id_to) then
+        priority = priority + 500
+      end
+    end
+
+    if (other.props.resource > 0) and (level_id_from == level_id_to) then
+      priority = priority + 500
+    end
+
+    if sim_smart.isPoint(other) and (level_id_from == level_id_to) then
+      priority = priority + 500
+    end
+
+    if (other.target_smarts) and (level_id_from == level_id_to) then
+      if (other.target_smarts[smart.id]) and (level_id_from == level_id_to) then
+        priority = priority + 500
+      end
+    end
+
+    if (other.props.camp > 0) and (level_id_from == level_id_to) then
+      priority = priority + 500
+    end
+
+    if (other.props.territory > 0) and (level_id_from == level_id_to) then
+      priority = priority + 500
+    end
+
+    if not (other.props.lair) and (level_id_from == level_id_to) then
+      if (other_level == level) and (level_id_from == level_id_to) then
+        priority = priority + 500
+      end
+    end
+
+    if (other.props.lair > 0) and (level_id_from == level_id_to) then
+      priority = priority + 500
+    end
+
+    if (other.props[faction]) and (level_id_from == level_id_to) then
+      priority = priority + (other.props[faction] * 1)
+    end
+
+    if (other.props.base > 0) then
+      priority = priority + 45
+
+      if other.owning_faction == "none" then
+        priority = priority + 45
+      end
+    end
+
+    if (other.props[faction]) then
+      priority = priority + (other.props[faction] * 1)
+    end
+
+    if (other.props.resource > 0) then
+      priority = priority + 45
+    end
+
+    if (other.target_smarts) then
+      if (other.target_smarts[smart.id]) then
+        priority = priority + 45
+      end
+    end
+
+    if sim_smart.isPoint(other) then
+      priority = priority + 45
+    end
+
+    if (other.props.territory > 0) then
+      priority = priority + 45
+    end
+
+    if (other.props.camp > 0) then
+      priority = priority + 45
+    end
+
+    if (other.props.lair > 0) then
+      priority = priority + 45
+    end
+
+    if not (other.props.lair) then
+      if (other_level == level) then
+        priority = priority + 45
+      end
+    end
+
+    return priority
+  end,
+  passive = function(smart, other)
+    return 0
+  end,
+  defense = function(smart, other)
+    local level = game_graph():vertex(smart.m_game_vertex_id):level_id()
+    local other_level = game_graph():vertex(other.m_game_vertex_id):level_id()
+    local faction = smart.owning_faction
+    local faction2 = other.owning_faction
+    local level_id_from = alife():level_name(level)
+    local level_id_to = alife():level_name(other_level)
+    local priority = 0
+
+    if (other.props.base > 0) and (level_id_from == level_id_to) and (faction == faction2) then
+      priority = priority + 1500
+
+      if other.owning_faction == "none" and (level_id_from == level_id_to) and (faction == faction2) then
+        priority = priority + 500
+      end
+    end
+
+    if (other.props.resource > 0) and (level_id_from == level_id_to) and (faction == faction2) then
+      priority = priority + 1200
+    end
+
+    if sim_smart.isPoint(other) and (level_id_from == level_id_to) and (faction == faction2) then
+      priority = priority + 500
+    end
+
+    if (other.target_smarts) and (level_id_from == level_id_to) and (faction == faction2) then
+      if (other.target_smarts[smart.id]) and (level_id_from == level_id_to) then
+        priority = priority + 500
+      end
+    end
+
+    if (other.props.camp > 0) and (level_id_from == level_id_to) and (faction == faction2) then
+      priority = priority + 500
+    end
+
+    if (other.props.territory > 0) and (level_id_from == level_id_to) and (faction == faction2) then
+      priority = priority + 500
+    end
+
+    if (other.props.lair > 0) and (level_id_from == level_id_to) then
+      priority = priority + 500
+    end
+
+    if not (other.props.lair) and (level_id_from == level_id_to) and (faction == faction2) then
+      if (other_level == level) and (level_id_from == level_id_to) and (faction == faction2) then
+        priority = priority + 500
+      end
+    end
+
+    if (other.props[faction]) and (level_id_from == level_id_to) and (faction == faction2) then
+      priority = priority + (other.props[faction] * 1)
+    end
+
+    if (other.props.base > 0) and faction == faction2 then
+      priority = priority + 1500
+
+      if other.owning_faction == "none" and faction == faction2 then
+        priority = priority + 45
+      end
+    end
+
+    if (other.props[faction]) and faction == faction2 then
+      priority = priority + (other.props[faction] * 1)
+    end
+
+    if (other.props.resource > 0) and faction == faction2 then
+      priority = priority + 1200
+    end
+
+    if (other.target_smarts) and faction == faction2 then
+      if (other.target_smarts[smart.id]) and faction == faction2 then
+        priority = priority + 45
+      end
+    end
+
+    if sim_smart.isPoint(other) and faction == faction2 then
+      priority = priority + 45
+    end
+
+    if (other.props.territory > 0) and faction == faction2 then
+      priority = priority + 45
+    end
+
+    if (other.props.lair > 0) then
+      priority = priority + 45
+    end
+
+    if (other.props.camp > 0) and faction == faction2 then
+      priority = priority + 45
+    end
+
+    if not (other.props.lair) and faction == faction2 then
+      if (other_level == level) and faction == faction2 then
+        priority = priority + 45
+      end
+    end
+
+    return priority
+  end,
+  economy = function(smart, other)
+    local level = game_graph():vertex(smart.m_game_vertex_id):level_id()
+    local other_level = game_graph():vertex(other.m_game_vertex_id):level_id()
+    local faction = smart.owning_faction
+    local level_id_from = alife():level_name(level)
+    local level_id_to = alife():level_name(other_level)
+    local priority = 0
+
+    if (other.props.resource > 0) and (level_id_from == level_id_to) then
+      priority = priority + 1400
+    end
+
+    if (other.props.base > 0) and (level_id_from == level_id_to) then
+      priority = priority + 1000
+    end
+
+    if sim_smart.isPoint(other) and (level_id_from == level_id_to) then
+      priority = priority + 390
+    end
+
+    if (other.target_smarts) and (level_id_from == level_id_to) then
+      if (other.target_smarts[smart.id]) and (level_id_from == level_id_to) then
+        priority = priority + 350
+      end
+    end
+
+    if (other.props.camp > 0) and (level_id_from == level_id_to) then
+      priority = priority + 210
+    end
+
+    if (other.props.territory > 0) and (level_id_from == level_id_to) then
+      priority = priority + 200
+    end
+
+    if not (other.props.lair) and (level_id_from == level_id_to) then
+      if (other_level == level) and (level_id_from == level_id_to) then
+        priority = priority + 190
+      end
+    end
+
+    if (other.props.lair > 0) and (level_id_from == level_id_to) then
+      priority = priority + 180
+    end
+
+    if (other.props[faction]) and (level_id_from == level_id_to) then
+      priority = priority + (other.props[faction] * 1)
+    end
+
+    if other.owning_faction == "none" and (level_id_from == level_id_to) then
+      priority = priority + 210
+    end
+
+    if (other.props[faction]) then
+      priority = priority + (other.props[faction] * 1)
+    end
+
+    if (other.props.resource > 0) then
+      priority = priority + 1000
+    end
+
+    if (other.props.base > 0) then
+      priority = priority + 800
+    end
+
+    if other.owning_faction == "none" then
+      priority = priority + 5
+    end
+
+    if (other.target_smarts) then
+      if (other.target_smarts[smart.id]) then
+        priority = priority + 7
+      end
+    end
+
+    if sim_smart.isPoint(other) then
+      priority = priority + 5
+    end
+
+    if (other.props.territory > 0) then
+      priority = priority + 3
+    end
+
+    if (other.props.lair > 0) then
+      priority = priority + 1
+    end
+
+    if (other.props.camp > 0) then
+      priority = priority + 3
+    end
+
+    if not (other.props.lair) then
+      if (other_level == level) then
+        priority = priority + 5
+      end
+    end
+
+    return priority
+  end
+}
+
+function find_targets(smart, other)
+  local level = game_graph():vertex(smart.m_game_vertex_id):level_id()
+  local linked = sim_tables.level_links[level]
+  local currentLevelSmarts = sim_levels.level_information[level].smarts
+  local smartCollection = {}
+  local faction = smart.owning_faction or "none"
+  local enable_arena_mode = axr_main.config:r_value("mm_options", "enable_arena_mode", 1, false)
+
+  for i = 1, #currentLevelSmarts do
+    smartCollection[#smartCollection + 1] = currentLevelSmarts[i]
+  end
+
+  if not enable_arena_mode then
+    for lvl, _ in pairs(linked) do
+      local smarts = sim_levels.level_information[lvl].smarts
+
+      for i = 1, #smarts do
+        smartCollection[#smartCollection + 1] = smarts[i]
+      end
+    end
+  end
+
+  -- Siberian fix: разделяем цели на локальные и межуровневые,
+  -- чтобы межуровневые гарантированно попадали в итоговый список
+  local local_targets = {}
+  local cross_targets = {}
+
+  for i = 1, #smartCollection do
+    local other = alife_object(smartCollection[i])
+
+    if other and other.props then
+      local dist = 1
+
+      if not other.global_position then
+        sim_smart.get_smart_global_position(other)
+      end
+
+      dist = smart.global_position:distance_to_sqr(other.global_position)
+
+      local faction2 = other.owning_faction or "none"
+      local relation = game_relations.get_factions_community(faction, faction2)
+      local behavior = db.actor_binder and db.actor_binder.faction_tactics and db.actor_binder.faction_tactics[faction]
+      if behavior == nil then behavior = axr_main.config:r_value("mm_options", "behavior_" .. faction, 0, "proffi") end
+      if smart and not sim_smart.smart_has_live_leader(other) then
+        local priority = (target_tactics[behavior] or target_tactics.proffi)(smart, other)
+
+        local other_level_id = game_graph():vertex(other.m_game_vertex_id):level_id()
+        local is_cross_level = (other_level_id ~= level)
+        if is_cross_level and priority > 0 then
+          priority = priority * 30
+        end
+
+        local random_koeff = 0.3 + math.random() * 0.7
+
+        local entry = nil
+        if priority and priority > 0 then
+          if behavior == "defense" then
+            if faction2 == faction then
+              entry = {math.abs((dist) / priority) * random_koeff, other.id}
+            end
+          elseif faction2 == "none" or (relation and relation < 0) then
+            entry = {math.abs((dist) / priority) * random_koeff, other.id}
+          end
+        end
+
+        if entry then
+          if is_cross_level then
+            cross_targets[#cross_targets + 1] = entry
+          else
+            local_targets[#local_targets + 1] = entry
+          end
+        end
+      end
+    end
+  end
+
+  local_targets = sim_brain.sort_priority_table(local_targets)
+  cross_targets = sim_brain.sort_priority_table(cross_targets)
+
+  -- Чередуем: 2 локальные, 1 межуровневая — так межуровневые цели
+  -- гарантированно попадают в первую десятку
+  local targets = {}
+  local li, ci = 1, 1
+  local local_count = 0
+
+  while li <= #local_targets or ci <= #cross_targets do
+    if li <= #local_targets and local_count < 2 then
+      targets[#targets + 1] = local_targets[li]
+      li = li + 1
+      local_count = local_count + 1
+    elseif ci <= #cross_targets then
+      targets[#targets + 1] = cross_targets[ci]
+      ci = ci + 1
+      local_count = 0
+    elseif li <= #local_targets then
+      targets[#targets + 1] = local_targets[li]
+      li = li + 1
+    else
+      break
+    end
+  end
+
+  return targets
+end

@@ -1,0 +1,270 @@
+local function object_spawn_section(obj)
+  if not obj then
+    return nil
+  end
+  if type(obj.section_name) == "function" then
+    return obj:section_name()
+  end
+  if type(obj.section) == "function" then
+    return obj:section()
+  end
+  return nil
+end
+
+local function object_character_community(obj)
+  if not obj then
+    return nil
+  end
+  if type(obj.character_community) == "function" then
+    return obj:character_community()
+  end
+  if type(obj.community) == "function" then
+    return obj:community()
+  end
+  return nil
+end
+
+local function object_character_name(obj)
+  if not obj then
+    return nil
+  end
+  if type(obj.character_name) == "function" then
+    return obj:character_name()
+  end
+  return nil
+end
+
+local function news_offline_combat_leader_killed_by_npc(
+  leader_display_name,
+  victim_faction,
+  killer_faction,
+  dead_squad,
+  killer_squad)
+  if not victim_faction or victim_faction == "" or victim_faction == "none" then
+    return
+  end
+  if not killer_faction or killer_faction == "" then
+    killer_faction = "none"
+  end
+  if gm_faction_leaders and gm_faction_leaders.notify_leader_dead_offline_empty_squad then
+    gm_faction_leaders.notify_leader_dead_offline_empty_squad(dead_squad, killer_squad)
+  end
+end
+
+local function notify_if_offline_npc_killed_faction_leader(victim_se_npc, dead_squad, killer_squad)
+  if not victim_se_npc then
+    return
+  end
+  local section = object_spawn_section(victim_se_npc)
+  if not section or not string.find(section, "_leader") then
+    return
+  end
+  local faction = object_character_community(victim_se_npc)
+  local leaderName = ui_mm_faction_editor.GetLeaderName(faction)
+  local vname = object_character_name(victim_se_npc)
+  if not vname or vname ~= leaderName then
+    return
+  end
+  local display = leaderName and leaderName:gsub("_", " ") or ""
+  local killer_faction =
+    killer_squad and IsSquad(killer_squad) and killer_squad:get_squad_community() or "none"
+  news_offline_combat_leader_killed_by_npc(display, faction, killer_faction, dead_squad, killer_squad)
+end
+
+class "sim_combat_manager"
+function sim_combat_manager:__init()
+  self.squads = {}
+  self.npc_count = 0
+  self.disbanded = false
+end
+
+function sim_combat_manager:register(squad1, opponent)
+  if not (self.disbanded) then
+    if not (self.squads[squad1.id]) then
+      self.squads[squad1.id] = squad1.current_target_id
+      squad1.combat_target_id = squad1.current_target_id
+      self.npc_count = self.npc_count + 1
+      squad1.sim_combat_manager = self
+      squad1.assigned_target_id = opponent
+    end
+  end
+end
+
+function sim_combat_manager:unregister(squad)
+  squad.assigned_target_id = squad.current_target_id or self.squads[squad.id]
+  self.squads[squad.id] = nil
+  self.npc_count = self.npc_count - 1
+  squad.sim_combat_manager = nil
+  squad.combat_target_id = nil
+end
+
+function sim_combat_manager:find_enemy(squad)
+  for s, t in pairs(self.squads) do
+    if s ~= squad.id then
+      local squad2 = alife_object(s)
+
+      if squad2 and squad2.get_squad_community then
+        local squad2_power = sim_offline_control.ocs_power_table[s]
+        local squadFaction = squad:get_squad_community()
+        local squad2Faction = squad2:get_squad_community()
+        local relation = game_relations.get_factions_community(squadFaction, squad2Faction)
+
+        if squad2_power and squad2_power > 0 and relation and relation < 0 then
+          return s
+        end
+      end
+    end
+  end
+  return nil
+end
+
+function sim_combat_manager:is_valid()
+  for s, t in pairs(self.squads) do
+    for s2, t2 in pairs(self.squads) do
+      if s ~= s2 then
+        local squad = alife_object(s)
+        local squad2 = alife_object(s2)
+
+        if squad and squad.get_squad_community and squad2 and squad2.get_squad_community then
+          local squad2_power = sim_offline_control.ocs_power_table[s2]
+          local squadFaction = squad:get_squad_community()
+          local squad2Faction = squad2:get_squad_community()
+          local relation = game_relations.get_factions_community(squadFaction, squad2Faction)
+
+          if squad2_power and squad2_power > 0 and relation and relation < 0 then
+            return true
+          end
+        end
+      end
+    end
+  end
+
+  return false
+end
+
+function sim_combat_manager:simulate(squad)
+  if not (self:is_valid()) then
+    self:disband()
+    return
+  end
+
+  local squad_power = sim_offline_control.ocs_power_table[squad.id]
+  local faction1 = squad:get_squad_community()
+  local s2id = squad.assigned_target_id
+
+  if not (self.squads[s2id]) then
+    local new = self:find_enemy(squad)
+
+    if (new) then
+      squad.assigned_target_id = new
+      s2id = new
+    else
+      self:unregister(squad)
+      return
+    end
+  end
+
+  local squad2 = alife_object(s2id)
+
+  if not (squad2) or not IsSquad(squad2) then
+    return
+  end
+
+  if squad.online or squad2.online then
+    self:disband()
+    return
+  end
+
+  local squad2_power = sim_offline_control.ocs_power_table[s2id]
+  local faction2 = squad2:get_squad_community()
+
+  if not squad2_power or not squad_power then
+    return
+  end
+
+  if faction2 == "hunter" and faction1 == "monster" then
+    squad2_power = squad2_power + 5
+  end
+  if faction1 == "hunter" and faction2 == "monster" then
+    squad_power = squad_power + 5
+  end
+
+  local squad_npcs = {}
+  local squad2_npcs = {}
+
+  if (IsSquad(squad) and squad:npc_count() <= 0) then
+    printf("### СВВ: сквад %s был убит сквадом %s ###", squad:name(), squad2:name())
+    if IsLeaderSquad(squad) then
+      local vf = squad:get_squad_community()
+      local ln = ui_mm_faction_editor.GetLeaderName(vf)
+      news_offline_combat_leader_killed_by_npc(ln and ln:gsub("_", " ") or "", vf, faction2, squad, squad2)
+    end
+    self:unregister(squad)
+    sim_squad.remove_squad(squad)
+    sim_offline_control.calculate_squad_power(squad2)
+    return
+  end
+
+  printf(
+    "### СВВ 1: сквад %s (%s) был убит сквадом %s (%s) ###",
+    squad2:name(),
+    squad2.npc_count,
+    squad:name(),
+    squad.npc_count
+  )
+  if (IsSquad(squad2) and squad2:npc_count() <= 0) then
+    printf("### СВВ 2: сквад %s был убит сквадом %s ###", squad2:name(), squad:name())
+    if IsLeaderSquad(squad2) then
+      local vf = squad2:get_squad_community()
+      local ln = ui_mm_faction_editor.GetLeaderName(vf)
+      news_offline_combat_leader_killed_by_npc(ln and ln:gsub("_", " ") or "", vf, faction1, squad2, squad)
+    end
+    self:unregister(squad2)
+    sim_squad.remove_squad(squad2)
+    sim_offline_control.calculate_squad_power(squad)
+    return
+  end
+
+  for k in squad:squad_members() do
+    squad_npcs[#squad_npcs + 1] = k
+  end
+
+  local k1 = squad_npcs[math.random(#squad_npcs)]
+
+  for k in squad2:squad_members() do
+    squad2_npcs[#squad2_npcs + 1] = k
+  end
+
+  local k2 = squad2_npcs[math.random(#squad2_npcs)]
+
+  local random = math.random(30, 70)
+  local total_power = squad_power - squad2_power
+
+  random = random + total_power
+
+  if random >= 50 then
+    notify_if_offline_npc_killed_faction_leader(alife_object(k2.id), squad2, squad)
+    squad2:remove_npc(k2.id)
+  else
+    notify_if_offline_npc_killed_faction_leader(alife_object(k1.id), squad, squad2)
+    squad:remove_npc(k1.id)
+  end
+end
+
+function sim_combat_manager:disband()
+  if not (self.disbanded) then
+    for s, t in pairs(self.squads) do
+      local squad = alife_object(s)
+
+      if squad then
+        squad.assigned_target_id = squad.current_target_id or self.squads[squad.id]
+        squad.sim_combat_manager = nil
+        squad.combat_target_id = nil
+        self.squads[squad.id] = nil
+      end
+    end
+
+    self.squads = {}
+    self.disbanded = true
+  end
+end

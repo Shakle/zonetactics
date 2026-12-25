@@ -1,0 +1,854 @@
+local gs = GetString
+
+class "ui_pda_factions_tab"(CUIScriptWnd)
+
+class "pda_list_item_entry"(CUIListBoxItem)
+function pda_list_item_entry:__init()
+  super(25)
+  self.sect = self:GetTextItem()
+  self.sect:SetWndRect(Frect():set(0, 0, 195, 25))
+  self:SetTextColor(GetARGB(100, 255, 255, 255))
+  self.sect:SetFont(GetFontLetterica18Russian())
+  self.sect:SetWndSize(vector2():set(195, 25))
+  self.sect:SetEllipsis(true)
+end
+
+local list = 1 ------- Отвечает за переключение вперед-назад.
+local selectedFactionIndex = nil
+local lastSelectedFactionName = nil -- Имя выбранной гп. Может быть как просто "название" так и "название_идеология". Например: stalker_army
+local selected_relations = nil
+local pending_confirm_action = nil
+
+local zone_caption_by_key = {
+  base = "ui_mm_pda_factions_base",
+  resource = "ui_mm_pda_factions_resource",
+  territory = "ui_mm_pda_factions_territory",
+  point = "ui_mm_pda_factions_point",
+  lair = "ui_mm_pda_factions_lair",
+  camp = "ui_mm_pda_factions_camp"
+}
+
+local start_points = {}
+local start_base = {}
+local start_res = {}
+local start_last = {}
+local start_level = {}
+
+local start_name = {
+  "stalker",
+  "dolg",
+  "freedom",
+  "csky",
+  "ecolog",
+  "killer",
+  "army",
+  "bandit",
+  "monolith",
+  "isg",
+  "darkstalker",
+  "renegate",
+  "varyag",
+  "slizni",
+  "velhan",
+  "fantom",
+  "veter",
+  "osoznanie",
+  "alfa",
+  "apocalypse",
+  "deathsquadron",
+  "hunter",
+  "kontrol",
+  "mirotvorec",
+  "vgr",
+  "dead",
+  "angel",
+  "posleduden",
+  "greh",
+  "zombied",
+  "faction_1",
+  "faction_2",
+  "faction_3",
+  "faction_4",
+  "faction_5",
+  "faction_6",
+  "faction_7",
+  "faction_8",
+  "faction_9",
+  "faction_10",
+}
+
+leaders = {
+  stalker = {dead = false},
+  dolg = {dead = false},
+  freedom = {dead = false},
+  csky = {dead = false},
+  ecolog = {dead = false},
+  killer = {dead = false},
+  army = {dead = false},
+  bandit = {dead = false},
+  monolith = {dead = false},
+  isg = {dead = false},
+  darkstalker = {dead = false},
+  renegate = {dead = false},
+  varyag = {dead = false},
+  slizni = {dead = false},
+  velhan = {dead = false},
+  fantom = {dead = false},
+  veter = {dead = false},
+  osoznanie = {dead = false},
+  alfa = {dead = false},
+  apocalypse = {dead = false},
+  deathsquadron = {dead = false},
+  hunter = {dead = false},
+  kontrol = {dead = false},
+  mirotvorec = {dead = false},
+  vgr = {dead = false},
+  dead = {dead = false},
+  angel = {dead = false},
+  posleduden = {dead = false},
+  greh = {dead = false},
+  zombied = {dead = false},
+  faction_1 = {dead = false},
+  faction_2 = {dead = false},
+  faction_3 = {dead = false},
+  faction_4 = {dead = false},
+  faction_5 = {dead = false},
+  faction_6 = {dead = false},
+  faction_7 = {dead = false},
+  faction_8 = {dead = false},
+  faction_9 = {dead = false},
+  faction_10 = {dead = false}
+}
+
+-------------- Параметры, что будут после сортировки.
+local Max = {}
+local maxName = {}
+local maxPoints = {}
+local maxLast = {}
+
+local name = {}
+local icon = {}
+local points = {}
+local relation = {}
+local base = {}
+local res = {}
+local last = {}
+local level = {}
+
+last_update_timer = nil
+
+function ui_pda_factions_tab:__init()
+  super()
+
+  self.table_relations = {
+    {
+      value = "-4000",
+      cost = 0
+    },
+    {
+      value = "-2000",
+      cost = 0
+    },
+    {
+      value = "-1000",
+      cost = 0
+    },
+    {
+      value = "-500",
+      cost = 0
+    },
+    {
+      value = "+500",
+      cost = 50000
+    },
+    {
+      value = "+1000",
+      cost = 100000
+    },
+    {
+      value = "+2000",
+      cost = 200000
+    },
+    {
+      value = "+4000",
+      cost = 400000
+    }
+  }
+
+  self:InitControls()
+  self:InitCallBacks()
+end
+
+function get_ui()
+  SINGLETON = SINGLETON or ui_pda_factions_tab()
+  SINGLETON:Reset()
+  return SINGLETON
+end
+
+function ui_pda_factions_tab:InitControls()
+  self:SetWndRect(Frect():set(0, 0, 1024, 768))
+  local xml = CScriptXmlInit()
+  self.xml = xml
+  xml:ParseFile("pda_factions.xml")
+  xml:InitFrame("frame1", self)
+  self.button_next = xml:Init3tButton("button_next", self)
+  self.button_back = xml:Init3tButton("button_back", self)
+  self:Register(self.button_next, "button_next")
+  self:Register(self.button_back, "button_back")
+  xml:InitFrame("frame2", self)
+
+  self.hr_1 = xml:InitStatic("hr_1", self)
+
+  self.relation_bar = xml:InitStatic("relation_bar", self)
+  self.relation_text = xml:InitStatic("relation_bar:relation_text", self.relation_bar)
+  self.relation_cost = xml:InitStatic("relation_bar:relation_cost", self.relation_bar)
+
+  self:Register(xml:Init3tButton("relation_bar:button_declare_war", self.relation_bar), "button_declare_war")
+  self:Register(xml:Init3tButton("relation_bar:button_change_relation", self.relation_bar), "button_change_relation")
+
+  self.list_relations = xml:InitComboBox("relation_bar:list_relations", self.relation_bar)
+  self.list_relations:SetAutoDelete(true)
+  self:Register(self.list_relations, "list_relations")
+
+  self.visible_area = xml:InitStatic("visible_area", self)
+  self.scroll_view = xml:InitScrollView("visible_area:scroll_view", self.visible_area)
+  self.faction_name = xml:InitStatic("visible_area:faction_name", self.visible_area)
+  self.faction_leader = xml:InitStatic("visible_area:faction_leader", self.visible_area)
+  self.faction_text = xml:InitStatic("visible_area:faction_text", self.visible_area)
+  self.faction_statistics = xml:InitStatic("visible_area:scroll_view:faction_statistics", self.scroll_view)
+  self.faction_members = xml:InitStatic("visible_area:scroll_view:faction_members", self.scroll_view)
+  self.faction_squads = xml:InitStatic("visible_area:scroll_view:faction_squads", self.scroll_view)
+  self.faction_power = xml:InitStatic("visible_area:scroll_view:faction_power", self.scroll_view)
+  self.faction_relation = xml:InitStatic("visible_area:scroll_view:faction_relation", self.scroll_view)
+  self.faction_money = xml:InitStatic("visible_area:scroll_view:faction_money", self.scroll_view)
+
+  xml:InitStatic("visible_area:hr_2", self.visible_area)
+
+  self.base_list = xml:InitListBox("visible_area:bases_list", self.visible_area)
+  self.base_list:ShowSelectedItem(true)
+  self:Register(self.base_list, "base_list")
+
+  self.vkladka_general_1 = xml:Init3tButton("vkladka_general_1", self)
+  self.selection_1 = xml:InitStatic("vkladka_general_1:selection_1", self.vkladka_general_1)
+  self.Static_name_1 = xml:InitStatic("vkladka_general_1:Static_name_1", self.vkladka_general_1)
+  self.Static_info_11 = xml:InitStatic("vkladka_general_1:Static_info_11", self.vkladka_general_1)
+  self.Static_info_12 = xml:InitStatic("vkladka_general_1:Static_info_12", self.vkladka_general_1)
+  self.Static_icon_1 = xml:InitStatic("vkladka_general_1:Static_icon_1", self.vkladka_general_1)
+  self.Static_icon_1_icon = xml:InitStatic("vkladka_general_1:Static_icon_1:icon", self.Static_icon_1)
+  self:Register(self.vkladka_general_1, "vkladka_general_1")
+
+  self.vkladka_general_2 = xml:Init3tButton("vkladka_general_2", self)
+  self.selection_2 = xml:InitStatic("vkladka_general_2:selection_2", self.vkladka_general_2)
+  self.Static_name_2 = xml:InitStatic("vkladka_general_2:Static_name_2", self.vkladka_general_2)
+  self.Static_info_21 = xml:InitStatic("vkladka_general_2:Static_info_21", self.vkladka_general_2)
+  self.Static_info_22 = xml:InitStatic("vkladka_general_2:Static_info_22", self.vkladka_general_2)
+  self.Static_icon_2 = xml:InitStatic("vkladka_general_2:Static_icon_2", self.vkladka_general_2)
+  self.Static_icon_2_icon = xml:InitStatic("vkladka_general_2:Static_icon_2:icon", self.Static_icon_2)
+  self:Register(self.vkladka_general_2, "vkladka_general_2")
+
+  self.vkladka_general_3 = xml:Init3tButton("vkladka_general_3", self)
+  self.selection_3 = xml:InitStatic("vkladka_general_3:selection_3", self.vkladka_general_3)
+  self.Static_name_3 = xml:InitStatic("vkladka_general_3:Static_name_3", self.vkladka_general_3)
+  self.Static_info_31 = xml:InitStatic("vkladka_general_3:Static_info_31", self.vkladka_general_3)
+  self.Static_info_32 = xml:InitStatic("vkladka_general_3:Static_info_32", self.vkladka_general_3)
+  self.Static_icon_3 = xml:InitStatic("vkladka_general_3:Static_icon_3", self.vkladka_general_3)
+  self.Static_icon_3_icon = xml:InitStatic("vkladka_general_3:Static_icon_3:icon", self.Static_icon_3)
+  self:Register(self.vkladka_general_3, "vkladka_general_3")
+
+  self.vkladka_general_4 = xml:Init3tButton("vkladka_general_4", self)
+  self.selection_4 = xml:InitStatic("vkladka_general_4:selection_4", self.vkladka_general_4)
+  self.Static_name_4 = xml:InitStatic("vkladka_general_4:Static_name_4", self.vkladka_general_4)
+  self.Static_info_41 = xml:InitStatic("vkladka_general_4:Static_info_41", self.vkladka_general_4)
+  self.Static_info_42 = xml:InitStatic("vkladka_general_4:Static_info_42", self.vkladka_general_4)
+  self.Static_icon_4 = xml:InitStatic("vkladka_general_4:Static_icon_4", self.vkladka_general_4)
+  self.Static_icon_4_icon = xml:InitStatic("vkladka_general_4:Static_icon_4:icon", self.Static_icon_4)
+  self:Register(self.vkladka_general_4, "vkladka_general_4")
+
+  self.vkladka_general_5 = xml:Init3tButton("vkladka_general_5", self)
+  self.selection_5 = xml:InitStatic("vkladka_general_5:selection_5", self.vkladka_general_5)
+  self.Static_name_5 = xml:InitStatic("vkladka_general_5:Static_name_5", self.vkladka_general_5)
+  self.Static_info_51 = xml:InitStatic("vkladka_general_5:Static_info_51", self.vkladka_general_5)
+  self.Static_info_52 = xml:InitStatic("vkladka_general_5:Static_info_52", self.vkladka_general_5)
+  self.Static_icon_5 = xml:InitStatic("vkladka_general_5:Static_icon_5", self.vkladka_general_5)
+  self.Static_icon_5_icon = xml:InitStatic("vkladka_general_5:Static_icon_5:icon", self.Static_icon_5)
+  self:Register(self.vkladka_general_5, "vkladka_general_5")
+
+  self.vkladka_general_6 = xml:Init3tButton("vkladka_general_6", self)
+  self.selection_6 = xml:InitStatic("vkladka_general_6:selection_6", self.vkladka_general_6)
+  self.Static_name_6 = xml:InitStatic("vkladka_general_6:Static_name_6", self.vkladka_general_6)
+  self.Static_info_61 = xml:InitStatic("vkladka_general_6:Static_info_61", self.vkladka_general_6)
+  self.Static_info_62 = xml:InitStatic("vkladka_general_6:Static_info_62", self.vkladka_general_6)
+  self.Static_icon_6 = xml:InitStatic("vkladka_general_6:Static_icon_6", self.vkladka_general_6)
+  self.Static_icon_6_icon = xml:InitStatic("vkladka_general_6:Static_icon_6:icon", self.Static_icon_6)
+  self:Register(self.vkladka_general_6, "vkladka_general_6")
+
+  self.message_box_war = CUIMessageBoxEx()
+  self:Register(self.message_box_war, "msg_box")
+
+  self:fillListBox()
+  self:LoadRelations()
+  self.button_next:Show(false)
+  self.button_back:Show(false)
+  self.visible_area:Show(false)
+  self.hr_1:Show(false)
+  self.relation_bar:Show(false)
+  self.selection_1:Show(false)
+  self.selection_2:Show(false)
+  self.selection_3:Show(false)
+  self.selection_4:Show(false)
+  self.selection_5:Show(false)
+  self.selection_6:Show(false)
+  self.faction_money:Show(false)
+end
+
+function ui_pda_factions_tab:LoadRelations()
+  self.list_relations:ClearList()
+
+  for i = 1, #self.table_relations do
+    self.list_relations:AddItem(self.table_relations[i].value, i)
+  end
+
+  selected_relations = self.table_relations[5]
+  self.list_relations:SetText(self.table_relations[5].value)
+
+  local costSelectedRelationsText = strformat(gs("ui_mm_pda_factions_tab_relation_cost"), selected_relations.cost)
+  self.relation_cost:TextControl():SetText(costSelectedRelationsText)
+end
+
+function ui_pda_factions_tab:fillListBox()
+  if
+    not self or not self.base_list or not sim_factions.faction_information or not lastSelectedFactionName or
+      not sim_factions.faction_information[lastSelectedFactionName]
+   then
+    return
+  end
+
+  local faction = lastSelectedFactionName
+
+  self.base_list:RemoveAll()
+
+  local zones = {
+    base = {},
+    territory = {},
+    point = {},
+    resource = {},
+    camp = {},
+    lair = {}
+  }
+
+  for smartId, _ in pairs(SIMBOARD.smarts) do
+    local smart = alife_object(smartId)
+    local smart_on_level = gs(alife():level_name(game_graph():vertex(smart.m_game_vertex_id):level_id()))
+
+    if smart.owning_faction == faction and smart_on_level then
+      if sim_smart.isBase(smart) then
+        zones.base[#zones.base + 1] = gs(smart:name()) .. " (" .. smart_on_level .. ")"
+      elseif sim_smart.isTerritory(smart) then
+        zones.territory[#zones.territory + 1] = gs(smart:name()) .. " (" .. smart_on_level .. ")"
+      elseif sim_smart.isResource(smart) then
+        zones.resource[#zones.resource + 1] = gs(smart:name()) .. " (" .. smart_on_level .. ")"
+      elseif sim_smart.isPoint(smart) then
+        zones.point[#zones.point + 1] = gs(smart:name()) .. " (" .. smart_on_level .. ")"
+      elseif sim_smart.isLair(smart) then
+        zones.lair[#zones.lair + 1] = gs(smart:name()) .. " (" .. smart_on_level .. ")"
+      elseif sim_smart.isCamp(smart) then
+        zones.camp[#zones.camp + 1] = gs(smart:name()) .. " (" .. smart_on_level .. ")"
+      end
+    end
+  end
+
+  for key, locations in pairs(zones) do
+    local caption_id = zone_caption_by_key[key]
+
+    if caption_id then
+      self.base_list:AddTextItem(gs(caption_id) .. ":  " .. (#locations or 0))
+    end
+
+    for key, locationsName in pairs(locations) do
+      local text = "  " .. locationsName
+      self.base_list:AddTextItem(text)
+    end
+  end
+end
+
+function ui_pda_factions_tab:InitCallBacks()
+  self:AddCallback("button_next", ui_events.BUTTON_CLICKED, self.button_next_button_clicked, self)
+  self:AddCallback("button_back", ui_events.BUTTON_CLICKED, self.button_back_button_clicked, self)
+  self:AddCallback("button_declare_war", ui_events.BUTTON_CLICKED, self.button_declare_war_button_clicked, self)
+  self:AddCallback("button_change_relation", ui_events.BUTTON_CLICKED, self.button_change_relation_button_clicked, self)
+  self:AddCallback("vkladka_general_1", ui_events.BUTTON_CLICKED, self.select_faction_1, self)
+  self:AddCallback("vkladka_general_2", ui_events.BUTTON_CLICKED, self.select_faction_2, self)
+  self:AddCallback("vkladka_general_3", ui_events.BUTTON_CLICKED, self.select_faction_3, self)
+  self:AddCallback("vkladka_general_4", ui_events.BUTTON_CLICKED, self.select_faction_4, self)
+  self:AddCallback("vkladka_general_5", ui_events.BUTTON_CLICKED, self.select_faction_5, self)
+  self:AddCallback("vkladka_general_6", ui_events.BUTTON_CLICKED, self.select_faction_6, self)
+  self:AddCallback("list_relations", ui_events.LIST_ITEM_SELECT, self.OnSelectRelations, self)
+  -- message box
+  self:AddCallback("msg_box", ui_events.MESSAGE_BOX_YES_CLICKED, self.OnMsgYes, self)
+end
+
+-- Окно подтверждения одно на вкладку, поэтому действие выбирается кнопкой, а не колбэком.
+function ui_pda_factions_tab:OnMsgYes()
+  local confirmed_action = pending_confirm_action
+  pending_confirm_action = nil
+
+  if confirmed_action then
+    confirmed_action()
+  end
+end
+
+local function declare_war_confirmed()
+  local actorFaction = sim_brain.actor_faction
+  local toFaction = lastSelectedFactionName
+  local to_faction_text = ui_mm_faction_editor.GetName(toFaction)
+  local actor_faction_text = ui_mm_faction_editor.GetName(actorFaction)
+
+  utils.news(gs("ui_mm_declare_war"), gs("ui_mm_declare_war_msg"), actor_faction_text, to_faction_text)
+
+  util_relations.full_relation_table[toFaction][actorFaction] = -10000
+  util_relations.full_relation_table[toFaction][("actor_" .. actorFaction)] = -10000
+  game_relations.change_relation(actorFaction, toFaction, -10000)
+end
+
+local function change_relation_confirmed()
+  local actorFaction = sim_brain.actor_faction
+  local toFaction = lastSelectedFactionName
+
+  if not actor_has_money(selected_relations.cost) then
+    utils.news(gs("ui_mm_change_relation"), gs("ui_mm_pda_factions_tab_no_money"))
+    return
+  end
+
+  if selected_relations.cost > 0 then
+    db.actor:give_money(-selected_relations.cost)
+  end
+
+  utils.news(
+    gs("ui_mm_change_relation"),
+    gs("ui_mm_change_relation_msg"),
+    ui_mm_faction_editor.GetName(actorFaction),
+    ui_mm_faction_editor.GetName(toFaction)
+  )
+
+  local value = 0
+
+  if string.find(selected_relations.value, "+", 1, true) == 1 then
+    value = tonumber(string.sub(selected_relations.value, 2, #selected_relations.value))
+  else
+    value = tonumber(selected_relations.value)
+  end
+
+  util_relations.full_relation_table[toFaction][actorFaction] =
+    util_relations.full_relation_table[toFaction][actorFaction] + value
+  util_relations.full_relation_table[toFaction][("actor_" .. actorFaction)] =
+    util_relations.full_relation_table[toFaction][("actor_" .. actorFaction)] + value
+
+  game_relations.change_relation(actorFaction, toFaction, value)
+end
+
+function ui_pda_factions_tab:select_faction_1()
+  selectedFactionIndex = 1
+
+  self:select_faction_update()
+end
+function ui_pda_factions_tab:select_faction_2()
+  selectedFactionIndex = 2
+
+  self:select_faction_update()
+end
+function ui_pda_factions_tab:select_faction_3()
+  selectedFactionIndex = 3
+
+  self:select_faction_update()
+end
+function ui_pda_factions_tab:select_faction_4()
+  selectedFactionIndex = 4
+
+  self:select_faction_update()
+end
+function ui_pda_factions_tab:select_faction_5()
+  selectedFactionIndex = 5
+
+  self:select_faction_update()
+end
+function ui_pda_factions_tab:select_faction_6()
+  selectedFactionIndex = 6
+
+  self:select_faction_update()
+end
+
+function ui_pda_factions_tab:OnSelectRelations()
+  selected_relations = self.table_relations[self.list_relations:CurrentID()]
+
+  local costSelectedRelationsText = strformat(gs("ui_mm_pda_factions_tab_relation_cost"), selected_relations.cost)
+  self.relation_cost:TextControl():SetText(costSelectedRelationsText)
+end
+
+function ui_pda_factions_tab:select_faction_update()
+  last_update_timer = game.time()
+
+  if not selectedFactionIndex then
+    return
+  end
+
+  local m = list * 6 - 5
+
+  lastSelectedFactionName = maxName[m + selectedFactionIndex - 1]
+
+  if lastSelectedFactionName == nil then
+    return
+  end
+
+  local faction = lastSelectedFactionName
+  local factionNameText = ui_mm_faction_editor.GetName(faction)
+  local relation = game_relations.get_factions_community(sim_brain.actor_faction, faction)
+  local leaderText = "ui_mm_pda_factions_tab_leader"
+
+  if leaders[faction] and leaders[faction].dead then
+    leaderText = "ui_mm_pda_factions_tab_leader_dead"
+  end
+
+  self.faction_leader:TextControl():SetText(
+    strformat(gs(leaderText), gm_faction_leaders.getLeaderName(faction) or gs("ui_mm_nothing"))
+  )
+  if db.actor_binder and db.actor_binder.leaders == "disabled" then
+    self.faction_leader:TextControl():SetText(strformat(gs(leaderText), "-"))
+  end
+  self.faction_name:TextControl():SetText(factionNameText)
+  self.faction_relation:TextControl():SetText(strformat(gs("ui_mm_pda_factions_tab_relation"), relation))
+  self.faction_money:TextControl():SetText(strformat(gs("ui_mm_pda_factions_tab_money"), math.random(130500, 540100)))
+
+  if faction == sim_brain.actor_faction then
+    self.relation_bar:Show(false)
+  else
+    self.relation_bar:Show(true)
+  end
+
+  self.visible_area:Show(true)
+  self:select_faction_update_selections()
+end
+
+function ui_pda_factions_tab:select_faction_update_selections()
+  for index = 1, 6 do
+    self["selection_" .. index]:Show(false)
+  end
+
+  utils.debug("select_faction_update_selections, selectedFactionIndex: %s", selectedFactionIndex)
+
+  if not selectedFactionIndex then
+    return
+  end
+
+  self["selection_" .. selectedFactionIndex]:Show(true)
+end
+
+-------- Кнопка Вперед.
+function ui_pda_factions_tab:button_next_button_clicked()
+  if maxPoints[6 * list + 1] ~= nil then
+    list = list + 1
+  elseif maxPoints[6 * list + 1] == nil then
+    list = 1
+  end
+
+  selectedFactionIndex = nil
+
+  local m = list * 6 - 5
+
+  for index = 1, 6 do
+    if maxName[m + index - 1] == lastSelectedFactionName then
+      selectedFactionIndex = index
+    end
+  end
+
+  self:select_faction_update_selections()
+  self:Reset()
+end
+
+-------- Кнопка Назад.
+function ui_pda_factions_tab:button_back_button_clicked()
+  if list ~= 1 then
+    list = list - 1
+  elseif list == 1 then
+    list = math.ceil(#start_name / 6)
+  end
+
+  selectedFactionIndex = nil
+
+  local m = list * 6 - 5
+
+  for index = 1, 6 do
+    if maxName[m + index - 1] == lastSelectedFactionName then
+      selectedFactionIndex = index
+    end
+  end
+
+  self:select_faction_update_selections()
+  self:Reset()
+end
+
+-------- Кнопка "объявить войну".
+function ui_pda_factions_tab:button_declare_war_button_clicked()
+  local toFaction = lastSelectedFactionName
+
+  pending_confirm_action = declare_war_confirmed
+
+  self.message_box_war:InitMessageBox("message_box_declare_war_confirm")
+  self.message_box_war:SetText(strformat(gs("ui_mm_declare_war_confirm"), ui_mm_faction_editor.GetName(toFaction)))
+  self.message_box_war:ShowDialog(true)
+end
+
+-------- Кнопка для иземенения отношений.
+function ui_pda_factions_tab:button_change_relation_button_clicked()
+  if not selected_relations then
+    return
+  end
+
+  local factionNameText = ui_mm_faction_editor.GetName(lastSelectedFactionName)
+
+  -- Деньги списываются сразу, поэтому спрашиваем подтверждение до изменения.
+  pending_confirm_action = change_relation_confirmed
+
+  self.message_box_war:InitMessageBox("message_box_yes_no")
+  self.message_box_war:SetText(
+    strformat(gs("ui_mm_change_relation_confirm"), factionNameText, selected_relations.cost)
+  )
+  self.message_box_war:ShowDialog(true)
+end
+
+function ui_pda_factions_tab:Update()
+  CUIScriptWnd.Update(self)
+
+  if last_update_timer and last_update_timer > game.time() then
+    return
+  else
+    last_update_timer = game.time() + 1000000
+  end
+
+  self:Reset()
+end
+
+-------- Перезапуск окна.
+function ui_pda_factions_tab:Reset()
+  CUIScriptWnd.Update(self)
+
+  if not sim_brain.initialized then
+    return
+  end
+
+  start_points = {}
+  start_level = {}
+  start_last = {}
+
+  local actor_faction = sim_brain.actor_faction
+
+  for _, faction_name in pairs(start_name) do
+    if not sim_factions.faction_information[faction_name] then
+      utils.table_remove_item_by_value(start_name, faction_name)
+    else
+      local npc_count =
+        sim_factions.faction_information[faction_name].active_npc +
+        sim_factions.faction_information[faction_name].passive_npc
+
+      local points =
+        1 + npc_count + sim_factions.faction_information[faction_name].base_count * 4 +
+        sim_factions.faction_information[faction_name].resource_count * 2
+
+      -- Сам игрок не учтён в active_npc/passive_npc своей группировки.
+      if actor_faction == faction_name then
+        npc_count = npc_count + 1
+        points = points + 1
+      end
+
+      if points > 1 then
+        start_points[#start_points + 1] = points
+        start_last[#start_last + 1] = npc_count
+      else
+        utils.table_remove_item_by_value(start_name, faction_name)
+      end
+    end
+  end
+
+  if list == 0 then
+    list = 1
+  end
+
+  local b, s = {}, {}
+  -------- Функция сортировки.
+  local function max3(a)
+    for i = 1, #start_last do
+      s[#s + 1] = 1
+      b[#b + 1] = a[1]
+      for i = 1, #a do
+        if a[i] > b[#b] then
+          b[#b] = a[i]
+          s[#s] = i
+        end
+      end
+      a[s[#s]] = 0
+    end
+    return b, s
+  end
+
+  ------ Переменные, для сортировки. Введены, так как нельзя использовать уже имеющиеся и те что будут. Хз почему.
+  local name = {}
+  local points = {}
+  local last = {}
+
+  for y = 1, #start_points do
+    name[y] = start_name[y]
+    points[y] = start_points[y]
+    last[y] = start_last[y]
+  end
+
+  Max = {}
+  maxName = {}
+  maxPoints = {}
+  maxLast = {}
+
+  maxPoints, Max = max3(points)
+  for i = 1, #start_points do
+    maxName[i] = name[Max[i]]
+    maxLast[i] = last[Max[i]]
+  end
+
+  local m = list * 6 - 5
+
+  for index = 1, 6 do
+    if maxPoints[m + index - 1] then
+      local points = maxPoints[m + index - 1]
+
+      if points == 1 then
+        points = 0
+      end
+
+      self.hr_1:Show(true)
+      self.button_next:Show(true)
+      self.button_back:Show(true)
+
+      self["vkladka_general_" .. index]:Show(true)
+
+      local factionName = maxName[m + index - 1]
+      local factionText = strformat("%s. %s", m + index - 1, ui_mm_faction_editor.GetName(factionName))
+      local factionIcon = ui_mm_faction_editor.GetIcon(factionName)
+      local factionSms = ui_mm_faction_editor.GetSmsBg(factionName)
+
+      self["Static_icon_" .. index]:InitTexture(factionSms)
+      self["Static_icon_" .. index .. "_icon"]:InitTexture(factionIcon)
+      self["Static_name_" .. index]:TextControl():SetText(factionText)
+
+      self["Static_info_" .. index .. "1"]:TextControl():SetText(gs("pda_last") .. " " .. gs(maxLast[m + index - 1]))
+      self["Static_info_" .. index .. "2"]:TextControl():SetText(strformat("%s %s", gs("pda_points"), points))
+
+      if factionName == lastSelectedFactionName then
+        selectedFactionIndex = index
+        self:select_faction_update_selections()
+      end
+    else
+      self["vkladka_general_" .. index]:Show(false)
+    end
+  end
+
+  if selectedFactionIndex then
+    local points = maxPoints[m + selectedFactionIndex - 1]
+
+    if points == 1 then
+      points = 0
+    end
+
+    self.faction_members:TextControl():SetText(
+      strformat(gs("ui_mm_pda_factions_tab_members"), maxLast[m + selectedFactionIndex - 1])
+    )
+
+    if lastSelectedFactionName then
+      self.faction_squads:TextControl():SetText(
+        strformat(
+          gs("ui_mm_pda_factions_tab_squads_all"),
+          sim_factions.faction_information[lastSelectedFactionName].squad_count
+        )
+      )
+    end
+    self.faction_power:TextControl():SetText(strformat(gs("ui_mm_pda_factions_tab_power"), points))
+  end
+
+  self:fillListBox()
+
+  return
+end
+
+function ui_pda_factions_tab:Hide()
+  list = 1
+  self:HideDialog()
+end
+
+function save_state(m_data)
+  m_data.start_points = start_points
+  m_data.start_base = start_base
+  m_data.start_res = start_res
+  m_data.start_last = start_last
+  m_data.start_level = start_level
+  m_data.start_name = start_name
+  m_data.leaders = leaders
+end
+
+function load_state(m_data)
+  if m_data.start_points ~= nil then
+    start_points = m_data.start_points
+  end
+
+  if m_data.start_base ~= nil then
+    start_base = m_data.start_base
+  end
+
+  if m_data.start_res ~= nil then
+    start_res = m_data.start_res
+  end
+
+  if m_data.start_last ~= nil then
+    start_last = m_data.start_last
+  end
+
+  if m_data.start_level ~= nil then
+    start_level = m_data.start_level
+  end
+
+  if m_data.start_name ~= nil then
+    start_name = m_data.start_name
+  end
+
+  if m_data.leaders ~= nil then
+    leaders = m_data.leaders
+  end
+
+  m_data.start_points = nil
+  m_data.start_base = nil
+  m_data.start_res = nil
+  m_data.start_last = nil
+  m_data.start_level = nil
+  m_data.start_name = nil
+  m_data.leaders = nil
+end
+
+function on_after_factions_update()
+  last_update_timer = game.time()
+end
+
+local function smart_terrain_on_update(smart)
+  local smart_faction = smart.owning_faction
+
+  if smart_faction == "none" or smart_faction == nil then
+    return
+  end
+
+  if utils.table_has_item(start_name, smart_faction) then
+    return
+  end
+
+  start_name[#start_name + 1] = smart_faction
+end
+
+function on_game_start()
+  RegisterScriptCallback("save_state", save_state)
+  RegisterScriptCallback("load_state", load_state)
+  RegisterScriptCallback("on_after_factions_update", on_after_factions_update)
+  RegisterScriptCallback("smart_terrain_on_update", smart_terrain_on_update)
+end

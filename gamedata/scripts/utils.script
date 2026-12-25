@@ -1,0 +1,2001 @@
+game_difficulty_by_num = {
+  [0] = "gd_novice",
+  [1] = "gd_stalker",
+  [2] = "gd_veteran",
+  [3] = "gd_master"
+}
+
+function clamp(val, min, max)
+  return val < min and min or val > max and max or val
+end
+
+function round(num, idp)
+  local mult = 10 ^ (idp or 0)
+  return math.floor(num * mult + 0.5) / mult
+end
+
+-- Convert any variable (including nil) to a string. Used for debug output.
+function to_str(what)
+  if what == nil then
+    return "<nil>"
+  else
+    return tostring(what)
+  end
+end
+
+--' Deep copy of a table (by value, not reference)
+function copy_table(dest, src)
+  for k, v in pairs(src) do
+    if type(v) == "table" then
+      --' Recursively copy nested table by value
+      dest[k] = {}
+      copy_table(dest[k], v)
+    else
+      dest[k] = v
+    end
+  end
+end
+
+function print_table(tbl, subs)
+  local g_tostring = tostring
+  local g_type = type
+  local sub
+  if subs ~= nil then
+    sub = subs
+  else
+    sub = ""
+  end
+  for k, v in pairs(tbl) do
+    if g_type(v) == "table" then
+      printf(sub .. "%s:", g_tostring(k))
+      print_table(v, sub .. "    ")
+    elseif g_type(v) == "function" then
+      printf(sub .. "%s:function", g_tostring(k))
+    elseif g_type(v) == "userdata" then
+      printf(sub .. "%s:userdata", g_tostring(k))
+    elseif g_type(v) == "boolean" then
+      if v == true then
+        printf(sub .. "%s:true", g_tostring(k))
+      else
+        printf(sub .. "%s:false", g_tostring(k))
+      end
+    else
+      if v ~= nil then
+        printf(sub .. "%s:%s", g_tostring(k), v)
+      else
+        printf(sub .. "%s:nil", g_tostring(k), v)
+      end
+    end
+  end
+end
+
+--' Returns distance between two game graph vertices
+function graph_distance(vid1, vid2)
+  local p1 = game_graph():vertex(vid1):game_point()
+  local p2 = game_graph():vertex(vid2):game_point()
+
+  --printf("GRAPH DISTANCE [%s][%s][%s] : [%s][%s][%s]", p1.x, p1.y, p1.z, p2.x, p2.y, p2.z)
+
+  return game_graph():vertex(vid1):game_point():distance_to(game_graph():vertex(vid2):game_point())
+end
+
+--' Exact vector comparison (all components equal)
+function vector_cmp(a, b)
+  return a.x == b.x and a.y == b.y and a.z == b.z
+end
+
+--' Vector comparison with precision (within delta d)
+function vector_cmp_prec(a, b, d)
+  return math.abs(a.x - b.x) <= d and math.abs(a.y - b.y) <= d and math.abs(a.z - b.z) <= d
+end
+
+-- Return a new copy of a vector by value
+function vector_copy_by_val(vec)
+  return vector():set(vec)
+end
+
+-- deprecated
+function cfg_get_bool(char_ini, section, field, object, mandatory, default_val)
+  if mandatory == nil then
+    printf("section '%s': wrong arguments order in call to cfg_get_bool", section)
+  end
+
+  if not (char_ini) then
+    --printf("cfg_get_bool: ini is nil! section=%s field=%s object=%s",section,field,object and object:name())
+    return default_val
+  end
+
+  --printf("DEBUG: conf_get_bool: section='%s', field='%s'", section, field)
+  if section and char_ini:section_exist(section) and char_ini:line_exist(section, field) then
+    local ret = char_ini:r_bool_ex(section, field, default_val)
+    return ret
+  end
+  if not mandatory then
+    if default_val then
+      if default_val ~= false and default_val ~= true then
+        printf(
+          "object '%s': section '%s': field '%s': default value is " .. "not boolean",
+          object:name(),
+          section,
+          field
+        )
+      end
+      return default_val
+    end
+    return false
+  end
+  printf(
+    "object '%s': attempt to read a non-existant boolean field '%s' in " .. "section '%s'",
+    object:name(),
+    field,
+    section
+  )
+end
+
+function parse_ini_section_to_array(ini, section)
+  local tmp = nil
+  if ini and ini:section_exist(section) then
+    tmp = {}
+    local result, id, value = nil, nil, nil
+    for a = 0, ini:line_count(section) - 1 do
+      result, id, value = ini:r_line(section, a, "", "")
+      if id ~= nil and trim(id) ~= "" and trim(id) ~= nil then
+        tmp[trim(id)] = trim(value)
+      end
+    end
+  end
+  return tmp
+end
+
+-- deprecated
+function cfg_get_string(char_ini, section, field, object, mandatory, gulag_name, default_val)
+  if mandatory == nil then
+    printf("section '%s': wrong arguments order in call to cfg_get_string", section)
+  end
+
+  if not (char_ini) then
+    --printf("cfg_get_string: ini is nil! section=%s field=%s object=%s",section,field,object and object:name())
+    return default_val
+  end
+
+  --printf("DEBUG: conf_get_string: section='%s', field='%s'", section, field)
+  if section and char_ini:section_exist(section) and char_ini:line_exist(section, field) then
+    if gulag_name and gulag_name ~= "" and gulag_name ~= "nil" then
+      return gulag_name .. "_" .. char_ini:r_string_ex(section, field)
+    else
+      return char_ini:r_string_ex(section, field)
+    end
+  end
+  --if not mandatory then
+  --	return default_val
+  --end
+  --local err = "'Attempt to read a non-existant string field '" .. field .. "' in section '" .. section .. "'";
+  --printf("%s", err)
+  return default_val
+end
+
+-- deprecated
+function cfg_get_number(char_ini, section, field, object, mandatory, default_val)
+  if mandatory == nil then
+    printf("section '%s': wrong arguments order in call to cfg_get_number", section)
+  end
+
+  if not (char_ini) then
+    --printf("cfg_get_number: ini is nil! section=%s field=%s object=%s",section,field,object and object:name())
+    return default_val
+  end
+
+  --printf("DEBUG: conf_get_number: section='%s', field='%s'", section, field)
+  if section and char_ini:section_exist(section) and char_ini:line_exist(section, field) then
+    return char_ini:r_float_ex(section, field)
+  end
+  if not mandatory then
+    return default_val
+  end
+  -- local err = "object name '" .. object:name() .. "': attempt to read a non-existant numeric field '" ..
+  --	field .. "' in section '" .. section .. "'";
+  -- printf("%s", err)
+end
+
+function mob_get_string(char_ini, section, field, override, object, mandatory, default_val)
+  if override ~= nil then
+    return override
+  end
+
+  return cfg_get_string(char_ini, section, field, object, mandatory, "", default_val)
+end
+
+function mob_get_number(char_ini, section, field, override, object, mandatory, default_val)
+  if override ~= nil then
+    return override
+  end
+
+  return cfg_get_number(char_ini, section, field, object, mandatory, default_val)
+end
+
+function mob_get_bool(char_ini, section, field, override, object, mandatory, default_val)
+  if override ~= nil then
+    return override ~= false
+  end
+
+  return cfg_get_bool(char_ini, section, field, object, mandatory, default_val)
+end
+
+-- Check if stalker is near a patrol_path point
+function stalker_at_waypoint(stalker, patrol_path, path_point)
+  --	return stalker:level_vertex_id() == patrol_path:level_vertex_id(path_point)
+
+  local stalker_pos = stalker:position()
+  local distance = stalker_pos:distance_to_sqr(patrol_path:point(path_point))
+  if distance <= 0.13 then
+    return true
+  end
+  return false
+end
+
+function stalker_stop(stalker)
+  stalker:set_movement_type(move.stand)
+end
+
+local function door_default_callback(door, actor)
+  local ph_shell = door:get_physics_shell()
+  local joint = ph_shell:get_joint_by_bone_name("door")
+
+  local low_limit = 0
+  local hi_limit = 0
+  low_limit, hi_limit = joint:get_limits(low_limit, hi_limit, 0)
+
+  local angle = joint:get_axis_angle(0)
+  if angle - low_limit > hi_limit - angle then
+    joint:set_max_force_and_velocity(100, -1.5, 0)
+  else
+    joint:set_max_force_and_velocity(100, 1.5, 0)
+  end
+end
+
+function door_init(door)
+  door:set_use_callback(door_default_callback)
+end
+
+-- Close a door, then lock it after physics settles; exec callback_fn when done
+function door_close_then_lock(door, callback_fn)
+  local ph_shell = door:get_physics_shell()
+  local joint = ph_shell:get_joint_by_bone_name("door")
+  local low_limit = 0
+  local hi_limit = 0
+  low_limit, hi_limit = joint:get_limits(low_limit, hi_limit, 0)
+  local angle = joint:get_axis_angle(0)
+  if angle - low_limit > hi_limit - angle then
+    joint:set_max_force_and_velocity(1000000, 0, 0)
+  else
+    joint:set_max_force_and_velocity(1000000, 0, 0)
+  end
+end
+
+function parse_waypoint_data(pathname, wpflags, wpname)
+  local rslt = {}
+
+  rslt.flags = wpflags
+
+  local at
+  if string.find(wpname, "|", at, true) == nil then
+    return rslt
+  end
+
+  local par_num
+  local fld
+  local val
+
+  par_num = 1
+  for param in string.gmatch(wpname, "([%w%+~_\\%=%{%}%s%!%-%,%*]+)|*") do
+    if par_num == 1 then
+      -- continue
+    else
+      if param == "" then
+        printf("path '%s': waypoint '%s': syntax error in waypoint name", pathname, wpname)
+      end
+
+      local t_pos = string.find(param, "=", 1, true)
+
+      if t_pos == nil then
+        printf("Path_param: %s", param)
+        printf("path '%s': waypoint '%s': syntax error in waypoint name", pathname, wpname)
+        return
+      end
+
+      fld = string.sub(param, 1, t_pos - 1)
+      val = string.sub(param, t_pos + 1)
+
+      if not fld or fld == "" then
+        printf(
+          "path '%s': waypoint '%s': syntax error while parsing the param '%s': no field specified",
+          pathname,
+          wpname,
+          param
+        )
+      end
+
+      if not val or val == "" then
+        val = "true"
+      end
+
+      if fld == "a" then
+        rslt[fld] = xr_logic.parse_condlist(db.actor, "waypoint_data", "anim_state", val)
+      else
+        rslt[fld] = val
+      end
+    end
+    par_num = par_num + 1
+  end
+  return rslt
+end
+
+function path_parse_waypoints(pathname)
+  if (pathname == nil or pathname == "") then
+    return nil
+  end
+
+  --printf("_bp: path_parse_waypoints: pathname='%s'", pathname)
+
+  if not utils.level_patrol_path_exists(pathname) then
+    printf("ERROR: utils.path_parse_waypoints: patrol path %s don't exist!", pathname)
+    return
+  end
+
+  local ptr = patrol(pathname)
+  local cnt = ptr:count()
+  local rslt = {}
+
+  for pt = 0, cnt - 1 do
+    --printf("_bp: %s", ptr:name(pt))
+    rslt[pt] = parse_waypoint_data(pathname, ptr:flags(pt), ptr:name(pt))
+    if not rslt[pt] then
+      printf("error while parsing point %d of path '%s'", pt, pathname)
+    end
+  end
+
+  return rslt
+end
+
+function path_parse_waypoints_from_arglist(pathname, num_points, ...)
+  local arg = {...}
+
+  if not pathname then
+    return nil
+  end
+
+  local ptr = patrol(pathname)
+  local cnt = ptr:count()
+
+  if cnt ~= num_points then
+    printf("path '%s' has %d points, but %d points were expected", pathname, cnt, num_points)
+  end
+
+  local rslt = {}
+
+  local cur_arg
+  local fl
+  for pt = 0, cnt - 1 do
+    cur_arg = arg[pt + 1]
+    if not cur_arg then
+      printf("script error [1] while processing point %d of path '%s'", pt, pathname)
+    end
+    fl = flags32()
+    fl:assign(cur_arg[1])
+    rslt[pt] = parse_waypoint_data(pathname, fl, cur_arg[2])
+    if not rslt[pt] then
+      printf("script error [2] while processing point %d of path '%s'", pt, pathname)
+    end
+  end
+
+  return rslt
+end
+
+function action2(obj, ...)
+  local act = entity_action()
+  local i = 1
+  while true do
+    if (arg[i] ~= nil) then
+      act:set_action(arg[i])
+    else
+      break
+    end
+    i = i + 1
+  end
+  if (obj ~= nil) then
+    obj:command(act, false)
+  end
+  return entity_action(act)
+end
+
+function wpn_info_get(npc)
+  local rslt = {}
+
+  local active_item = npc:active_item()
+  local has_weapon = active_item and IsWeapon(active_item)
+  if has_weapon then
+    rslt["id"] = active_item:id()
+    rslt["ammo"] = active_item:get_ammo_in_magazine()
+  end
+
+  return rslt
+end
+
+function wpn_info_equal(wpn_info1, wpn_info2)
+  return wpn_info1["id"] == wpn_info2["id"] and wpn_info1["ammo"] == wpn_info2["ammo"]
+end
+
+function get_scheme_by_section(section)
+  return section and string.gsub(section, "@(.*)", "")
+end
+
+-- a | b | c  ==>  { 1 = "a", 2 = "b", 3 = "c" }
+function parse_params(params)
+  --printf("_bp: parse_params: params=%s", params)
+  local rslt = {}
+  local n = 1
+  for fld in string.gmatch(params, "%s*([^|]+)%s*") do
+    --printf("_bp: parse_params iter=%d, fld=%s", n, fld)
+    rslt[n] = fld
+    n = n + 1
+  end
+  return rslt
+end
+
+function is_day()
+  return level.get_time_hours() >= 5 and level.get_time_hours() < 21
+end
+
+function electro_art_enabled()
+  return level.get_time_hours() >= 0 and level.get_time_hours() < 5
+end
+
+function no_need_to_rotate(npc, target_pos)
+  return yaw(npc:direction(), vector():set(target_pos):sub(npc:position())) < 0.3
+end
+
+function no_need_to_rotate_xz(npc, target_pos)
+  local dir1 = npc:direction()
+  dir1.y = 0
+  local dir2 = vector():set(target_pos):sub(npc:position())
+  dir2.y = 0
+  local y = yaw(dir1, dir2)
+
+  return y < 0.3
+end
+
+-- Convert radians to degrees
+function rad2deg(r)
+  return r * 180.0 / math.pi
+end
+
+-- Convert degrees to radians
+function deg2rad(d)
+  return d * math.pi / 180.0
+end
+
+-- Calculate the absolute angle between two direction vectors.
+function angle_diff(a1, a2)
+  local b1 = a1:normalize()
+  local b2 = a2:normalize()
+  local dotp = b1:dotproduct(b2)
+
+  return rad2deg(math.acos(math.abs(dotp)))
+end
+
+-- true if dir1 is to the left of dir2 (cross product Y > 0)
+function angle_left(dir1, dir2)
+  local dir_res = vector()
+  dir_res:crossproduct(dir1, dir2)
+  return dir_res.y <= 0
+end
+
+function angle_left_xz(dir1, dir2)
+  local dir_res = vector()
+  dir1.y = 0
+  dir2.y = 0
+  dir_res:crossproduct(dir1, dir2)
+  return dir_res.y <= 0
+end
+
+function get_nearest_waypoint(obj, pathname, ptr, cnt)
+  local pt_chosen = nil
+  local min_dist = nil
+  local dist
+  for i = 0, cnt - 1 do
+    dist = obj:position():distance_to(ptr:point(i))
+    if not min_dist or dist < min_dist then
+      min_dist = dist
+      pt_chosen = i
+    end
+  end
+  if not pt_chosen then
+    printf(
+      "object '%s': path '%s': get_nearest_waypoint: unable to choose a nearest waypoint (path has no waypoints?)",
+      obj:name(),
+      pathname
+    )
+  end
+  return pt_chosen
+end
+
+function npc_in_zone(npc, zone)
+  zone = type(zone) == "string" and db.zone_by_name[zone] or zone
+  return npc and zone and zone.inside and zone:inside(npc:position())
+end
+
+------------------------- Save/Load CTime ---------------------------
+local CTime_0
+if not editor() then
+  CTime_0 = game.CTime()
+end
+
+-- Write CTime to net_packet. If t=nil, writes a nil-sentinel bool.
+function w_CTime(p, t, caller)
+  if (t == nil) then
+    p:w_bool(false)
+    return
+  end
+
+  p:w_bool(true)
+
+  if not (type(t) == "userdata" and t.timeToString) then
+    t = game.get_game_time()
+  end
+
+  local Y, M, D, h, m, s, ms = 0, 0, 0, 0, 0, 0, 0
+  Y, M, D, h, m, s, ms = t:get(Y, M, D, h, m, s, ms)
+
+  p:w_u8(Y - 2000)
+  p:w_u8(M)
+  p:w_u8(D)
+  p:w_u8(h)
+  p:w_u8(m)
+  p:w_u8(s)
+  p:w_u16(ms)
+end
+
+-- Read CTime from net_packet
+function r_CTime(p, caller)
+  if (p:r_bool() == false) then
+    return
+  end
+
+  local t = game.CTime()
+  local Y, M, D, h, m, s, ms = p:r_u8(), p:r_u8(), p:r_u8(), p:r_u8(), p:r_u8(), p:r_u8(), p:r_u16()
+  t:set(Y + 2000, M, D, h, m, s, ms)
+  return t
+end
+
+function CTime_to_table(ct)
+  local Y, M, D, h, m, s, ms = 0, 0, 0, 0, 0, 0, 0
+  Y, M, D, h, m, s, ms = ct:get(Y, M, D, h, m, s, ms)
+  return {Y = Y, M = M, D = D, h = h, m = m, s = s, ms = ms}
+end
+
+function CTime_from_table(t)
+  local ct = game.CTime()
+  ct:set(t.Y, t.M, t.D, t.h, t.m, t.s, t.ms)
+  return ct
+end
+
+local function is_ctime_table(value)
+  return type(value) == "table" and value.Y ~= nil and value.M ~= nil and value.D ~= nil and value.h ~= nil and
+    value.m ~= nil and
+    value.s ~= nil and
+    value.ms ~= nil
+end
+
+local function ctime_add_game_hours(base_ct, hours)
+  local add_h = hours or 1
+  local Y, M, D, h, m, s, ms = 0, 0, 0, 0, 0, 0, 0
+  Y, M, D, h, m, s, ms = base_ct:get(Y, M, D, h, m, s, ms)
+  h = h + add_h
+  while h >= 24 do
+    h = h - 24
+    D = D + 1
+  end
+  local out = game.CTime()
+  out:set(Y, M, D, h, m, s, ms)
+  return out
+end
+
+local DESERIALIZE_TIMER_FALLBACK_GAME_HOURS = 1
+
+local function timer_map_entry_from_invalid_save()
+  return ctime_add_game_hours(game.get_game_time(), DESERIALIZE_TIMER_FALLBACK_GAME_HOURS)
+end
+
+function serialize_timer_map(timer_map)
+  local serialized = {}
+  for smart_id, timer in pairs(timer_map or {}) do
+    if type(timer) == "userdata" and timer.timeToString then
+      serialized[tostring(smart_id)] = CTime_to_table(timer)
+    elseif is_ctime_table(timer) then
+      serialized[tostring(smart_id)] = timer
+    end
+  end
+  return serialized
+end
+
+function deserialize_timer_map(timer_map)
+  local deserialized = {}
+  for smart_id_key, timer in pairs(timer_map or {}) do
+    local smart_id = type(smart_id_key) == "number" and smart_id_key or tonumber(smart_id_key)
+    if smart_id then
+      if is_ctime_table(timer) then
+        local ok, restored = pcall(CTime_from_table, timer)
+        if ok and restored then
+          local ok2, diff =
+            pcall(
+            function()
+              return game.get_game_time():diffSec(restored)
+            end
+          )
+          if ok2 and diff >= 0 then
+            deserialized[smart_id] = restored
+          else
+            deserialized[smart_id] = timer_map_entry_from_invalid_save()
+          end
+        else
+          deserialized[smart_id] = timer_map_entry_from_invalid_save()
+        end
+      elseif type(timer) == "userdata" and timer.timeToString then
+        local ok2, diff =
+          pcall(
+          function()
+            return game.get_game_time():diffSec(timer)
+          end
+        )
+        if ok2 and diff >= 0 then
+          deserialized[smart_id] = timer
+        else
+          deserialized[smart_id] = timer_map_entry_from_invalid_save()
+        end
+      end
+    end
+  end
+  return deserialized
+end
+
+function CTimeToSec(ct)
+  local Y, M, D, h, m, s, ms = 0, 0, 0, 0, 0, 0, 0
+  Y, M, D, h, m, s, ms = ct:get(Y, M, D, h, m, s, ms)
+  return D * 24 * 60 * 60 + h * 60 * 60 + m * 60 + s
+end
+
+function CTimeAddSec(ct, sec)
+  local Y, M, D, h, m, s, ms = 0, 0, 0, 0, 0, 0, 0
+  Y, M, D, h, m, s, ms = ct:get(Y, M, D, h, m, s, ms)
+  return D * 24 * 60 * 60 + h * 60 * 60 + m * 60 + s + sec
+end
+---------------------------------------------------------------------------
+
+-- Teleport NPC to the nearest accessible vertex.
+-- Uses NPC position to find vertex, ignores provided vertex_id
+function send_to_nearest_accessible_vertex(npc, v_id, caller)
+  local vtemp = vector()
+  local position = npc:position()
+  local new_v_id = 0
+
+  if not isValidVertex(v_id) then
+    local level_id = alife():level_name(game_graph():vertex(npc:game_vertex_id()):level_id())
+    debug_stack(
+      "Invalid vertex id=[%s] npc=[%s] npc.level_vertex_id=[%s] npc.game_vertex_id=[%s] level_id=[%s]",
+      v_id,
+      npc:name(),
+      npc:level_vertex_id(),
+      npc:game_vertex_id(),
+      level_id
+    )
+  end
+
+  if isValidVertex(v_id) then
+    position = utils.level_vertex_position(v_id)
+  end
+
+  if not npc:accessible(v_id) then
+    new_v_id = npc:accessible_nearest(position, vtemp)
+  else
+    new_v_id = v_id
+  end
+
+  if isValidVertex(new_v_id) then
+    npc:set_dest_level_vertex_id(new_v_id)
+  else
+    warn("send_to_nearest_accessible_vertex, invalid vertex id! new_v_id=[%s]", new_v_id)
+    return v_id
+  end
+
+  return new_v_id
+end
+
+-- Check if a level change is currently in progress.
+-- Returns true if level change in progress, false if travel is possible.
+function level_changing()
+  local sim = alife()
+
+  if not sim then
+    return false
+  end
+
+  local actor_gv = game_graph():vertex(sim:actor().m_game_vertex_id)
+
+  return actor_gv:level_id() ~= sim:level_id()
+end
+
+function parse_data_1v(npc, s)
+  local t = {}
+  if s then
+    for name in string.gmatch(s, "(%|*%d+%|[^%|]+)%p*") do
+      local dat = {dist = nil, state = nil}
+      local t_pos = string.find(name, "|", 1, true)
+      local dist = string.sub(name, 1, t_pos - 1)
+      local state = string.sub(name, t_pos + 1)
+      dat.dist = tonumber(dist)
+      if state then
+        dat.state = xr_logic.parse_condlist(npc, dist, state, state)
+      end
+      t[tonumber(dist)] = dat
+    end
+  end
+  return t
+end
+
+--' Parse space/punctuation-delimited names into an array
+function parse_names(s)
+  local t = {}
+  for name in string.gmatch(s, "([%w_%-.\\]+)%p*") do
+    t[#t + 1] = name
+  end
+  return t
+end
+
+function parse_spawns(str)
+  --' Read default probability from ini section, or use ini fallback
+  local t = utils.parse_names(str)
+  local n = #t
+
+  local ret_table = {}
+  local k = 1
+  while k <= n do
+    local spawn = {}
+    spawn.section = t[k]
+    --' Check if next token exists and is a number (probability override)
+    if t[k + 1] ~= nil then
+      local p = tonumber(t[k + 1])
+      --' If token is numeric, use it as custom spawn probability
+      if p then
+        --' Custom probability given
+        spawn.prob = p
+        k = k + 2
+      else
+        --' Custom probability givenШ 1
+        spawn.prob = 1
+        k = k + 1
+      end
+    else
+      spawn.prob = 1
+      k = k + 1
+    end
+    ret_table[#ret_table + 1] = spawn
+  end
+  return ret_table
+end
+
+function r_2nums(spawn_ini, section, line, def1, def2)
+  if (spawn_ini and spawn_ini:line_exist(section, line)) then
+    -- Read default probability from ini section if available
+    local t = utils.parse_names(spawn_ini:r_string_ex(section, line))
+    local n = #t
+
+    if n == 0 then
+      return def1, def2
+    elseif n == 1 then
+      return t[1], def2
+    else
+      return t[1], t[2]
+    end
+  else
+    return def1, def2
+  end
+end
+
+function parse_target(target)
+  local pos = string.find(target, ",")
+  if pos then
+    return string.sub(target, 1, pos - 1), string.sub(target, pos + 1)
+  else
+    return target, nil
+  end
+end
+
+function parse_data(npc, s)
+  local string_sub = string.sub
+  local t = {}
+
+  if s then
+    for name in string.gmatch(s, "(%|*%d+%|[^%|]+)%p*") do
+      local dat = {dist = nil, state = nil, sound = nil}
+      local t_pos = string.find(name, "|", 1, true)
+      local s_pos = string.find(name, "@", 1, true)
+      local dist = string_sub(name, 1, t_pos - 1)
+      local state
+      local sound
+      if s_pos then
+        state = string_sub(name, t_pos + 1, s_pos - 1)
+        sound = string_sub(name, s_pos + 1)
+      else
+        state = string_sub(name, t_pos + 1)
+      end
+
+      dat.dist = tonumber(dist)
+      if state then
+        dat.state = xr_logic.parse_condlist(npc, dist, state, state)
+      end
+      if sound then
+        dat.sound = xr_logic.parse_condlist(npc, dist, sound, sound)
+      end
+      t[#t + 1] = dat
+    end
+  end
+  return t
+end
+
+function parse_syn_data(npc, s)
+  local t = {}
+  if s then
+    for name in string.gmatch(s, "(%|*[^%|]+%|*)%p*") do
+      local dat = {zone = nil, state = nil, sound = nil}
+      local t_pos = string.find(name, "@", 1, true)
+      local s_pos = string.find(name, "|", 1, true)
+      local state = string.sub(name, 1, t_pos - 1)
+      local sound
+      if s_pos then
+        sound = string.sub(name, t_pos + 1, s_pos - 1)
+      else
+        sound = string.sub(name, t_pos + 1)
+      end
+
+      dat.state = state
+      dat.sound = sound
+      t[#t + 1] = dat
+    end
+  end
+  return t
+end
+
+function is_widescreen()
+  return (device().width / device().height > 1024 / 768 + 0.01)
+end
+
+function valid_pathname(str)
+  return str:find("^[%//%\\%.%-%w_]+$") ~= nil
+end
+
+function prefix_r_string(ini, sec, key, prefix)
+  local rslt = ini:r_string_ex(sec, key)
+  if not (rslt) then
+    return
+  end
+  if (prefix and prefix ~= "" and prefix ~= "nil") then
+    return prefix .. "_" .. rslt
+  end
+  return rslt
+end
+
+function is_ammo(section)
+  local v = system_ini():r_string_ex(section, "class", "")
+  return v == "AMMO" or v == "AMMO_S"
+end
+
+function pstor_is_registered_type(tv)
+  if tv ~= "boolean" and tv ~= "string" and tv ~= "number" then
+    return false
+  end
+  return true
+end
+
+function save_var(obj, varname, val)
+  if (obj == nil) then
+    callstack()
+  end
+
+  local id = type(obj) == "number" and obj or obj:id()
+
+  if not (db.storage[id]) then
+    printf("utils.save_var: Warning: no db.storage for %s, db.storage is for online objects only", id)
+    return
+  end
+
+  if not (db.storage[id].pstor) then
+    db.storage[id].pstor = {}
+  end
+
+  if not (USE_MARSHAL) then
+    local tv = type(val)
+    if val ~= nil and not pstor_is_registered_type(tv) then
+      printf("utils.save_var: not registered type '%s' encountered [name=%s varname=%s ]", tv, id, varname)
+      return
+    end
+  end
+
+  if (type(val) == "userdata") then
+    printf("WARNING: utils.save_var ONLY USE LUA DATA TYPES!!! %s", varname)
+  else
+    db.storage[id].pstor[varname] = val
+  end
+end
+
+function load_var(obj, varname, defval)
+  if (obj == nil) then
+    callstack()
+  end
+  local id = type(obj) == "number" and obj or obj:id()
+  if not (db.storage[id]) then
+    printf("utils.load_var: Warning: no db.storage for %s, db.storage is for online objects only", id)
+    return defval
+  end
+
+  return db.storage[id].pstor and db.storage[id].pstor[varname] or defval
+end
+
+function save_ctime(obj, varname, val)
+  if (obj == nil) then
+    callstack()
+  end
+  local id = obj:id()
+  if not (db.storage[id]) then
+    printf("utils.save_ctime: Warning: no db.storage for %s, db.storage is for online objects only", id)
+    return
+  end
+
+  if not (db.storage[id].pstor_ctime) then
+    db.storage[id].pstor_ctime = {}
+  end
+
+  db.storage[id].pstor_ctime[varname] = val
+end
+
+function load_ctime(obj, varname)
+  if (obj == nil) then
+    callstack()
+  end
+  local id = obj:id()
+  if not (db.storage[id]) then
+    printf("utils.load_var: Warning: no db.storage for %s, db.storage is for online objects only", id)
+    return
+  end
+
+  return db.storage[id].pstor_ctime and db.storage[id].pstor_ctime[varname] or nil
+end
+
+function se_obj_save_var(id, name, varname, val)
+  local m_data = alife_storage_manager.get_state()
+  if (m_data.se_object[id]) then
+    m_data.se_object[id][varname] = val
+  end
+end
+
+function se_obj_load_var(id, name, varname)
+  local m_data = alife_storage_manager.get_state()
+  if (m_data.se_object[id]) then
+    return m_data.se_object[id][varname]
+  end
+end
+
+function pos_in_rect(p, r)
+  return (p.x >= r.x1) and (p.x <= r.x2) and (p.y >= r.y1) and (p.y <= r.y2)
+end
+
+function get_table_length(t)
+  if not (t) or type(t) ~= "table" then
+    assert("Error in utils.get_table_length function, first param must be a table type, but got: %s", type(t))
+  end
+
+  local length = 0
+
+  for _, _ in pairs(t) do
+    length = length + 1
+  end
+
+  return length
+end
+function table_is_empty(t)
+  if not (t) or type(t) ~= "table" then
+    assert("Error in utils.table_is_empty function, first param must be a table type, but got: %s", type(t))
+  end
+
+  local is_empty = true
+
+  for _, _ in pairs(t) do
+    is_empty = false
+  end
+
+  return is_empty
+end
+
+function get_first_item_table(t)
+  if not (t) or type(t) ~= "table" then
+    assert("Error in utils.get_first_item_table function, first param must be a table type, but got: %s", type(t))
+  end
+
+  for _, item in pairs(t) do
+    return item
+  end
+
+  return nil
+end
+
+function get_random_item_table(t, is_key)
+  if not (t) or type(t) ~= "table" then
+    assert("Error in utils.get_random_item_table function, first param must be a table type, but got: %s", type(t))
+  end
+
+  local length = get_table_length(t)
+  local random = math.random(length)
+  local i = 1
+
+  for key, value in pairs(t) do
+    if i == random then
+      if is_key then
+        return key
+      else
+        return value
+      end
+    end
+
+    i = i + 1
+  end
+
+  return nil
+end
+
+function table_has_item(t, i)
+  if not (t) or type(t) ~= "table" then
+    assert("Error in utils.table_has_item function, first param must be a table type, but got: %s", type(t))
+  end
+
+  for _, item in pairs(t) do
+    if item == i then
+      return true
+    end
+  end
+
+  return false
+end
+function get_table_key_by_item(t, i)
+  if not (t) or type(t) ~= "table" then
+    assert("Error in utils.table_has_item function, first param must be a table type, but got: %s", type(t))
+  end
+
+  for key, item in pairs(t) do
+    if item == i then
+      return key
+    end
+  end
+
+  return nil
+end
+function get_key_of_max_value_item(t)
+  if not (t) or type(t) ~= "table" then
+    assert("Error in utils.table_has_item function, first param must be a table type, but got: %s", type(t))
+  end
+
+  local max = 0
+  local keyMax = nil
+  for key, value in pairs(t) do
+    if not keyMax then
+      keyMax = key
+    end
+
+    if max < value then
+      max = value
+      keyMax = key
+    end
+  end
+
+  return keyMax
+end
+
+function table_remove_item_by_value(t, i)
+  if not (t) or type(t) ~= "table" then
+    assert("Error in utils.table_remove_item_by_value function, first param must be a table type, but got: %s", type(t))
+  end
+
+  for index, item in pairs(t) do
+    if item == i then
+      table.remove(t, index)
+      return item
+    end
+  end
+
+  return nil
+end
+
+function table_filter(t, functor)
+  local g_type = type
+  if not (t) or g_type(t) ~= "table" then
+    assert("Error in utils.table_filter function, first param must be a table type, but got: %s", g_type(t))
+  end
+  if not (functor) or g_type(functor) ~= "function" then
+    assert("Error in utils.table_filter function, second param must be a function type, but got: %s", g_type(t))
+  end
+
+  local filteredTable = {}
+
+  for index, item in pairs(t) do
+    if functor(index, item) then
+      table.insert(filteredTable, index, item)
+    end
+  end
+
+  return filteredTable
+end
+
+-- Returns a flat indexed copy of all values of t.
+-- Use it before iterating a registry (SIMBOARD.squads and friends) when the loop body
+-- can insert new entries into that registry: adding keys while pairs() is traversing
+-- is undefined behaviour in Lua and raises "invalid key to 'next'".
+function table_values(t)
+  local result = {}
+  if not (t) or type(t) ~= "table" then
+    return result
+  end
+
+  for _, value in pairs(t) do
+    result[#result + 1] = value
+  end
+
+  return result
+end
+
+function join_tables_pairs(base, t)
+  for key, value in pairs(t) do
+    base[key] = value
+  end
+
+  return base
+end
+function join_tables_index(base, t)
+  for i = 1, #t do
+    base[#base + 1] = t[i]
+  end
+
+  return base
+end
+
+function news_faction(caption, msg, icon, faction, timeout, showtime, int)
+  local enable_sms = axr_main.config:r_value("mm_options", "enable_enable_sms", 1, true)
+
+  if not enable_sms then
+    return
+  end
+  if not db.actor then
+    return
+  end
+
+  db.actor:give_game_news(caption, msg, icon, faction, timeout, showtime)
+end
+function news_params(caption, msg, icon, timeout, showtime, int)
+  local enable_sms = axr_main.config:r_value("mm_options", "enable_enable_sms", 1, true)
+
+  if not enable_sms then
+    return
+  end
+  if not db.actor then
+    return
+  end
+
+  db.actor:give_game_news(caption, msg, icon, timeout, showtime)
+end
+function news_icon(icon_type, caption, msg, ...)
+  local enable_sms = axr_main.config:r_value("mm_options", "enable_enable_sms", 1, true)
+
+  if not enable_sms then
+    return
+  end
+  if not db.actor then
+    return
+  end
+
+  local message = sprintf(msg, ...)
+  local icon = getSenderSmsIcon(icon_type or "stalker")
+
+  -- db.actor:give_game_news((caption), (message), icon, 0, 15000)
+  news_params((caption), (message), icon, 0, 15000)
+  xr_sound.set_sound_play(db.actor:id(), "pda_tips")
+end
+
+function news(caption, msg, ...)
+  local enable_sms = axr_main.config:r_value("mm_options", "enable_enable_sms", 1, true)
+
+  if not enable_sms then
+    return
+  end
+  if not db.actor then
+    return
+  end
+
+  local faction = sim_brain.actor_faction or "stalker"
+  local message = sprintf(msg, ...)
+  local icon = getSenderSmsIcon(faction)
+
+  news_faction((caption), (message), icon, faction, 0, 15000)
+  xr_sound.set_sound_play(db.actor:id(), "pda_tips")
+end
+
+function smart_capture_news(caption, msg, ...)
+  local has_smart_capture_sms = axr_main.config:r_value("mm_options", "enable_smart_capture_sms", 1, true)
+
+  if not has_smart_capture_sms then
+    return
+  end
+
+  news(caption, msg, ...)
+end
+
+function msg(msg, ...)
+  local str = string.format(msg, ...)
+
+  db.actor:give_game_news(("Debug"), (str), "ui_icon_news_neutral", 0, 15000)
+  printf(str)
+end
+
+function debug_msg(msg, ...)
+  if not DEV_DEBUG or not DEV_DEBUG_DEV then
+    return
+  end
+
+  local str = string.format(msg, ...)
+
+  db.actor:give_game_news(("Debug"), (str), "ui_icon_news_neutral", 0, 15000)
+  printf(str)
+end
+
+function debug(msg, ...)
+  if DEV_DEBUG or DEV_DEBUG_DEV then
+    printf("DEBUG: " .. msg, ...)
+  end
+end
+
+function lua_err(msg, ...)
+  local m = strformat("FATAL! " .. msg, ...)
+  printf(m)
+
+  lua_error(m)
+end
+function fatal(msg, ...)
+  local m = strformat("FATAL! " .. msg, ...)
+  printf(m)
+  callstack()
+
+  error_log(msg)
+end
+function error(msg, ...)
+  local m = strformat("ERROR! " .. msg, ...)
+  printf(m)
+  callstack()
+
+  if CRASH_ON_FATAL then
+    error_log(msg)
+  end
+end
+function warn(msg, ...)
+  local m = strformat("WARNING! " .. msg, ...)
+  printf(m)
+end
+
+function debug_stack(msg, ...)
+  if DEV_DEBUG or DEV_DEBUG_DEV then
+    debug(msg, ...)
+    callstack()
+  end
+end
+
+function declination(c, word)
+  local count = tostring(c)
+  local lastNumber = tonumber(count:sub(-1))
+
+  if lastNumber == 1 then
+    return strformat("%s", word)
+  elseif lastNumber == 2 or lastNumber == 3 or lastNumber == 4 then
+    return strformat("%s%s", word, "а")
+  elseif lastNumber == 5 or lastNumber == 6 or lastNumber == 7 or lastNumber == 8 or lastNumber == 9 or lastNumber == 0 then
+    return strformat("%s%s", word, "ов")
+  end
+end
+
+function luaTableToJsonString(t, tab)
+  local string_rep = string.rep
+  local g_type = type
+  if g_type(t) ~= "table" then
+    abort("Error in luaTableToJsonString, argument must be a table, got: %s", g_type(t))
+  end
+
+  if not tab then
+    tab = 0
+  end
+
+  log(string_rep(" ", tab) .. "{")
+
+  for key, value in pairs(t) do
+    if g_type(value) == "table" then
+      log(string_rep(" ", tab + 2) .. '"' .. key .. '": ')
+      luaTableToJsonString(value, tab + 2)
+    elseif g_type(value) == "string" then
+      log(string_rep(" ", tab + 2) .. '"' .. key .. '": "' .. string.gsub(value, "\\", "\\\\") .. '",')
+    elseif g_type(value) == "number" then
+      log(string_rep(" ", tab + 2) .. '"' .. key .. '": ' .. value .. ",")
+    elseif value == nil then
+      log(string_rep(" ", tab + 2) .. '"' .. key .. '": null,')
+    else
+      log(string_rep(" ", tab + 2) .. '"' .. key .. '": "type=' .. g_type(value) .. '",')
+    end
+  end
+
+  if tab == 0 then
+    log(string_rep(" ", tab) .. "}")
+  else
+    log(string_rep(" ", tab) .. "},")
+  end
+end
+
+function isValidFactionName(faction)
+  for index, factionName in pairs(sim_tables.factions) do
+    if factionName == faction then
+      return true
+    end
+  end
+
+  return false
+end
+
+function iterFactionMatx(func)
+  if type(func) ~= "function" then
+    abort("Error in iterFactionMatx, argument must be a function, got: %s", type(func))
+  end
+
+  for _, factionFirst in pairs(sim_tables.factions) do
+    if factionFirst ~= "monster" then
+      for _, factionSecond in pairs(sim_tables.factions) do
+        if factionSecond ~= "monster" and factionFirst ~= factionSecond then
+          func(factionFirst, factionSecond)
+        end
+      end
+    end
+  end
+end
+
+function copy_relation_table(tbl)
+  if type(tbl) ~= "table" then
+    abort("Error in copy_relation_table, argument must be a table, got: %s", type(tbl))
+  end
+
+  local result = {}
+
+  for k, v in pairs(tbl) do
+    result[k] = {}
+
+    for k1, v1 in pairs(v) do
+      result[k][k1] = v1
+    end
+  end
+
+  return result
+end
+
+function isSameFactionSquad(squad)
+  if not IsSquad(squad) then
+    return false
+  end
+
+  return sim_brain.actor_faction == squad:get_squad_community()
+end
+
+-- Resolve a squad stored in a board table (SIMBOARD.smarts[].squads / SIMBOARD.squads) by its id.
+-- Stored userdata may point to an already released server object: calling engine methods
+-- on it is undefined behaviour.
+-- Stale entries are dropped from the table with a [SQUADS_GC] warning.
+function resolve_board_squad(squads, squad_id, where)
+  if type(squad_id) ~= "number" then
+    return nil
+  end
+
+  local fresh = alife_object(squad_id)
+  if IsSquad(fresh) then
+    return fresh
+  end
+
+  if type(squads) == "table" then
+    squads[squad_id] = nil
+  end
+  warn("[SQUADS_GC] dropped stale squads entry in %s: squad_id=%s", tostring(where), tostring(squad_id))
+
+  return nil
+end
+
+function canControlMonsters(squad)
+  if not IsSquad(squad) then
+    return false
+  end
+
+  if sim_brain.actor_faction ~= "osoznanie" then
+    return false
+  end
+
+  if squad:get_squad_community() ~= "monster" then
+    return false
+  end
+
+  return true
+end
+
+function addSquadToActorCompanion(squad)
+  if not IsSquad(squad) then
+    return
+  end
+
+  for k in squad:squad_members() do
+    local member = db.storage[k.id] and db.storage[k.id].object
+
+    if (member and member:alive()) then
+      axr_companions.add_to_actor_squad(member)
+    end
+  end
+end
+
+function find_ap_ammo(t)
+  if type(t) ~= "table" then
+    abort("Error in luaTableToJsonString, argument must be a table, got: %s", type(table))
+  end
+
+  for _, value in pairs(t) do
+    if string.find(value, "_ap") then
+      return value
+    end
+  end
+end
+
+function spawn_item(section, npc)
+  local ini = system_ini()
+  if ini:section_exist(section) then
+    if alife():has_enough_ids(2) then
+      alife():create(section, npc:position(), npc:level_vertex_id(), npc:game_vertex_id(), npc:id())
+    end
+  else
+    error("ERROR in spawn_item. Cannot spawn item, section '%s' does not exists!", section)
+  end
+end
+
+function get_smart_type_name(smart)
+  if not IsSmart(smart) then
+    error("Invalid smart object passed to utils.get_smart_type_name. Smart object is empty or nil!")
+  end
+
+  if not smart.props then
+    error(
+      "Invalid smart object passed to utils.get_smart_type_name. No type-identifying smart.props! smart.props: %s",
+      smart:name(),
+      smart.props
+    )
+  end
+
+  local type_name = nil
+
+  if sim_smart.isBase(smart) then
+    type_name = "base"
+  elseif sim_smart.isResource(smart) then
+    type_name = "resource"
+  elseif sim_smart.isTerritory(smart) then
+    type_name = "territory"
+  elseif sim_smart.isLair(smart) then
+    type_name = "lair"
+  elseif sim_smart.isCamp(smart) then
+    type_name = "camp"
+  elseif sim_smart.isPoint(smart) then
+    type_name = "point"
+  end
+
+  if not type_name then
+    error(
+      "Invalid smart object passed to utils.get_smart_type_name. Unknown smart properties set! type_name: %s smart name: %s, props: [%s, %s, %s, %s, %s, %s]",
+      type_name,
+      smart:name(),
+      smart.props.base,
+      smart.props.resource,
+      smart.props.territory,
+      smart.props.lair,
+      smart.props.camp,
+      smart.props.point
+    )
+  end
+
+  return type_name
+end
+
+function printAllIds()
+  if not DEV_DEBUG then
+    return
+  end
+
+  for id = 0, 65534 do
+    local obj = alife_object(id)
+    local parent = obj and type(obj.parent) == "function" and obj:parent() or nil
+    local parent_id = obj and obj.parent_id or nil
+    local parent_name = parent and parent:name() or nil
+
+    if not parent and parent_id and parent_id ~= MAX_COUNT_ID_SIZE then
+      parent = alife_object(parent_id)
+      parent_name = parent:name()
+    end
+
+    local alive = obj and type(obj.alive) == "function" and obj:alive() or "nil"
+    local name = obj and type(obj.name) == "function" and obj.name and obj:name() or "nil"
+    local online = obj and obj.online
+    local squadCurrentAcction = IsSquad(obj) and obj.current_action or nil
+
+    utils.debug(
+      "Object by id: %s is %s, parent[%s][%s][%s] alive=[%s] online=[%s] squad.current_action=[%s]",
+      id,
+      name,
+      parent,
+      parent_name,
+      parent_id,
+      alive,
+      online,
+      squadCurrentAcction
+    )
+  end
+end
+
+function releaseDeadNPCs()
+  for id = 0, 65534 do
+    local obj = alife_object(id)
+
+    if IsStalker(obj) and not obj:alive() then
+      local dist = alife():actor().position:distance_to_sqr(obj.position)
+
+      if dist > SWITCH_REMOVE_DIST then
+        alife_release(obj)
+      end
+    end
+  end
+end
+
+function releaseDeadNPCsAndReturnEmptyIds()
+  local count = 0
+
+  for id = 0, (MAX_COUNT_ID_SIZE - 1) do
+    local obj = alife_object(id)
+
+    if obj == nil then
+      count = count + 1
+    end
+
+    if IsStalker(obj) and not obj:alive() then
+      local dist = alife():actor().position:distance_to_sqr(obj.position)
+
+      if dist > SWITCH_REMOVE_DIST then
+        alife_release(obj)
+      end
+    end
+  end
+
+  return count
+end
+
+function calcEmptyEngineIdCount()
+  utils.debug("Empty ID is [%s] m_available_count=[%s]", getEmptyEngineIdCount(), alife():get_available_count())
+end
+
+function getEmptyEngineIdCount()
+  local count = 0
+
+  for id = 0, 65534 do
+    local obj = alife_object(id)
+
+    if obj == nil then
+      count = count + 1
+    end
+  end
+
+  return count
+end
+
+function get_actor_global_position()
+  local global_position = vector():set(0, 0, 0)
+  local sim = alife()
+  local actor = sim:actor()
+
+  if not actor then
+    return global_position
+  end
+
+  local level_id = game_graph():vertex(actor.m_game_vertex_id):level_id()
+  local offset = sim_tables.level_offsets[level_id] or {0, 0, 0}
+  local p = actor.position
+
+  global_position = vector():set(p.x + offset[1], p.y + offset[2], p.z + offset[3])
+
+  return global_position
+end
+
+function get_dist_actor_to_smart(smart)
+  local dist = 0
+  local sim = alife()
+  local actor = sim:actor()
+
+  if not actor then
+    return dist
+  end
+
+  local actor_level = game_graph():vertex(actor.m_game_vertex_id):level_id()
+  local smart_level = game_graph():vertex(smart.m_game_vertex_id):level_id()
+  local actor_position = actor.position
+
+  if actor_level == smart_level and smart.position then
+    return actor_position:distance_to_sqr(smart.position)
+  end
+
+  actor_position = get_actor_global_position()
+
+  if smart.global_position then
+    return actor_position:distance_to_sqr(smart.global_position)
+  end
+
+  return dist
+end
+
+function level_patrol_path_exists(path)
+  -- debug("level_patrol_path_exists, path: %s", path)
+  -- callstack()
+
+  return level.patrol_path_exists(path)
+end
+
+function level_vertex_position(vertex_id)
+  if not isValidVertex(vertex_id) then
+    error("level_vertex_position, vertex_id: %s", vertex_id)
+  end
+
+  return level.vertex_position(vertex_id)
+end
+
+function valid_vertex(vid)
+  return vid and vid < MAX_U32_TYPE_SIZE
+end
+
+local function get_ext(s)
+  return string.gsub(s, "(.*)%.", "")
+end
+
+function recurse_subdirectories_and_execute(node, ext, func, ...)
+  local stack = {}
+  local deepest
+  while not deepest do
+    if (node) then
+      for file in lfs.dir(node) do
+        local fullpath = node .. "\\" .. file
+        local mode = lfs.attributes(fullpath, "mode")
+        if (mode == "file") then
+          for i = 1, #ext do
+            if (get_ext(file) == ext[i]) then
+              func(node, file, ...)
+            end
+          end
+        elseif (mode == "directory") then
+          if (file ~= ".." and file ~= ".") then
+            stack[#stack + 1] = fullpath
+          end
+        end
+      end
+    end
+
+    if (#stack > 0) then
+      node = stack[#stack]
+      stack[#stack] = nil
+    else
+      deepest = true
+    end
+  end
+end
+
+function merge_indexed_tables(tbl1, tbl2)
+  local newTbl = tbl1
+  local start = #tbl1
+  for i = 1, #tbl2 do
+    local itm = tbl2[i]
+    newTbl[start + i] = itm
+  end
+
+  return newTbl
+end
+
+-- Returns the base faction: community string without 'actor_' prefix (usually matches sim_brain.actor_faction).
+function actor_base_faction()
+  local sim = alife()
+  local a = sim and sim:actor()
+  if not a then
+    return sim_brain.actor_faction
+  end
+  local comm = a:community()
+  if not comm or #comm < 7 then
+    return sim_brain.actor_faction
+  end
+  return comm:sub(7)
+end
+
+utils.actor_base_faction = actor_base_faction
+
+function utils.get_locale_suffix(loc_ini)
+  local language = string.lower(tostring(loc_ini:r_value("string_table", "language", 0, "rus") or "rus"))
+  if language == "eng" then
+    return "eng"
+  end
+  return "rus"
+end
+
+function utils.deep_copy(orig)
+  -- Guard against nil/non-table input so callers don't crash on pairs(nil).
+  if type(orig) ~= "table" then
+    return orig
+  end
+  local copy = {}
+  for k, v in pairs(orig) do
+    if type(v) == "table" then
+      copy[k] = utils.deep_copy(v)
+    else
+      copy[k] = v
+    end
+  end
+  return copy
+end
+-- Returns true only for a real, usable number (neither nan nor +-inf).
+-- Used to reject corrupted values before they get into statistics/saves.
+function utils.is_finite_number(v)
+  if type(v) ~= "number" then
+    return false
+  end
+  -- nan is the only value that is not equal to itself.
+  if v ~= v then
+    return false
+  end
+  if v == math.huge or v == -math.huge then
+    return false
+  end
+  return true
+end
+
+function utils.process_string_tokens(text)
+  if not text or text == "" then
+    return text
+  end
+  return game.apply_string_tokens(text)
+end
+
+-- ===================== UTF-8 string utilities =====================
+-- All functions operate on BMP codepoints (U+0000..U+FFFF, 1-3 bytes)
+-- Based on RFC 3629
+
+-- Internal: get byte length of a codepoint starting at position i
+-- Returns 1/2/3 for valid leading byte, 0 for end-of-string, -1 for invalid
+local function _u8_clen(s, i)
+  local b = string.byte(s, i)
+  if not b then
+    return 0
+  end
+  if b < 0x80 then
+    return 1
+  elseif b >= 0xC0 and b < 0xE0 then
+    local b2 = string.byte(s, i + 1)
+    if b2 and b2 >= 0x80 and b2 < 0xC0 then
+      if b == 0xC0 and b2 < 0xA0 then
+        return -1
+      end -- overlong
+      return 2
+    end
+    return -1
+  elseif b >= 0xE0 and b < 0xF0 then
+    local b2 = string.byte(s, i + 1)
+    local b3 = string.byte(s, i + 2)
+    if b2 and b2 >= 0x80 and b2 < 0xC0 and b3 and b3 >= 0x80 and b3 < 0xC0 then
+      if b == 0xE0 and b2 < 0xA0 then
+        return -1
+      end -- overlong
+      if b == 0xED and b2 >= 0xA0 then
+        return -1
+      end -- surrogate half
+      return 3
+    end
+    return -1
+  end
+  return -1 -- continuation byte or 4-byte sequence (unsupported)
+end
+
+-- Count number of UTF-8 codepoints in a string
+-- Falls back to byte count for invalid sequences
+function utils.utf8_len(s)
+  if not s or s == "" then
+    return 0
+  end
+  local n, pos, length = 0, 1, #s
+  while pos <= length do
+    local clen = _u8_clen(s, pos)
+    if clen <= 0 then
+      return n + (length - pos + 1) -- fallback: count remaining bytes
+    end
+    n = n + 1
+    pos = pos + clen
+  end
+  return n
+end
+
+-- Codepoint-based substring (1-indexed, like string.sub but by codepoints)
+-- start_cp and end_cp can be negative (counted from end)
+function utils.utf8_sub(s, start_cp, end_cp)
+  if not s or s == "" then
+    return ""
+  end
+  local total_cp = utils.utf8_len(s)
+  if total_cp == 0 then
+    return ""
+  end
+
+  -- Normalize indices
+  local start_idx = start_cp or 1
+  if start_idx < 0 then
+    start_idx = total_cp + start_idx + 1
+  end
+  if start_idx < 1 then
+    start_idx = 1
+  end
+  local end_idx = end_cp
+  if end_idx == nil then
+    end_idx = total_cp
+  elseif end_idx < 0 then
+    end_idx = total_cp + end_idx + 1
+  end
+  if end_idx > total_cp then
+    end_idx = total_cp
+  end
+  if start_idx > end_idx then
+    return ""
+  end
+
+  -- Map codepoint indices to byte positions
+  local cp_count, start_byte, end_byte, pos, length = 0, nil, nil, 1, #s
+  while pos <= length do
+    local clen = _u8_clen(s, pos)
+    if clen <= 0 then
+      clen = 1
+    end -- treat invalid byte as 1 char
+    cp_count = cp_count + 1
+    if cp_count == start_idx then
+      start_byte = pos
+    end
+    if cp_count == end_idx then
+      end_byte = pos + clen - 1
+      break
+    end
+    pos = pos + clen
+  end
+  if not start_byte then
+    return ""
+  end
+  if not end_byte then
+    end_byte = length
+  end
+  return string.sub(s, start_byte, end_byte)
+end
+
+-- Truncate string to at most max_cp codepoints, preserving valid UTF-8
+function utils.utf8_truncate(s, max_cp)
+  if not s or max_cp <= 0 then
+    return ""
+  end
+  local total = utils.utf8_len(s)
+  if total <= max_cp then
+    return s
+  end
+  return utils.utf8_sub(s, 1, max_cp)
+end
+
+-- Check if a string is valid UTF-8 (BMP only)
+function utils.utf8_valid(s)
+  if not s or s == "" then
+    return true
+  end
+  local pos, length = 1, #s
+  while pos <= length do
+    local clen = _u8_clen(s, pos)
+    if clen <= 0 then
+      return false
+    end
+    pos = pos + clen
+  end
+  return true
+end
+
+-- Return an array of codepoint strings from a UTF-8 string
+-- Each element is a single codepoint as a 1-to-3 byte string
+function utils.utf8_explode(s)
+  if not s or s == "" then
+    return {}
+  end
+  local result, pos, length = {}, 1, #s
+  while pos <= length do
+    local clen = _u8_clen(s, pos)
+    if clen <= 0 then
+      clen = 1
+    end
+    result[#result + 1] = string.sub(s, pos, pos + clen - 1)
+    pos = pos + clen
+  end
+  return result
+end
+
+-- Resolve the trade role of an NPC: "medic", "barmen", "trader", "mechanic", or nil.
+-- Checks level_spot from the logic section first, then falls back to name substrings.
+function utils.get_npc_trade_role(npc, ini, section_logic)
+  if not npc then
+    return nil
+  end
+
+  -- The npc's generated in-game name embeds its character_profile / spawn section id
+  -- (e.g. "sim_default_stalker_barmen25343", "esc_2_12_stalker_medic"), which is the most
+  -- reliable source of the real role. Check it first: some smart logic sections set
+  -- level_spot to a DIFFERENT value than the actual role on purpose (e.g. a [logic@barmen]
+  -- section with `level_spot = trader`, used only to pick the map/PDA icon), and a squad
+  -- hosting several service roles (trader/mechanic/barmen/medic) is spawned under a single
+  -- shared squad section name (often containing "trader"), so neither is safe to trust here.
+  local name = npc:name() or ""
+  if string.find(name, "medic") or string.find(name, "medik") then
+    return "medic"
+  elseif string.find(name, "barmen") or string.find(name, "barman") then
+    return "barmen"
+  elseif string.find(name, "trader") then
+    return "trader"
+  elseif string.find(name, "mechanic") or string.find(name, "_tech") then
+    -- Same substrings sim_smart.check_npc counts a mechanic by, minus "drunk"
+    -- (that one is a squad name, never an npc name).
+    return "mechanic"
+  end
+
+  if ini and section_logic then
+    local level_spot = ini:r_string_ex(section_logic, "level_spot")
+    if level_spot == "medic" then
+      return "medic"
+    elseif level_spot == "barmen" or level_spot == "barman" then
+      return "barmen"
+    elseif level_spot == "trader" then
+      return "trader"
+    elseif level_spot == "mechanic" then
+      return "mechanic"
+    end
+  end
+
+  return nil
+end
+
+-- Build a trade config path for a community, applying name aliases.
+-- Returns the path only if the file exists, otherwise nil.
+function utils.get_community_trade_ini(community)
+  if not community then
+    return nil
+  end
+
+  local aliases = {
+    dolg = "duty",
+    killer = "mercenary",
+    army = "military"
+  }
+
+  local name = aliases[community] or community
+  local path = "misc\\trade\\trade_" .. name .. ".ltx"
+  if config_file_exists(path) then
+    return path
+  end
+
+  return nil
+end

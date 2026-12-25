@@ -1,0 +1,397 @@
+--[[
+	scheme_type: generic
+	author: Rulix
+	modified_by: Alundaio
+--]]
+--------------------------------------
+evaid = 18803
+actid = evaid
+--------------------------------------
+
+local STEP_SIZE = 15
+local DONT_SHOOT_CACHE_MS = 250
+local DONT_SHOOT_MAX_CHECK_DIST_SQR = 225
+local DONT_SHOOT_MAX_SCAN_PER_EVAL = 10
+
+local math_random = math.random
+
+-- validate: inline без глобального кеша (убраны string-concat ключи и таблицы)
+-- Вызывается редко (только когда нужно найти позицию для отступа),
+-- поэтому простая проверка без кеширования дешевле, чем поддержка растущего словаря.
+local function validate(npc, vid)
+  if not (vid and vid < MAX_U32_TYPE_SIZE and npc:accessible(vid) and vid ~= npc:level_vertex_id()) then
+    return false
+  end
+  local npc_id = npc:id()
+  return db.used_level_vertex_ids[vid] == nil or db.used_level_vertex_ids[vid] == npc_id
+end
+
+local function get_vertex(npc, dir, st)
+  local base_dir = npc:direction()
+  local dir = {}
+  dir[1] = vector_rotate_y(utils.vector_copy_by_val(base_dir), -90)
+  dir[2] = vector_rotate_y(utils.vector_copy_by_val(base_dir), 90)
+  dir[3] = vector_rotate_y(utils.vector_copy_by_val(base_dir), -30)
+  dir[4] = vector_rotate_y(utils.vector_copy_by_val(base_dir), 30)
+  local vid
+  local radius = 5
+  local base_point = npc:level_vertex_id()
+  for i = 1, 2 do
+    while (radius <= 10) do
+      vid = level.vertex_in_direction(base_point, dir[i], radius)
+      if (validate(npc, vid)) then
+        return vid
+      end
+      radius = radius + 1
+    end
+  end
+end
+
+class "evaluator_dont_shoot"(property_evaluator)
+function evaluator_dont_shoot:__init(npc, name, storage)
+  super(nil, name)
+  self.st = storage
+  self.st.stage = 0
+end
+
+local function can_use_cached_dont_shoot(st, tg, enemy_id)
+  return st.__last_eval_time ~= nil and st.__last_eval_result ~= nil and st.__last_enemy_id == enemy_id and
+    (tg - st.__last_eval_time) < DONT_SHOOT_CACHE_MS
+end
+
+local function update_dont_shoot_cache(st, tg, enemy_id, result)
+  st.__last_eval_time = tg
+  st.__last_enemy_id = enemy_id
+  st.__last_eval_result = result and true or false
+  return st.__last_eval_result
+end
+
+local function set_flag(npc, val)
+  db.storage[npc:id()].rx_dont_shoot = val
+  return val or false
+end
+
+local function get_enemy_snapshot(npc, st, be, tg)
+  if not be then
+    st.__enemy_snapshot_id = nil
+    st.__enemy_snapshot_be_pos = nil
+    st.__enemy_snapshot_shooter_pos = nil
+    st.__enemy_snapshot_dist = nil
+    st.__enemy_snapshot_until = nil
+    return nil, nil, nil
+  end
+
+  local be_id = be:id()
+  if st.__enemy_snapshot_id == be_id and st.__enemy_snapshot_until and tg < st.__enemy_snapshot_until then
+    return st.__enemy_snapshot_be_pos, st.__enemy_snapshot_shooter_pos, st.__enemy_snapshot_dist
+  end
+
+  local be_pos = alun_utils.safe_bone_pos(be, "bip01_spine")
+  local shooter_pos = npc:bone_position("bip01_r_finger02")
+  local be_dist = shooter_pos and be_pos and shooter_pos:distance_to(be_pos)
+
+  st.__enemy_snapshot_id = be_id
+  st.__enemy_snapshot_be_pos = be_pos
+  st.__enemy_snapshot_shooter_pos = shooter_pos
+  st.__enemy_snapshot_dist = be_dist
+  st.__enemy_snapshot_until = tg + 100
+
+  return be_pos, shooter_pos, be_dist
+end
+
+local function get_cached_actor_los_result(st, enemy_id, tg)
+  if st.__actor_los_enemy_id == enemy_id and st.__actor_los_until and tg < st.__actor_los_until then
+    return st.__actor_los_result
+  end
+end
+
+local function update_cached_actor_los_result(st, enemy_id, tg, result)
+  st.__actor_los_enemy_id = enemy_id
+  st.__actor_los_until = tg + 100
+  st.__actor_los_result = result and true or false
+  return st.__actor_los_result
+end
+
+function evaluator_dont_shoot:check_in_los(friend, be, be_pos, shooter_pos, be_dist)
+  if (friend and friend:alive() and self.object:relation(friend) < 2 and self.object:see(friend)) then
+    local friend_pos = alun_utils.safe_bone_pos(friend, "bip01_spine")
+
+    local friend_dist = shooter_pos:distance_to(friend_pos)
+
+    if (be_dist and friend_dist > be_dist) then
+      return false
+    end
+
+    if (friend_dist <= 2.1) then
+      return true
+    end
+
+    local dir_aim = vector():sub(be_pos, shooter_pos):normalize()
+    local dir_friend = vector():sub(friend_pos, shooter_pos):normalize()
+    local vec_be, vec_who = vector():set(dir_aim):set_length(friend_dist), dir_friend:set_length(friend_dist)
+    if (vec_who:similar(vec_be, 0) == 1) then
+      return true
+    end
+    if (vec_who:similar(vec_be, 1) == 1) then
+      return true
+    end
+  end
+end
+
+function evaluator_dont_shoot:check_all_in_los()
+  local be = self.object:best_enemy()
+  if not (be and be:alive()) then
+    return false
+  end
+
+  local npc = self.object
+  local st = self.st
+  local tg = time_global()
+  local be_id = be:id()
+  local be_pos, shooter_pos, be_dist = get_enemy_snapshot(npc, st, be, tg)
+
+  -- check if actor in los
+  local actor_cached = get_cached_actor_los_result(st, be_id, tg)
+  if actor_cached == nil then
+    actor_cached =
+      update_cached_actor_los_result(
+      st,
+      be_id,
+      tg,
+      self:check_in_los(db.actor, be, be_pos, shooter_pos, be_dist) == true
+    )
+  end
+
+  if actor_cached == true then
+    self.st.friend_id = db.actor:id()
+    return true
+  end
+
+  if not (db.OnlineStalkers) then
+    return
+  end
+
+  local size = #db.OnlineStalkers
+  if (size == 0) then
+    return
+  end
+
+  local sid = npc:id()
+  local npc_pos = npc:position()
+  local enemy_pos = be:position()
+  local enemy_dist_sqr = enemy_pos:distance_to_sqr(npc_pos)
+  local id
+  local scan_count = math.min(size, DONT_SHOOT_MAX_SCAN_PER_EVAL)
+  local cursor = self.st.__scan_cursor or 1
+
+  -- check if any neutral or ally in los
+  for offset = 0, scan_count - 1 do
+    local index = ((cursor + offset - 1) % size) + 1
+    id = db.OnlineStalkers[index]
+    local friend = id and id ~= sid and db.storage[id] and db.storage[id].object
+
+    if (friend and IsStalker(friend)) then
+      if (not friend:alive() or npc:relation(friend) >= 2) then
+      else
+        local friend_pos = friend:position()
+        local friend_dist_sqr = friend_pos:distance_to_sqr(npc_pos)
+        local friend_enemy_dist_sqr = friend_pos:distance_to_sqr(enemy_pos)
+
+        if
+          (friend_dist_sqr <= DONT_SHOOT_MAX_CHECK_DIST_SQR and friend_dist_sqr <= enemy_dist_sqr and
+            friend_enemy_dist_sqr <= enemy_dist_sqr and
+            self:check_in_los(friend, be, be_pos, shooter_pos, be_dist) == true)
+         then
+          self.st.friend_id = id
+          self.st.__scan_cursor = ((index) % size) + 1
+          return true
+        end
+      end
+    end
+  end
+
+  self.st.__scan_cursor = ((cursor + scan_count - 1) % size) + 1
+
+  return false
+end
+
+function evaluator_dont_shoot:evaluate()
+  --alun_utils.debug_write("eva_dont_shoot")
+  local npc = self.object
+  local st = self.st
+  if not (npc:alive()) then
+    return false
+  end
+
+  local be = npc:best_enemy()
+  local be_id = be and be:id() or nil
+  local tg = time_global()
+
+  if (be and can_use_cached_dont_shoot(st, tg, be_id)) then
+    return set_flag(npc, st.__last_eval_result)
+  end
+
+  if not (be and be:alive()) then
+    return set_flag(npc, update_dont_shoot_cache(st, tg, nil, false))
+  end
+
+  if not npc:see(be) then
+    return set_flag(npc, update_dont_shoot_cache(st, tg, be_id, false))
+  end
+
+  if (db.storage[npc:id()].panicked) then
+    return set_flag(npc, update_dont_shoot_cache(st, tg, be_id, false))
+  end
+
+  if (st.__hold_until and validate(npc, st.vertex_id) and tg < st.__hold_until) then
+    return set_flag(npc, update_dont_shoot_cache(st, tg, be_id, true))
+  end
+
+  if (self:check_all_in_los()) then
+    st.__hold_until = tg + 2500
+    return set_flag(npc, update_dont_shoot_cache(st, tg, be_id, true))
+  end
+
+  st.friend_id = nil
+  if (st.vertex_id) then
+    db.used_level_vertex_ids[st.vertex_id] = nil
+    st.vertex_id = nil
+  end
+
+  return set_flag(npc, update_dont_shoot_cache(st, tg, be_id, false))
+end
+
+class "action_verso"(action_base)
+function action_verso:__init(npc, name, storage)
+  super(nil, name)
+  self.st = storage
+end
+
+function action_verso:initialize()
+  action_base.initialize(self)
+  local npc = self.object
+  --npc:set_desired_position()
+  --npc:set_desired_direction()
+end
+
+function action_verso:execute()
+  action_base.execute(self)
+
+  local npc = self.object
+
+  local be = npc:best_enemy()
+  if not (be) then
+    return
+  end
+
+  local friend = self.st.friend_id and db.storage[self.st.friend_id] and db.storage[self.st.friend_id].object
+  if not (self.st.vertex_id) then
+    local be_pos = be:position()
+    local rnd = math.random(1, 100)
+    if (rnd < 33) then
+      self.st.vertex_id = alun_utils.try_to_strafe(npc)
+    elseif (rnd < 66) then
+      self.st.vertex_id = alun_utils.try_go_position(npc, be_pos)
+    else
+      self.st.vertex_id = alun_utils.try_go_aside_object(npc, friend, be_pos)
+    end
+  end
+
+  if (self.st.vertex_id == nil or self.st.vertex_id == npc:level_vertex_id()) then
+    if (self.st.vertex_id) then
+      db.used_level_vertex_ids[self.st.vertex_id] = nil
+      self.st.vertex_id = nil
+    end
+    state_mgr.set_state(npc, "threat", nil, nil, {look_object = be})
+    return
+  end
+
+  state_mgr.set_state(npc, "raid", nil, nil, {look_object = be})
+end
+
+function action_verso:finalize()
+  action_base.finalize(self)
+  if (self.st.vertex_id) then
+    db.used_level_vertex_ids[self.st.vertex_id] = nil
+    self.st.vertex_id = nil
+  end
+  self.st.__enemy_snapshot_id = nil
+  self.st.__enemy_snapshot_be_pos = nil
+  self.st.__enemy_snapshot_shooter_pos = nil
+  self.st.__enemy_snapshot_dist = nil
+  self.st.__enemy_snapshot_until = nil
+  self.st.__actor_los_enemy_id = nil
+  self.st.__actor_los_until = nil
+  self.st.__actor_los_result = nil
+end
+------------------------------------------------------------------
+----------------- binder
+
+function setup_generic_scheme(npc, ini, scheme, section, stype, temp)
+  local st = xr_logic.assign_storage_and_bind(npc, ini, "rx_ff", section, temp)
+end
+
+function add_to_binder(npc, ini, scheme, section, st, temp)
+  local manager = npc:motivation_action_manager()
+
+  if (not npc:alive()) or (npc:character_community() == "zombied" or npc:section() == "actor_visual_stalker") then
+    --temp.needs_configured = false
+    manager:add_evaluator(evaid, property_evaluator_const(false))
+  else
+    manager:add_evaluator(evaid, evaluator_dont_shoot(npc, "eva_dont_shoot", st))
+  end
+
+  temp.action = action_verso(npc, "act_dont_shoot", st)
+
+  temp.action:add_precondition(world_property(stalker_ids.property_alive, true))
+  temp.action:add_precondition(world_property(stalker_ids.property_enemy, true))
+  temp.action:add_precondition(world_property(evaid, true))
+  temp.action:add_effect(world_property(evaid, false))
+
+  manager:add_action(actid, temp.action)
+end
+
+function configure_actions(npc, ini, scheme, section, stype, temp)
+  temp.action:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base, false))
+  temp.action:add_precondition(world_property(xr_evaluators_id.wounded_exist, false))
+  --temp.action:add_precondition(world_property(xr_evaluators_id.state_mgr+1,true))
+
+  if (_G.schemes["gl"]) then
+    temp.action:add_precondition(world_property(rx_gl.evid_gl_reload, false))
+  end
+  if (_G.schemes["facer"]) then
+    temp.action:add_precondition(world_property(xrs_facer.evid_facer, false))
+    temp.action:add_precondition(world_property(xrs_facer.evid_steal_up_facer, false))
+  end
+  --if (_G.schemes["fight_from_cover"]) then
+  --	temp.action:add_precondition(world_property(axr_fight_from_cover.evaid,false))
+  --end
+
+  local manager = npc:motivation_action_manager()
+  local action
+  local p = {
+    stalker_ids.action_combat_planner,
+    --xr_actions_id.state_mgr + 1,
+    xr_actions_id.state_mgr + 2,
+    xr_actions_id.alife
+  }
+  for i = 1, #p do
+    action = manager:action(p[i])
+    if (action) then
+      action:add_precondition(world_property(evaid, false))
+    else
+      printf("xr_corpse_detection: no action id p[%s]", i)
+    end
+  end
+end
+
+function disable_generic_scheme(npc, scheme, stype)
+  local st = db.storage[npc:id()]["rx_ff"]
+  if st then
+    st.enabled = false
+  end
+end
+
+function npc_add_precondition(action)
+  action:add_precondition(world_property(evaid, false))
+end

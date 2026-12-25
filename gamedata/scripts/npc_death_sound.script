@@ -1,0 +1,43 @@
+--возвращение озвучки смерти НПС
+
+local function npc_on_death_callback(victim)
+  --в 50% случаев озвучку не воспроизводим - для разнообразия
+  if math.random(0, 1) < 1 then
+    return
+  end
+  local actor = db.actor
+  local pos = actor:position()
+  local npc_pos = victim:position()
+
+  --до какого расстояния играется звук при смерти НПС (возможно, стоит вообще убрать)
+  if pos:distance_to(npc_pos) > 30 then
+    return
+  end
+  --название папки группировки
+  local who_is_nps = victim:character_community()
+  if who_is_nps == "army" then
+    who_is_nps = "military"
+  end
+
+  --полный путь и имя файла
+  local basepath = string.format("characters_voice\\human_01\\%s\\fight\\death\\", who_is_nps)
+  -- получаем список файлов в папке
+  local list = getFS():file_list_open_ex(getFS():update_path("$game_sounds$", basepath), FS.FS_ListFiles, "death_*.ogg")
+
+  if not list or list:Size() == 0 then
+    return
+  end
+
+  -- берем 1 рандомный файл из папки
+  local file_namber = math.random(0, list:Size() - 1)
+
+  local file = list:GetAt(file_namber)
+  local file_name = string.format("%s%s", basepath, string.gsub(file:NameShort(), ".ogg", ""))
+
+  --играем звук
+  sound_object(file_name):play_at_pos(actor, vector():set(npc_pos.x, npc_pos.y, npc_pos.z), 0, sound_object.s2d)
+end
+
+function on_game_start()
+  RegisterScriptCallback("npc_on_death_callback", npc_on_death_callback)
+end

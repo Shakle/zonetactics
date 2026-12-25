@@ -1,0 +1,671 @@
+local gs = GetString
+local eventsWithoutPlayer = false
+local eventTypeForFaction = "none"
+local eventsInAzazel = true
+local defaultEventType = "none"
+
+local HOSTILE = -5000
+
+-- Флаги симуляции (читает sim_smart: отключение атакующих отрядов, легенды в обороне, ускорение атаки).
+
+local random_scenario_cache = {}
+local podstava_unknown_heir_done = {}
+
+local function killer_id(who)
+  if not who then
+    return nil
+  end
+  return type(who.id) == "function" and who:id() or who.id
+end
+
+local function killer_kind(who)
+  local id = killer_id(who)
+  if id == nil then
+    return "unknown"
+  end
+  if id == 0 then
+    return "actor"
+  end
+  return "npc"
+end
+
+-- cse_alife_*: community(). Клиентский объект: character_community().
+local function object_character_community(obj)
+  if not obj then
+    return nil
+  end
+  if type(obj.character_community) == "function" then
+    return obj:character_community()
+  end
+  if type(obj.community) == "function" then
+    return obj:community()
+  end
+  return nil
+end
+
+local function set_hostile_pair(fa, fb)
+  if not fa or not fb or fa == "none" or fb == "none" or fa == fb then
+    return
+  end
+
+  game_relations.change_relation_with_save(fa, fb, HOSTILE)
+end
+
+local function all_factions_hostile_to(baseFaction)
+  for _, f in pairs(sim_tables.factions) do
+    if f ~= "monster" and f ~= baseFaction then
+      local r = game_relations.get_factions_community(baseFaction, f)
+      if r == nil or r > -500 then
+        return false
+      end
+    end
+  end
+  return true
+end
+
+local function find_smart_for_faction(faction)
+  for sid, fac in pairs(sim_smart.smart_owners) do
+    if fac == faction then
+      local sm = alife_object(sid)
+      if sm then
+        return sm
+      end
+    end
+  end
+  return nil
+end
+
+local function spawn_legend_squads(faction, count)
+  local sm = find_smart_for_faction(faction)
+  if not sm then
+    utils.debug("spawn_legend_squads: no smart for faction [%s]", faction)
+    return
+  end
+  local section = faction .. "_sim_squad_legend"
+  for _ = 1, count do
+    alun_utils.create_squad(section, sm:name())
+  end
+end
+
+local function mirror_diplomacy_from_to(dst, src)
+  if dst == src then
+    return
+  end
+  for _, f in pairs(sim_tables.factions) do
+    if f ~= "monster" and f ~= dst then
+      local r1 = game_relations.get_factions_community(src, f)
+      if r1 then
+        game_relations.set_factions_community_num_save(dst, f, r1)
+        game_relations.set_factions_community_num_save(f, dst, r1)
+      end
+      local r2 = game_relations.get_factions_community("actor_" .. src, f)
+      if r2 then
+        game_relations.set_factions_community_num_save("actor_" .. dst, f, r2)
+        game_relations.set_factions_community_num_save(f, "actor_" .. dst, r2)
+      end
+      local r3 = game_relations.get_factions_community(src, "actor_" .. f)
+      if r3 then
+        game_relations.set_factions_community_num_save(dst, "actor_" .. f, r3)
+        game_relations.set_factions_community_num_save("actor_" .. f, dst, r3)
+      end
+      local r4 = game_relations.get_factions_community("actor_" .. src, "actor_" .. f)
+      if r4 then
+        game_relations.set_factions_community_num_save("actor_" .. dst, "actor_" .. f, r4)
+        game_relations.set_factions_community_num_save("actor_" .. f, "actor_" .. dst, r4)
+      end
+    end
+  end
+end
+
+local function pick_random_stalker_name_in_faction(npcFaction)
+  local names = {}
+  for i = 1, #sim_tables.active_levels do
+    local lvl = sim_tables.active_levels[i]
+    for s, _ in pairs(sim_offline_control.squads_by_level[lvl] or {}) do
+      local squad = alife_object(s)
+      if IsSquad(squad) and squad:get_squad_community() == npcFaction then
+        for k in squad:squad_members() do
+          local se = alife_object(k.id)
+          if se then
+            names[#names + 1] = se:name()
+          end
+        end
+      end
+    end
+  end
+  if #names == 0 then
+    return nil
+  end
+  return names[math.random(1, #names)]
+end
+
+local function halve_squads_of_faction(faction)
+  local squads = {}
+  for i = 1, #sim_tables.active_levels do
+    local lvl = sim_tables.active_levels[i]
+    for s, _ in pairs(sim_offline_control.squads_by_level[lvl] or {}) do
+      local squad = alife_object(s)
+      if IsSquad(squad) and squad:get_squad_community() == faction then
+        squads[#squads + 1] = squad
+      end
+    end
+  end
+  table.sort(
+    squads,
+    function(a, b)
+      return a.id < b.id
+    end
+  )
+  local n = math.floor(#squads / 2)
+  for i = 1, n do
+    sim_squad.remove_squad(squads[i])
+  end
+end
+
+local function transfer_half_squads_to_faction(fromFaction, toFaction)
+  local squads = {}
+  for i = 1, #sim_tables.active_levels do
+    local lvl = sim_tables.active_levels[i]
+    for s, _ in pairs(sim_offline_control.squads_by_level[lvl] or {}) do
+      local squad = alife_object(s)
+      if IsSquad(squad) and squad:get_squad_community() == fromFaction then
+        squads[#squads + 1] = squad
+      end
+    end
+  end
+  table.sort(
+    squads,
+    function(a, b)
+      return a.id < b.id
+    end
+  )
+  local n = math.floor(#squads / 2)
+  for i = 1, n do
+    squads[i]:set_squad_community(toFaction)
+  end
+end
+
+local RANDOM_SCENARIO_POOL = {
+  "vendeta",
+  "punishment",
+  "disbandment",
+  "dominoes",
+  "hegemony",
+  "psydecay",
+  "wolf_ticket",
+  "setup",
+  "vassalitet",
+  "deaf_defense",
+  "aggressive_expansion",
+  "treachery",
+  "immortal_leader"
+}
+
+local function ensure_sim()
+  if not gm_faction_leaders_events_after_dead.sim then
+    gm_faction_leaders_events_after_dead.sim = {
+      no_attack = {},
+      defense_legend_only = {},
+      attack_timer_mult = {}
+    }
+  end
+  return gm_faction_leaders_events_after_dead.sim
+end
+
+function none(npc, who, faction)
+  -- local faction = npc:character_community()
+  -- local actorFaction = sim_brain.actor_faction
+  -- local IsActorKiller = (type(who.id) == "function" and who:id() or who.id) == 0
+  -- local actorFullFaction = db.actor:character_community()
+  -- if IsActorKiller then
+  --   if actorFaction == faction then
+  --     utils.news(gs("st_leader_dead_caption"), gs("st_leader_dead_by_actor_msg"))
+  --     util_relations.full_relation_table[faction][actorFullFaction] = -8000
+  --   else
+  --     util_relations.full_relation_table[faction][actorFaction] = -8000
+  --     util_relations.full_relation_table[faction][actorFullFaction] = -8000
+  --     game_relations.set_factions_community_num(actorFaction, faction, -8000)
+  --     game_relations.set_factions_community_num(faction, actorFaction, -8000)
+  --   end
+  --   game_relations.set_factions_community_num(actorFullFaction, faction, -8000)
+  --   game_relations.set_factions_community_num(faction, actorFullFaction, -8000)
+  -- end
+  utils.news(
+    gs("st_leader_dead_caption"),
+    gs("st_leader_dead_msg"),
+    ui_mm_faction_editor.GetName(faction),
+    ui_mm_faction_editor.GetLeaderName(faction)
+  )
+end
+
+function vendeta(npc, who, npcFaction)
+  if not who or (who:id() ~= 0) then
+    utils.news(
+      gs("st_leader_dead_caption"),
+      gs("st_leader_dead_msg"),
+      ui_mm_faction_editor.GetName(npcFaction),
+      ui_mm_faction_editor.GetLeaderName(npcFaction)
+    )
+    return
+  end
+
+  sim_smart.hunt_by_actor_time[npcFaction] = game.time() + (3600 * 60 * 60)
+  utils.debug(
+    "Kill leader startEvent vendeta npcFaction=[%s] hunt_by_actor_time=[%s] get_game_time=[%s]",
+    npcFaction,
+    sim_smart.hunt_by_actor_time[npcFaction],
+    game.time()
+  )
+
+  utils.news_icon(
+    npcFaction,
+    gs("st_leader_dead_caption"),
+    strformat(gs("st_leader_event_vendeta"), ui_mm_faction_editor.GetName(npcFaction), db.actor_binder.actor_name)
+  )
+end
+
+function punishment(npc, who, npcFaction)
+  if not who or (who:id() ~= 0) then
+    utils.news(
+      gs("st_leader_dead_caption"),
+      gs("st_leader_dead_msg"),
+      ui_mm_faction_editor.GetName(npcFaction),
+      ui_mm_faction_editor.GetLeaderName(npcFaction)
+    )
+    return
+  end
+
+  sim_smart.hunt_by_actor_infinity[npcFaction] = true
+
+  utils.news_icon(
+    npcFaction,
+    gs("st_leader_dead_caption"),
+    strformat(gs("st_leader_event_punishment"), ui_mm_faction_editor.GetName(npcFaction), db.actor_binder.actor_name)
+  )
+end
+
+function disbandment(npc, who, npcFaction)
+  local actorFaction = utils.actor_base_faction()
+  local newFaction = sim_factions.get_rand_live_faction(actorFaction, npcFaction, "monster")
+  local newActorFaction = strformat("actor_%s", newFaction)
+  local relation = game_relations.get_factions_community(actorFaction, newFaction)
+
+  for i = 1, #sim_tables.active_levels do
+    local lvl = sim_tables.active_levels[i]
+
+    for s, _ in pairs(sim_offline_control.squads_by_level[lvl] or {}) do
+      local squad = alife_object(s)
+
+      if IsSquad(squad) and squad:get_squad_community() == npcFaction then
+        squad:set_squad_community(newFaction)
+      end
+    end
+  end
+
+  game_relations.change_relation_with_save(newFaction, actorFaction, relation)
+
+  utils.news_icon(
+    newFaction,
+    gs("st_leader_dead_caption"),
+    strformat(gs("st_leader_event_disbandment"), ui_mm_faction_editor.GetName(npcFaction), db.actor_binder.actor_name)
+  )
+end
+
+function hegemony(npc, who, npcFaction)
+  if not who then
+    return
+  end
+  local actorFaction = utils.actor_base_faction()
+  local newFaction = object_character_community(who)
+
+  if npc:id() == who:id() then
+    return
+  end
+
+  if who:id() == 0 then
+    newFaction = actorFaction
+  end
+  if npcFaction == newFaction then
+    return
+  end
+
+  utils.debug(
+    "hegemony log who %s (%s) newFaction: %s actorFaction: %s",
+    who:name(),
+    who:id(),
+    newFaction,
+    actorFaction
+  )
+
+  for i = 1, #sim_tables.active_levels do
+    local lvl = sim_tables.active_levels[i]
+
+    for s, _ in pairs(sim_offline_control.squads_by_level[lvl] or {}) do
+      local squad = alife_object(s)
+
+      if IsSquad(squad) and squad:get_squad_community() == npcFaction then
+        squad:set_squad_community(newFaction)
+      end
+    end
+  end
+
+  utils.news_icon(newFaction, gs("st_leader_dead_caption"), strformat(gs("st_leader_event_hegemony"), ui_mm_faction_editor.GetName(npcFaction)))
+end
+
+function psydecay(npc, who, npcFaction)
+  local newFaction = "zombied"
+
+  if npcFaction == newFaction then
+    return
+  end
+
+  for i = 1, #sim_tables.active_levels do
+    local lvl = sim_tables.active_levels[i]
+
+    for s, _ in pairs(sim_offline_control.squads_by_level[lvl] or {}) do
+      local squad = alife_object(s)
+
+      if IsSquad(squad) and squad:get_squad_community() == npcFaction then
+        squad:set_squad_community(newFaction)
+      end
+    end
+  end
+
+  utils.news_icon("deth", gs("st_leader_dead_caption"), strformat(gs("st_leader_event_psydecay"), ui_mm_faction_editor.GetName(npcFaction)))
+end
+
+function dominoes(npc, who, npcFaction)
+  for i = 1, #sim_tables.active_levels do
+    local lvl = sim_tables.active_levels[i]
+    for s, _ in pairs(sim_offline_control.squads_by_level[lvl] or {}) do
+      local squad = alife_object(s)
+
+      if IsSquad(squad) and squad:get_squad_community() == npcFaction then
+        sim_squad.remove_squad(squad)
+      end
+    end
+  end
+
+  utils.news_icon("deth", gs("st_leader_dead_caption"), strformat(gs("st_leader_event_dominoes"), ui_mm_faction_editor.GetName(npcFaction)))
+end
+
+function wolf_ticket(npc, who, npcFaction)
+  local kind = killer_kind(who)
+  if kind == "unknown" then
+    utils.news(
+      gs("st_leader_dead_caption"),
+      gs("st_leader_dead_msg"),
+      ui_mm_faction_editor.GetName(npcFaction),
+      ui_mm_faction_editor.GetLeaderName(npcFaction)
+    )
+    return
+  end
+
+  if kind == "actor" then
+    local af = utils.actor_base_faction()
+    local already_all = all_factions_hostile_to(af)
+    for _, f in pairs(sim_tables.factions) do
+      if f ~= "monster" and f ~= af then
+        set_hostile_pair(af, f)
+      end
+    end
+    if already_all then
+      spawn_legend_squads(npcFaction, 5)
+    end
+    utils.news_icon(
+      npcFaction,
+      gs("st_leader_dead_caption"),
+      strformat(gs("st_leader_event_wolf_ticket_actor"), ui_mm_faction_editor.GetName(npcFaction), db.actor_binder.actor_name)
+    )
+  else
+    local kf = who and object_character_community(who)
+    if kf and string.sub(kf, 1, 7) == "actor_" then
+      kf = kf:sub(8)
+    end
+    for _, f in pairs(sim_tables.factions) do
+      if f ~= "monster" and f ~= npcFaction then
+        set_hostile_pair(npcFaction, f)
+      end
+    end
+    if kf and kf ~= "none" and kf ~= "monster" then
+      for _, f in pairs(sim_tables.factions) do
+        if f ~= "monster" and f ~= kf then
+          set_hostile_pair(kf, f)
+        end
+      end
+    end
+    utils.news_icon(
+      npcFaction,
+      gs("st_leader_dead_caption"),
+      strformat(gs("st_leader_event_wolf_ticket_npc"), ui_mm_faction_editor.GetName(npcFaction))
+    )
+  end
+end
+
+function setup(npc, who, npcFaction)
+  local kind = killer_kind(who)
+
+  if kind == "unknown" then
+    if podstava_unknown_heir_done[npcFaction] then
+      none(npc, who, npcFaction)
+      return
+    end
+    local newName = pick_random_stalker_name_in_faction(npcFaction)
+    if not newName then
+      none(npc, who, npcFaction)
+      return
+    end
+    gm_faction_leaders.renameLeader(npcFaction, newName)
+    podstava_unknown_heir_done[npcFaction] = true
+    utils.news_icon(
+      npcFaction,
+      gs("st_leader_dead_caption"),
+      strformat(gs("st_leader_event_setup_unknown"), ui_mm_faction_editor.GetName(npcFaction), newName)
+    )
+    return
+  end
+
+  if kind == "actor" then
+    local oldFaction = utils.actor_base_faction()
+    db.actor:set_character_community("actor_" .. npcFaction, 0, 0)
+    gm_faction_leaders.renameLeader(npcFaction, db.actor_binder.actor_name)
+    set_hostile_pair(oldFaction, npcFaction)
+    give_info("actor_leader_" .. npcFaction)
+    give_info("actor_bought_leader")
+    utils.news_icon(
+      npcFaction,
+      gs("st_leader_dead_caption"),
+      strformat(gs("st_leader_event_setup_actor"), ui_mm_faction_editor.GetName(npcFaction), ui_mm_faction_editor.GetName(oldFaction))
+    )
+  else
+    local killerFa = who and object_character_community(who)
+    if killerFa and string.sub(killerFa, 1, 7) == "actor_" then
+      killerFa = killerFa:sub(8)
+    end
+    gm_faction_leaders.renameLeader(npcFaction, who:name())
+    if killerFa and killerFa ~= "none" and killerFa ~= npcFaction then
+      set_hostile_pair(killerFa, npcFaction)
+    end
+    utils.news_icon(
+      npcFaction,
+      gs("st_leader_dead_caption"),
+      strformat(gs("st_leader_event_setup_npc"), ui_mm_faction_editor.GetName(npcFaction), who:name())
+    )
+  end
+end
+
+function random_event(npc, who, npcFaction)
+  if not random_scenario_cache[npcFaction] then
+    random_scenario_cache[npcFaction] = RANDOM_SCENARIO_POOL[math.random(1, #RANDOM_SCENARIO_POOL)]
+  end
+  local ev = random_scenario_cache[npcFaction]
+  utils.debug("random_event faction=[%s] resolved=[%s]", npcFaction, ev)
+  if gm_faction_leaders_events_after_dead[ev] then
+    gm_faction_leaders_events_after_dead[ev](npc, who, npcFaction)
+  else
+    none(npc, who, npcFaction)
+  end
+end
+
+function vassalitet(npc, who, npcFaction)
+  local kind = killer_kind(who)
+
+  if kind == "unknown" then
+    local actorFaction = utils.actor_base_faction()
+    local pool = {}
+    for _, f in pairs(sim_tables.factions) do
+      if f ~= "monster" and f ~= npcFaction and f ~= actorFaction then
+        pool[#pool + 1] = f
+      end
+    end
+    if #pool == 0 then
+      none(npc, who, npcFaction)
+      return
+    end
+    local rf = pool[math.random(1, #pool)]
+    local newName = pick_random_stalker_name_in_faction(rf)
+    if newName then
+      gm_faction_leaders.renameLeader(npcFaction, newName)
+    end
+    mirror_diplomacy_from_to(npcFaction, rf)
+    utils.news_icon(
+      npcFaction,
+      gs("st_leader_dead_caption"),
+      strformat(gs("st_leader_event_vassalitet_unknown"), ui_mm_faction_editor.GetName(npcFaction), ui_mm_faction_editor.GetName(rf))
+    )
+    return
+  end
+
+  if kind == "actor" then
+    local af = utils.actor_base_faction()
+    gm_faction_leaders.renameLeader(npcFaction, db.actor_binder.actor_name)
+    mirror_diplomacy_from_to(npcFaction, af)
+    give_info("actor_leader_" .. npcFaction)
+    give_info("actor_bought_leader")
+    utils.news_icon(
+      npcFaction,
+      gs("st_leader_dead_caption"),
+      strformat(gs("st_leader_event_vassalitet_actor"), ui_mm_faction_editor.GetName(npcFaction))
+    )
+  else
+    local killerFa = who and object_character_community(who)
+    if killerFa and string.sub(killerFa, 1, 7) == "actor_" then
+      killerFa = killerFa:sub(8)
+    end
+    gm_faction_leaders.renameLeader(npcFaction, who:name())
+    if killerFa and killerFa ~= "none" then
+      mirror_diplomacy_from_to(npcFaction, killerFa)
+    end
+    utils.news_icon(
+      npcFaction,
+      gs("st_leader_dead_caption"),
+      strformat(gs("st_leader_event_vassalitet_npc"), ui_mm_faction_editor.GetName(npcFaction), who:name())
+    )
+  end
+end
+
+function deaf_defense(npc, who, npcFaction)
+  local sim = ensure_sim()
+  sim.no_attack[npcFaction] = true
+  sim.defense_legend_only[npcFaction] = true
+  utils.news_icon(
+    npcFaction,
+    gs("st_leader_dead_caption"),
+    strformat(gs("st_leader_event_deaf_defense"), ui_mm_faction_editor.GetName(npcFaction))
+  )
+end
+
+function aggressive_expansion(npc, who, npcFaction)
+  ensure_sim().attack_timer_mult[npcFaction] = 0.5
+  local fi = sim_factions.faction_information[npcFaction]
+  if fi and fi.respawn_attack then
+    fi.respawn_attack = math.max(10, math.floor(fi.respawn_attack * 0.5))
+  end
+  utils.news_icon(
+    npcFaction,
+    gs("st_leader_dead_caption"),
+    strformat(gs("st_leader_event_aggressive_expansion"), ui_mm_faction_editor.GetName(npcFaction))
+  )
+end
+
+function treachery(npc, who, npcFaction)
+  local kind = killer_kind(who)
+  if kind == "unknown" then
+    local pool = {}
+    for _, f in pairs(sim_tables.factions) do
+      if f ~= "monster" then
+        pool[#pool + 1] = f
+      end
+    end
+    if #pool == 0 then
+      return
+    end
+    local victim = pool[math.random(1, #pool)]
+    halve_squads_of_faction(victim)
+    utils.news_icon(
+      victim,
+      gs("st_leader_dead_caption"),
+      strformat(gs("st_leader_event_treachery_unknown"), gs(victim))
+    )
+    return
+  end
+
+  local killerFaction = utils.actor_base_faction()
+  if kind == "npc" then
+    local kc = who and object_character_community(who)
+    killerFaction = kc and (string.sub(kc, 1, 7) == "actor_" and kc:sub(8) or kc) or killerFaction
+  end
+  transfer_half_squads_to_faction(killerFaction, npcFaction)
+  utils.news_icon(
+    npcFaction,
+    gs("st_leader_dead_caption"),
+    strformat(gs("st_leader_event_treachery"), gs(killerFaction), ui_mm_faction_editor.GetName(npcFaction))
+  )
+end
+
+function immortal_leader(npc, who, npcFaction)
+  utils.news_icon(
+    npcFaction,
+    gs("st_leader_dead_caption"),
+    strformat(gs("st_leader_event_immortal_leader"), ui_mm_faction_editor.GetName(npcFaction))
+  )
+end
+
+function startEvent(npc, who)
+  if not npc then
+    return
+  end
+
+  local faction = object_character_community(npc) or "none"
+
+  if (type(npc.id) == "function" and npc:id() == 0) or npc.id == 0 then
+    faction = utils.actor_base_faction()
+  end
+
+  local ewp = db.actor_binder and db.actor_binder.events_without_player
+  if ewp == nil then
+    ewp = axr_main.config:r_value("mm_options", "enable_events_without_player", 1, eventsWithoutPlayer)
+  end
+  eventsWithoutPlayer = ewp
+
+  local et = db.actor_binder and db.actor_binder.leader_events and db.actor_binder.leader_events[faction]
+  if et == nil then
+    et = axr_main.config:r_value("mm_options", strformat("leaders_faction_%s_bahavior", faction), 0, defaultEventType)
+  end
+  eventTypeForFaction = et
+
+  utils.debug(
+    "gm_faction_leaders_events_after_dead.startEvent, npc=[%s] actor_faction=[%s] eventTypeForFaction=[%s], defaultEventType=[%s]",
+    npc:name(),
+    faction,
+    eventTypeForFaction,
+    defaultEventType
+  )
+
+  if gm_faction_leaders_events_after_dead[eventTypeForFaction] then
+    gm_faction_leaders_events_after_dead[eventTypeForFaction](npc, who, faction)
+  else
+    utils.warn("Event [%s] after leader kill is not exist!", eventTypeForFaction)
+    none(npc, who, faction)
+  end
+end

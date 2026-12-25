@@ -1,0 +1,349 @@
+<?xml version="1.0" encoding="windows-1251"?>
+<string_table>
+    <string id="st_sim_smart_action_capture">
+        <text>capture</text>
+    </string>
+    <string id="st_sim_smart_action_attack">
+        <text>attack</text>
+    </string>
+    <string id="st_sim_smart_action_def">
+        <text>reinforce</text>
+    </string>
+
+    <string id="base">
+        <text>Base</text>
+    </string>
+    <string id="camp">
+        <text>Camp</text>
+    </string>
+    <string id="point">
+        <text>Key Point</text>
+    </string>
+    <string id="territory">
+        <text>Territory</text>
+    </string>
+    <string id="resource">
+        <text>Resource Point</text>
+    </string>
+    <string id="lair">
+        <text>Lair</text>
+    </string>
+
+    <string id="st_sim_smart_money_title">
+        <text>Financial Operations</text>
+    </string>
+    <string id="st_sim_smart_no_money_for_capture">
+        <text>Not enough money, need %s RU.</text>
+    </string>
+
+    <string id="st_sim_smart_attack_squad_title">
+        <text>Assault Squad</text>
+    </string>
+    <string id="st_sim_smart_def_squad_title">
+        <text>Defense Squad</text>
+    </string>
+    <string id="st_sim_smart_def_squad_limit">
+        <text>This point already has enough defensive squads. You cannot hire any more for now.</text>
+    </string>
+    <string id="st_sim_smart_buy_def_squad">
+        <text>Thank you for %s RU, we will hold position %s.</text>
+    </string>
+    <string id="st_sim_smart_buy_attack_squad">
+        <text>Thank you for %s RU, we are moving from %s to %s. 
+        If you want - come with us.</text>
+    </string>
+    <string id="st_sim_smart_sent_squad_to">
+        <text>We are moving to</text>
+    </string>
+
+    <string id="st_sim_smart_total">
+        <text>total</text>
+    </string>
+
+    <string id="st_sim_smart_dialog_1">
+        <text>Do you happen to know how to help the faction develop?</text>
+    </string>
+    <string id="st_sim_smart_dialog_2">
+        <text>You can order a squad and give it a task.</text>
+    </string>
+    <string id="st_sim_smart_dialog_2_reject">
+        <text>Not possible at the moment. Come back later.</text>
+    </string>
+    <string id="st_sim_smart_dialog_3">
+        <text>Let's send a squad to one of the points on the current location</text>
+    </string>
+    <string id="st_sim_smart_dialog_4">
+        <text>Let's send a squad to one of the points on another location</text>
+    </string>
+    <string id="st_sim_smart_dialog_5">
+        <text>Let's send a squad to defend the current point</text>
+    </string>
+    <string id="st_sim_smart_dialog_6">
+        <text>Alright, that will cost 30000 RU.</text>
+    </string>
+    <string id="st_sim_smart_dialog_7">
+        <text>Alright, that will cost 30000 RU. Choose where the squad will go.</text>
+    </string>
+    <string id="st_sim_smart_dialog_8">
+        <text>Choose the location the squad will be sent to.</text>
+    </string>
+    <string id="st_sim_smart_dialog_9">
+        <text>Okay, here is 30000 RU.</text>
+    </string>
+    <string id="st_sim_smart_dialog_10">
+        <text>I changed my mind.</text>
+    </string>
+    <string id="st_sim_smart_dialog_11">
+        <text>Forget it.</text>
+    </string>
+
+    <string id="st_sim_smart_smart_under_faction">
+        <text>under faction control:</text>
+    </string>
+    <string id="st_sim_smart_relation">
+        <text>Relation</text>
+    </string>
+    <string id="st_sim_smart_relation_aa">
+        <text>Very Friendly</text>
+    </string>
+    <string id="st_sim_smart_relation_a">
+        <text>Friendly</text>
+    </string>
+    <string id="st_sim_smart_relation_n">
+        <text>Neutral</text>
+    </string>
+    <string id="st_sim_smart_relation_nf">
+        <text>Unfriendly</text>
+    </string>
+    <string id="st_sim_smart_relation_ff">
+        <text>Hostile</text>
+    </string>
+    <string id="st_sim_smart_relation_ffff">
+        <text>Very Hostile</text>
+    </string>
+    <string id="st_sim_smart_relation_1_a">
+        <text>Friends</text>
+    </string>
+    <string id="st_sim_smart_relation_1_n">
+        <text>Neutrals</text>
+    </string>
+    <string id="st_sim_smart_relation_1_f">
+        <text>Enemies</text>
+    </string>
+
+    <string id="st_sim_smart_squad_count">
+        <text>Squad count:</text>
+    </string>
+
+    <string id="st_sim_smart_def_level_ff">
+        <text>Weak Fortification</text>
+    </string>
+    <string id="st_sim_smart_def_level_f">
+        <text>Low Fortification</text>
+    </string>
+    <string id="st_sim_smart_def_level_n">
+        <text>Medium Fortification</text>
+    </string>
+    <string id="st_sim_smart_def_level_a">
+        <text>High Fortification</text>
+    </string>
+    <string id="st_sim_smart_def_level_aa">
+        <text>Highest Fortification</text>
+    </string>
+    <string id="st_sim_smart_def_level_close">
+        <text>Closed Territory</text>
+    </string>
+
+    <string id="st_sim_smart_targets">
+        <text>Targets:</text>
+    </string>
+    <string id="st_sim_smart_target">
+        <text>Target:</text>
+    </string>
+    <string id="st_sim_smart_target_player">
+        <text>Player</text>
+    </string>
+
+    <string id="st_sim_smart_attack_squad_timer">
+        <text>Assault squad ready in:</text>
+    </string>
+    <string id="st_sim_smart_def_squad_timer">
+        <text>Defense squad ready in:</text>
+    </string>
+    <string id="st_sim_smart_mutant_squad_timer">
+        <text>Mutants arriving in:</text>
+    </string>
+
+    <string id="st_sim_smart_attention">
+        <text>Attention!</text>
+    </string>
+    <string id="st_sim_smart_squad_die">
+        <text>Squad heading to point %s destroyed. Need to capture point again to send new squad.</text>
+    </string>
+
+    <string id="st_sim_squad_no_data">
+        <text>[no data]</text>
+    </string>
+    <string id="st_sim_squad_no_type">
+        <text>Unknown</text>
+    </string>
+    <string id="st_sim_squad_info">
+        <text>Squad:</text>
+    </string>
+    <string id="st_sim_squad_info_online">
+        <text>Squad online:</text>
+    </string>
+    <string id="st_sim_squad_type_novice">
+        <text>Novices</text>
+    </string>
+    <string id="st_sim_squad_type_rybech">
+        <text>Last Frontier</text>
+    </string>
+    <string id="st_sim_squad_type_zelen">
+        <text>Greens</text>
+    </string>
+    <string id="st_sim_squad_type_zelnov">
+        <text>Greens and Novices</text>
+    </string>
+    <string id="st_sim_squad_type_novnachun">
+        <text>Novices and Experienced</text>
+    </string>
+    <string id="st_sim_squad_type_nachunaushu">
+        <text>Experienced</text>
+    </string>
+    <string id="st_sim_squad_type_novadvan">
+        <text>Experienced and Pros</text>
+    </string>
+    <string id="st_sim_squad_type_advanced">
+        <text>Pros</text>
+    </string>
+    <string id="st_sim_squad_type_advanvet">
+        <text>Pros and Veterans</text>
+    </string>
+    <string id="st_sim_squad_type_veteran">
+        <text>Veterans</text>
+    </string>
+    <string id="st_sim_squad_type_sniper">
+        <text>Veterans</text>
+    </string>
+    <string id="st_sim_squad_type_vetmas">
+        <text>Veterans and Masters</text>
+    </string>
+    <string id="st_sim_squad_type_master">
+        <text>Masters</text>
+    </string>
+    <string id="st_sim_squad_type_masleg">
+        <text>Masters and Legends</text>
+    </string>
+    <string id="st_sim_squad_type_legend">
+        <text>Legends</text>
+    </string>
+
+    <string id="st_sim_squad_npc_count_2">
+        <text>stalkers</text>
+    </string>
+    <string id="st_sim_squad_npc_count_5">
+        <text>stalkers</text>
+    </string>
+    <string id="st_sim_squad_npc_count_1">
+        <text>Stalker</text>
+    </string>
+    <string id="st_sim_squad_npc_count_1_1">
+        <text>from faction:</text>
+    </string>
+    <string id="st_sim_squad_npc_rank">
+        <text>Rank</text>
+    </string>
+    <string id="st_sim_squad_npc_power">
+        <text>Power</text>
+    </string>
+    <string id="st_sim_squad_pos">
+        <text>Position</text>
+    </string>
+    <string id="st_sim_squad_state">
+        <text>State</text>
+    </string>
+    <string id="st_sim_squad_state_combat">
+        <text>In combat</text>
+    </string>
+    <string id="st_sim_squad_state_rest">
+        <text>Resting</text>
+    </string>
+    <string id="st_sim_squad_state_move">
+        <text>Moving</text>
+    </string>
+    <string id="st_sim_squad_faction">
+        <text>Faction</text>
+    </string>
+    <string id="st_sim_squad_in">
+        <text>In squad</text>
+    </string>
+    <string id="st_sim_squad_power">
+        <text>Squad Power</text>
+    </string>
+    <string id="st_sim_squad_commander">
+        <text>Commander</text>
+    </string>
+
+    <string id="st_sim_pda_signal_lost">
+        <text>Signal lost</text>
+    </string>
+    <string id="st_sim_pda_signal_lost2">
+        <text>Signal lost!</text>
+    </string>
+    <string id="st_sim_pda_signal_establish">
+        <text>Signal established</text>
+    </string>
+    <string id="st_sim_pda_message">
+        <text>System message:</text>
+    </string>
+    <string id="st_sim_pda_signal_connectig">
+        <text>Connecting, please wait...</text>
+    </string>
+    <string id="st_sim_pda_greeting">
+        <text>welcome to the 'Global War' Network.</text>
+    </string>
+    <string id="st_sim_faction_channel">
+        <text>faction channel</text>
+    </string>
+    <string id="st_sim_faction_channel_2">
+        <text>Map changes, faction channel</text>
+    </string>
+    <string id="st_sim_control_text_1">
+        <text>Your faction no longer controls</text>
+    </string>
+    <string id="st_sim_control_text_2">
+        <text>on location</text>
+    </string>
+    <string id="st_sim_control_text_3">
+        <text>Your faction captured</text>
+    </string>
+    <string id="st_sim_faction_raid_text_1">
+        <text>Gathering a raid to</text>
+    </string>
+    <string id="st_sim_faction_raid_text_2">
+        <text>leaving in a few minutes from point</text>
+    </string>
+    <string id="st_sim_faction_raid_text_3">
+        <text>from</text>
+    </string>
+
+    <string id="st_sim_control_base">
+        <text>base</text>
+    </string>
+    <string id="st_sim_control_territory">
+        <text>territory</text>
+    </string>
+    <string id="st_sim_control_resource">
+        <text>resource point</text>
+    </string>
+    <string id="st_sim_control_point">
+        <text>key point</text>
+    </string>
+    <string id="st_sim_control_camp">
+        <text>camp</text>
+    </string>
+    <string id="st_sim_control_lair">
+        <text>lair</text>
+    </string>
+</string_table>

@@ -1,0 +1,108 @@
+; This is used for determining which levels to deactivate and remove from simulation. "Linked" levels will have level transiting enabled and respawns active.
+; This is done to alleviate the performance issues with having hundreds of active squads and smart terrain updates
+
+[k00_marsh]
+target_maps = l01_escape, l03_agroprom
+
+[k01_darkscape]
+target_maps = l01_escape, l04_darkvalley
+
+[l01_escape]
+target_maps = k00_marsh, l02_garbage, k01_darkscape, y04_pole, predban
+
+[l02_garbage]
+target_maps = l01_escape, l03_agroprom, l04_darkvalley, l05_bar, l06_rostok, y04_pole
+
+[l03_agroprom]
+target_maps = k00_marsh, l02_garbage, l08_yantar, l03u_agr_underground
+
+[l04_darkvalley]
+target_maps = l02_garbage, k01_darkscape, l04u_labx18, k02_trucks_cemetery, y04_pole
+
+[l05_bar]
+target_maps = l02_garbage, l06_rostok, l07_military, k02_trucks_cemetery
+
+[l06_rostok]
+target_maps = l02_garbage, l05_bar, l08_yantar
+
+[l07_military]
+target_maps = l05_bar, l09_deadcity, l10_radar, l10_red_forest
+
+[l08_yantar]
+target_maps = l03_agroprom, l06_rostok, l09_deadcity, l08u_brainlab
+
+[l09_deadcity]
+target_maps = l07_military, l08_yantar
+
+[l10_limansk]
+target_maps = l10_red_forest, l11_hospital
+
+[l10_radar]
+target_maps = l07_military, l10_red_forest, l11_pripyat, l10u_bunker
+
+[l10_red_forest]
+target_maps = l07_military, l10_limansk, l10_radar, jupiter
+
+[l11_hospital]
+target_maps = l10_limansk, l12_stancia_2
+
+[l11_pripyat]
+target_maps = l10_radar, l12_stancia, pripyat
+
+[l12_stancia]
+target_maps = l11_pripyat, l12_stancia_2, l12u_sarcofag, zaton
+
+[l12u_sarcofag]
+target_maps = l12_stancia, l12_stancia_2, l12u_control_monolith
+
+[l12u_control_monolith]
+target_maps = l12_stancia_2, l12u_sarcofag
+
+[l12_stancia_2]
+target_maps = l11_hospital, l12_stancia, l13_generators, l12u_sarcofag, l12u_control_monolith
+
+[l13_generators]
+target_maps = l12_stancia_2, l13u_warlab
+
+[zaton]
+target_maps = l12_stancia, jupiter
+
+[jupiter]
+target_maps = l10_red_forest, zaton, jupiter_underground
+
+[pripyat]
+target_maps = l11_pripyat, jupiter_underground, labx8
+
+[jupiter_underground]
+target_maps = jupiter, pripyat
+
+[k02_trucks_cemetery]
+target_maps = l04_darkvalley, l05_bar
+
+[predban]
+target_maps = l01_escape
+
+[y04_pole]
+target_maps = l01_escape, l02_garbage, l04_darkvalley
+
+[l03u_agr_underground]
+target_maps = l03_agroprom
+
+[l04u_labx18]
+target_maps = l04_darkvalley
+
+[l08u_brainlab]
+target_maps = l08_yantar
+
+[l10u_bunker]
+target_maps = l10_radar
+
+[l13u_warlab]
+target_maps = l13_generators
+
+[labx8]
+target_maps = pripyat
+
+[fake_start]
+target_maps = fake_start
+

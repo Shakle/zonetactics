@@ -1,0 +1,671 @@
+-- ============================================================================
+-- SIMULATION BRAIN - OPTIMIZED VERSION (FIXED)
+-- ============================================================================
+_G.DEACTIVATE_SIM_ON_NON_LINKED_LEVELS = false
+_G.ProcessEventQueueState = function()
+  return
+end
+
+-- ============================================================================
+-- CONSTANTS AND CONFIGURATION
+-- ============================================================================
+local SMART_NAME_SPAWN_OWN_LEADER = "pre_military_main"
+local SMART_NAME_SPAWN_ENEMY_LEADER = "warlab_common_consciousness_smart_terrain"
+-- npc_perf_sim_brain_actor_update_interval (user.ltx), default 10s
+local DEBUG_ENABLED = false
+
+-- Global variables that other scripts expect
+squad_community_by_behaviour = squad_community_by_behaviour or {}
+squad_community_by_behaviour["trader"] = "trader"
+actor_faction = actor_faction or nil
+base_count = base_count or 0
+resource_count = resource_count or 0
+initialized = initialized or false
+
+-- ============================================================================
+-- PRE-COMPUTED LOOKUP TABLES
+-- ============================================================================
+local SMART_POPULATION_LIMITS = {
+  -- Population 33
+  ["mar_smart_terrain_base"] = 33,
+  ["pri_a16"] = 33,
+  ["gar_smart_terrain_3_5"] = 33,
+  ["agr_smart_terrain_1_6_near_2"] = 33,
+  -- Population 27
+  ["mar_smart_terrain_4_5"] = 27,
+  ["agr_smart_terrain_4_4"] = 27,
+  ["agr_smart_terrain_zavod"] = 27,
+  ["agr_smart_terrain_4_4_near_1"] = 27,
+  ["val_smart_terrain_7_5"] = 27,
+  ["val_smart_terrain_7_3"] = 27,
+  ["red_smart_terrain_4_2"] = 27,
+  ["jup_b41"] = 27,
+  ["mar_smart_terrain_10_5"] = 27,
+  -- Population 37
+  ["esc_smart_terrain_3_16"] = 37,
+  ["pri_monolith"] = 37,
+  ["jup_a6"] = 37,
+  ["katacomb_smart_terrain"] = 37,
+  ["agr_smart_terrain_1_6"] = 37,
+  ["bar_visitors"] = 37,
+  ["bar_dolg_general"] = 37,
+  -- Population 9
+  ["jup_b204"] = 9,
+  ["gar_smart_terrain_2_4"] = 9,
+  ["jup_sim_18"] = 9,
+  ["ds2_lager_st"] = 9,
+  ["aes_smart_terran_soldier"] = 9
+}
+
+local MONOLITH_LEVELS = {
+  ["l13u_warlab"] = true,
+  ["l12u_control_monolith"] = true,
+  ["l10u_bunker"] = true,
+  ["l12_stancia_2"] = true,
+  ["l12_stancia"] = true,
+  ["l11_pripyat"] = true,
+  ["l11_hospital"] = true,
+  ["l12u_sarcofag"] = true,
+  ["l13_generators"] = true,
+  ["pripyat"] = true,
+  ["l10_radar"] = true
+}
+
+local EXCLUDED_MUTANT_LEVELS = {
+  ["l12u_control_monolith"] = true,
+  ["l12u_sarcofag"] = true,
+  ["l11_hospital"] = true
+}
+
+-- ============================================================================
+-- CACHES AND STATE
+-- ============================================================================
+local INI_CACHE = {}
+local last_actor_update = 0
+local cached_actor_faction = nil
+
+-- ============================================================================
+-- OPTIMIZED HELPER FUNCTIONS
+-- ============================================================================
+local function build_string(...)
+  return table.concat({...})
+end
+
+local function debug_log(...)
+  if DEBUG_ENABLED then
+    utils.debug(build_string(...))
+  end
+end
+
+local function get_cached_ini(filename)
+  local cached = INI_CACHE[filename]
+  if not cached then
+    cached = ini_file(filename)
+    INI_CACHE[filename] = cached
+  end
+  return cached
+end
+
+-- Safe # for tables that may be nil or not tables (avoids "length of ... nil" errors)
+local function len_safe(t)
+  if type(t) ~= "table" then
+    return 0
+  end
+  return #t
+end
+
+local function fast_split(str, sep)
+  if not str or str == "" then
+    return {}
+  end
+  local result = {}
+  local pattern = build_string("([^", sep, "]+)")
+  for match in string.gmatch(str, pattern) do
+    result[#result + 1] = match:gsub("^%s*(.-)%s*$", "%1")
+  end
+  return result
+end
+
+-- ============================================================================
+-- PUBLIC FUNCTIONS (ACCESSIBLE FROM OTHER SCRIPTS)
+-- ============================================================================
+
+-- This function is called from sim_smart.script line 628
+function check_individual_smart_pop(smart)
+  return SMART_POPULATION_LIMITS[smart:name()] or 15
+end
+
+-- Original function name preserved for compatibility
+function monolith_level(smart)
+  local level_id = game_graph():vertex(smart.m_game_vertex_id):level_id()
+  local level_name = alife():level_name(level_id)
+  return MONOLITH_LEVELS[level_name] or false
+end
+
+function allowed_respawn(level, faction)
+  local ini = get_cached_ini("settings\\allowed_respawn.ltx")
+  local P = ini:r_string_ex(faction, "level")
+  return P and string.find(P, level) ~= nil
+end
+
+function hash_table_to_array(tbl)
+  local result = {}
+  for k, v in pairs(tbl) do
+    result[#result + 1] = {key = k, value = v}
+  end
+  return result
+end
+
+function sort_priority_table(tbl)
+  table.sort(
+    tbl,
+    function(a, b)
+      return a[1] < b[1]
+    end
+  )
+  return tbl
+end
+
+-- ============================================================================
+-- OPTIMIZED STATE MANAGEMENT
+-- ============================================================================
+local function save_state_optimized(m_data)
+  if not m_data.simulation then
+    m_data.simulation = {
+      squads = {},
+      smart_owners = {},
+      faction_information = {},
+      defense_timers = utils.serialize_timer_map(sim_smart.defense_timers),
+      defense_next_update = sim_smart.defense_next_update or {},
+      attack_timers = utils.serialize_timer_map(sim_smart.attack_timers),
+      attack_next_update = sim_smart.attack_next_update or {},
+      mutant_timers = utils.serialize_timer_map(sim_smart.mutant_timers),
+      mutant_next_update = sim_smart.mutant_next_update or {},
+      respawn_timers = utils.serialize_timer_map(sim_smart.respawn_timers),
+      respawn_next_update = sim_smart.respawn_next_update or {},
+      actor_faction = (db and db.actor and get_actor_faction()) or nil
+    }
+  else
+    m_data.simulation.defense_timers = utils.serialize_timer_map(sim_smart.defense_timers)
+    m_data.simulation.defense_next_update = sim_smart.defense_next_update
+    m_data.simulation.attack_timers = utils.serialize_timer_map(sim_smart.attack_timers)
+    m_data.simulation.attack_next_update = sim_smart.attack_next_update
+    m_data.simulation.mutant_timers = utils.serialize_timer_map(sim_smart.mutant_timers)
+    m_data.simulation.mutant_next_update = sim_smart.mutant_next_update
+    m_data.simulation.respawn_timers = utils.serialize_timer_map(sim_smart.respawn_timers)
+    m_data.simulation.respawn_next_update = sim_smart.respawn_next_update
+    m_data.simulation.actor_faction = (db and db.actor and get_actor_faction()) or nil
+  end
+
+  local squad_count = 0
+  for faction, tbl in pairs(sim_tables.registered_squads) do
+    if not m_data.simulation.squads[faction] then
+      m_data.simulation.squads[faction] = {}
+    end
+
+    for ID, squadInfo in pairs(tbl) do
+      m_data.simulation.squads[faction][ID] = squadInfo
+      squad_count = squad_count + 1
+    end
+  end
+
+  for smart_id, faction in pairs(sim_smart.smart_owners) do
+    m_data.simulation.smart_owners[smart_id] = faction
+  end
+
+  m_data.simulation.faction_information = sim_factions.faction_information
+
+  debug_log("Saved ", squad_count, " squads")
+end
+
+function save_state(m_data)
+  save_state_optimized(m_data)
+end
+
+local function load_state_optimized(m_data)
+  if not m_data.simulation then
+    return
+  end
+
+  sim_smart.defense_timers = utils.deserialize_timer_map(m_data.simulation.defense_timers)
+  sim_smart.defense_next_update = m_data.simulation.defense_next_update or {}
+  sim_smart.attack_timers = utils.deserialize_timer_map(m_data.simulation.attack_timers)
+  sim_smart.attack_next_update = m_data.simulation.attack_next_update or {}
+  sim_smart.mutant_timers = utils.deserialize_timer_map(m_data.simulation.mutant_timers)
+  sim_smart.mutant_next_update = m_data.simulation.mutant_next_update or {}
+  sim_smart.respawn_timers = utils.deserialize_timer_map(m_data.simulation.respawn_timers)
+  sim_smart.respawn_next_update = m_data.simulation.respawn_next_update or {}
+
+  actor_faction = m_data.simulation.actor_faction
+
+  for faction, tbl in pairs(m_data.simulation.squads or {}) do
+    for ID, squadInfo in pairs(tbl) do
+      sim_tables.registered_squads[faction][ID] = squadInfo
+    end
+  end
+
+  if m_data.simulation.smart_owners then
+    for smart_id, faction in pairs(m_data.simulation.smart_owners) do
+      sim_smart.smart_owners[smart_id] = faction
+    end
+  end
+
+  if m_data.simulation.faction_information then
+    sim_factions.faction_information = m_data.simulation.faction_information
+  end
+
+  m_data.simulation = nil
+end
+
+function load_state(m_data)
+  load_state_optimized(m_data)
+end
+
+-- ============================================================================
+-- OPTIMIZED SQUAD HANDLING
+-- ============================================================================
+local function squad_on_npc_creation_optimized(squad, se_obj, spawn_smart)
+  if not IsSquad(squad) then
+    return
+  end
+
+  local section_name = squad:section_name()
+  if sim_tables.ignore[section_name] then
+    return
+  end
+  if squad.registered_in_simultaion then
+    return
+  end
+
+  local faction = squad:get_squad_community()
+  local registered_squads = sim_tables.registered_squads[faction]
+
+  if registered_squads then
+    registered_squads[squad.id] = {target = spawn_smart.id}
+    squad.assigned_target_id = spawn_smart.id
+    squad.registered_in_simultaion = true
+    spawn_smart:on_reach_target(squad)
+  end
+end
+
+function squad_on_npc_creation(squad, se_obj, spawn_smart)
+  squad_on_npc_creation_optimized(squad, se_obj, spawn_smart)
+end
+
+-- ============================================================================
+-- OPTIMIZED INITIALIZATION
+-- ============================================================================
+local function initialize_optimized()
+  local LEVEL_TEMPLATE = {
+    smarts = {},
+    lair_smarts = {},
+    base_smarts = {},
+    camp_smarts = {},
+    faction_priority = {},
+    base_count = 0,
+    resource_count = 0,
+    territory_count = 0,
+    lair_count = 0,
+    first_update = true
+  }
+
+  for i = 1, #sim_tables.active_levels do
+    local lvl = sim_tables.active_levels[i]
+    sim_levels.level_information[lvl] = {
+      smarts = {},
+      lair_smarts = {},
+      base_smarts = {},
+      camp_smarts = {},
+      faction_priority = {},
+      base_count = 0,
+      resource_count = 0,
+      territory_count = 0,
+      lair_count = 0,
+      first_update = true
+    }
+  end
+
+  debug_log("sim_brain.initialize")
+
+  local temp_by_level = {}
+  for _, lvl in ipairs(sim_tables.active_levels) do
+    temp_by_level[lvl] = {
+      smarts = {},
+      lair_smarts = {},
+      base_smarts = {},
+      camp_smarts = {}
+    }
+  end
+
+  local game_graph_instance = game_graph()
+  local processed = 0
+  local total_resources = 0
+
+  for name, smart in pairs(SIMBOARD.smarts_by_names) do
+    processed = processed + 1
+
+    if not smart.level_id then
+      smart.level_id = game_graph_instance:vertex(smart.m_game_vertex_id):level_id()
+    end
+
+    local level_id = smart.level_id
+    local temp = temp_by_level[level_id]
+    local level_info = sim_levels.level_information[level_id]
+
+    if temp and smart.props and level_info then
+      temp.smarts[#temp.smarts + 1] = smart.id
+
+      if sim_smart.isBase(smart) then
+        temp.base_smarts[#temp.base_smarts + 1] = smart.id
+        level_info.base_count = level_info.base_count + 1
+        base_count = base_count + 1
+      elseif sim_smart.isTerritory(smart) then
+        level_info.territory_count = level_info.territory_count + 1
+      end
+
+      if sim_smart.isResource(smart) then
+        level_info.resource_count = level_info.resource_count + 1
+        local resource_val = smart.props.resource or 0
+        total_resources = total_resources + resource_val
+        resource_count = resource_count + resource_val
+      end
+
+      if sim_smart.isCamp(smart) then
+        temp.camp_smarts[#temp.camp_smarts + 1] = smart.id
+      end
+
+      if sim_smart.isLair(smart) then
+        temp.lair_smarts[#temp.lair_smarts + 1] = smart.id
+        level_info.lair_count = level_info.lair_count + 1
+      end
+
+      for _, faction in ipairs(sim_tables.factions) do
+        local faction_value = smart.props[faction]
+        if faction_value and faction_value > 0 then
+          level_info.faction_priority[faction] = (level_info.faction_priority[faction] or 0) + faction_value
+        end
+      end
+    end
+  end
+
+  for lvl, temp_data in pairs(temp_by_level) do
+    local level_info = sim_levels.level_information[lvl]
+    if level_info then
+      level_info.smarts = temp_data.smarts
+      level_info.lair_smarts = temp_data.lair_smarts
+      level_info.base_smarts = temp_data.base_smarts
+      level_info.camp_smarts = temp_data.camp_smarts
+    end
+  end
+
+  resource_count = total_resources
+  initialized = true
+  debug_log("Processed ", processed, " smarts, total resources: ", total_resources)
+end
+
+function initialize()
+  initialize_optimized()
+end
+
+-- ============================================================================
+-- OPTIMIZED GAME START
+-- ============================================================================
+local function fill_start_position_optimized()
+  if SIMBOARD.start_position_filled then
+    return
+  end
+  SIMBOARD.start_position_filled = true
+
+  local sector = axr_main.config:r_value("character_creation", "new_game_sector", "default")
+  local leader = axr_main.config:r_value("character_creation", "new_game_leader", "default")
+
+  local sim_settings_path = build_string("misc\\simulations\\", sector, ".ltx")
+  if sector == "default" and config_file_exists("misc\\simulations\\default_custom.ltx") then
+    sim_settings_path = "misc\\simulations\\default_custom.ltx"
+  end
+
+  -- IMPORTANT: do not use cached ini here, otherwise edits from faction editor
+  -- in default_custom.ltx may be ignored when starting a new game in the same session.
+  local setting_ini = ini_file(sim_settings_path)
+
+  if string.find(sector, "vs_") then
+    local enemy_faction = string.gsub(sector, "vs_", "")
+    local actor_faction_val = axr_main.config:r_value("character_creation", "new_game_faction")
+
+    local enemy_smart = SIMBOARD.smarts_by_names[SMART_NAME_SPAWN_ENEMY_LEADER]
+    local actor_smart = SIMBOARD.smarts_by_names[SMART_NAME_SPAWN_OWN_LEADER]
+
+    if enemy_smart and actor_smart and actor_faction_val then
+      local enemy_squad_name = build_string(enemy_faction, "_sim_squad_advanced")
+      local actor_squad_name = build_string(actor_faction_val, "_sim_squad_advanced")
+
+      if leader ~= "disabled" and enemy_faction ~= actor_faction_val then
+        enemy_squad_name = build_string(enemy_faction, "_sim_squad_leader")
+        actor_squad_name = build_string(actor_faction_val, "_sim_squad_leader")
+      elseif leader ~= "disabled" then
+        actor_squad_name = build_string(actor_faction_val, "_sim_squad_leader")
+      end
+
+      local enemy_squad = SIMBOARD:create_squad(enemy_smart, enemy_squad_name)
+      local actor_squad = SIMBOARD:create_squad(actor_smart, actor_squad_name)
+
+      if enemy_squad then
+        sim_squad.register_leader_home_smart(enemy_squad, enemy_smart.id)
+        sim_squad.set_leader_home_target(enemy_squad, enemy_smart.id)
+      end
+      if actor_squad then
+        sim_squad.register_leader_home_smart(actor_squad, actor_smart.id)
+        sim_squad.set_leader_home_target(actor_squad, actor_smart.id)
+      end
+    end
+  end
+
+  local faction_cache = {}
+  for _, faction in ipairs(sim_tables.factions) do
+    faction_cache[faction] = ui_mm_faction_editor.IsFactionPlayable(faction)
+  end
+  faction_cache["trader"] = true
+
+  setting_ini:section_for_each(
+    function(section)
+      local smart = SIMBOARD.smarts_by_names[section]
+      if smart then
+        local line_count = setting_ini:line_count(section)
+        for li = 0, line_count - 1 do
+          local _, squad_section, str_count = setting_ini:r_line(section, li, "", "")
+
+          local count = 1
+          local faction = "trader"
+
+          if str_count ~= "" then
+            local tbl_count = fast_split(str_count, ",")
+            count = tonumber(tbl_count[1]) or 1
+            faction = tbl_count[2] or "trader"
+          end
+
+          local spawn_leader = not (string.find(squad_section, "_leader") and leader == "disabled")
+
+          if faction_cache[faction] and spawn_leader then
+            for _ = 1, count do
+              if not system_ini():section_exist(squad_section) then
+                utils.debug(
+                  "fill_start_position_optimized: skip missing squad section '%s' on smart '%s'",
+                  tostring(squad_section),
+                  tostring(section)
+                )
+              else
+                local squad = SIMBOARD:create_squad(smart, squad_section)
+                if faction ~= "trader" and faction ~= "monster" then
+                  sim_smart.set_owner(smart, faction)
+                  smart:show()
+                end
+                if squad and not sim_tables.ignore[squad:section_name()] then
+                  if IsLeaderSquad(squad) then
+                    sim_squad.register_leader_home_smart(squad, smart.id)
+                    sim_squad.set_leader_home_target(squad, smart.id)
+                  else
+                    sim_squad.set_target(squad, smart.id)
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  )
+
+  if not string.find(sector, "empty") then
+    local start_location = axr_main.config:r_value("character_creation", "new_game_map")
+    local actor_smart = SIMBOARD.smarts_by_names[start_location]
+
+    if actor_smart then
+      local faction = axr_main.config:r_value("character_creation", "new_game_faction")
+      sim_squad.create_squad(actor_smart, faction, nil, nil, nil, 1)
+    end
+  end
+
+  local spawn_mutants_enable = axr_main.config:r_value("mm_options", "enable_spawn_mutants", 1, true)
+  if not spawn_mutants_enable then
+    return
+  end
+
+  local enable_global_mutants = axr_main.config:r_value("mm_options", "enable_global_mutants_settings", 1, true)
+  local global_mutant_count = axr_main.config:r_value("mm_options", "mutants_squad_count", 2, 1)
+
+  local mutant_config_cache = {}
+
+  for level_id, props in pairs(sim_levels.level_information) do
+    local level_name = alife():level_name(level_id)
+
+    if not EXCLUDED_MUTANT_LEVELS[level_name] then
+      local mutants_count =
+        enable_global_mutants and global_mutant_count or
+        axr_main.config:r_value("mm_options", build_string("mutants_squad_count_on_", level_name), 2, 1)
+
+      local enable_spawn =
+        axr_main.config:r_value("mm_options", build_string("enable_spawn_mutants_on_", level_name), 1, true)
+
+      if enable_spawn then
+        mutant_config_cache[level_id] = {
+          level_name = level_name,
+          mutants_count = mutants_count,
+          mutants_list = axr_main.config:r_value(
+            "mm_options",
+            build_string("mutants_level_", level_name, "_list"),
+            3,
+            {}
+          )
+        }
+      end
+    end
+  end
+
+  for level_id, config in pairs(mutant_config_cache) do
+    local props = sim_levels.level_information[level_id]
+    local mutants_list = config.mutants_list
+    local list_n = len_safe(mutants_list)
+    local lair_smarts = props and props.lair_smarts
+    local lair_n = len_safe(lair_smarts)
+
+    if props and list_n > 0 and lair_n > 0 then
+      for i = 1, config.mutants_count do
+        local smart_id = lair_smarts[math.random(lair_n)]
+        local smart = alife_object(smart_id)
+        local section = mutants_list[math.random(list_n)]
+
+        if smart and section then
+          local squad = sim_squad.create_squad(smart, nil, nil, section, nil, 1)
+          if squad then
+            sim_smart.mutants_by_level[config.level_name] = (sim_smart.mutants_by_level[config.level_name] or 0) + 1
+
+            if sim_offline_control.squads_by_level and sim_offline_control.squads_by_level[smart.level_id] then
+              sim_offline_control.squads_by_level[smart.level_id][squad.id] = true
+            end
+          end
+        end
+      end
+    end
+    sim_smart.mutants_by_level[config.level_name] = config.mutants_count
+  end
+end
+
+function fill_start_position()
+  fill_start_position_optimized()
+end
+
+-- ============================================================================
+-- OPTIMIZED UPDATE LOOP
+-- ============================================================================
+local function actor_on_update_optimized()
+  local tg = time_global()
+
+  if not actor_faction then
+    actor_faction = alife():actor():community():sub(7)
+  end
+
+  local actor_interval = 10000
+  if get_console() then
+    local v = get_console():get_integer("npc_perf_sim_brain_actor_update_interval")
+    if v and v > 0 then
+      actor_interval = v
+    end
+  end
+  if tg - last_actor_update < actor_interval then
+    return
+  end
+
+  last_actor_update = tg
+  cached_actor_faction = cached_actor_faction or alife():actor():community():sub(7)
+  actor_faction = cached_actor_faction
+
+  if not initialized then
+    initialize_optimized()
+    sim_levels.update()
+    sim_factions.update()
+    SendScriptCallback("sim_initialized")
+    cached_actor_faction = nil
+    return
+  end
+
+  sim_levels.update()
+  sim_factions.update()
+  cached_actor_faction = nil
+end
+
+function actor_on_update()
+  actor_on_update_optimized()
+end
+
+-- ============================================================================
+-- REGISTRATION
+-- ============================================================================
+local function on_game_start_optimized()
+  local callbacks = {
+    {"fill_start_position", fill_start_position},
+    {"smart_terrain_on_update", sim_smart.smart_terrain_on_update},
+    {"save_state", save_state},
+    {"load_state", load_state},
+    {"actor_on_update_slow", actor_on_update, 10000},
+    {"squad_on_update", sim_squad.squad_on_update},
+    {"squad_on_npc_creation", squad_on_npc_creation}
+  }
+
+  for i = 1, #callbacks do
+    RegisterScriptCallback(callbacks[i][1], callbacks[i][2], callbacks[i][3])
+  end
+end
+
+function on_game_start()
+  on_game_start_optimized()
+end
+
+-- ============================================================================
+-- AUTO-REGISTRATION IF SCRIPT IS LOADED LATE
+-- ============================================================================
+if _G.RegisterScriptCallback and SIMBOARD and not SIMBOARD.start_position_filled then
+  on_game_start_optimized()
+  debug_log("Auto-registered simulation brain callbacks")
+end
+
+debug_log("Simulation brain optimized version loaded")
