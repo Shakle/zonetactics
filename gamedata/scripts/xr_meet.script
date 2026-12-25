@@ -386,8 +386,16 @@ function Cmeet_manager:update()
     self.allow_break = (allow_break == "true")
   end
 
+  -- Ранение важнее служебного приветствия; обычный meet не должен перезаписывать предложение аптечки.
+  local wounded_storage = db.storage[self.npc:id()] and db.storage[self.npc:id()].wounded
+  local is_wounded = xr_wounded.is_wounded(self.npc)
+  if is_wounded then
+    xr_wounded.set_help_dialog(self.npc, wounded_storage)
+  else
+    xr_wounded.restore_help_dialog(self.npc)
+  end
   -- стартовый диалог
-  if self.a.meet_dialog ~= nil then
+  if not is_wounded and self.a.meet_dialog ~= nil then
     local start_dialog = xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.meet_dialog)
     if self.startdialog ~= start_dialog then
       self.startdialog = start_dialog
@@ -873,6 +881,7 @@ function process_npc_usability(npc)
     else
       local wounded = db.storage[npc:id()].wounded
       if wounded.enable_talk then
+        xr_wounded.set_help_dialog(npc, wounded)
         npc:enable_talk()
       else
         npc:disable_talk()
@@ -881,6 +890,7 @@ function process_npc_usability(npc)
     return
   end
 
+  xr_wounded.restore_help_dialog(npc)
   local meet = db.storage[npc:id()].meet
   if not (meet) then
     return
