@@ -41,6 +41,8 @@ descriptions = {
   anim_pri_a22 = smart_covers_anim_pri_a22.get_smart_cover()
 }
 
+for name, description in pairs(gw_smart_cover_profiles.definitions()) do descriptions[name] = description end
+
 function main()
   print_table(descriptions)
 end

@@ -1,0 +1,1748 @@
+-- Анимированные боевые укрытия внутри отрядной тактики. У движка остаются анимация, наведение и выстрел.
+-- Собственные временные укрытия создаются только у проверенной геометрии и имеют ограниченный пул.
+--
+-- Поворот укрытия: CGameObject::net_Spawn строит XFORM как setXYZ(angle) = setHPB(angle.y, 0, 0), и локальное
+-- лицо описания (-1, 0, 0) смотрит в мире в (-cos h, 0, -sin h). Поэтому для лица вдоль facing
+-- h = atan2(-facing.z, -facing.x). До 2026-11-05 знак Z терялся: бойница смотрела зеркально (на 180° для врага
+-- по оси Z), и боец стрелял к краю сектора, а не во врага.
+local C, units, claims, pool, failed, recovered = {}, {}, {}, {}, {}, {}
+local catalog, occupied, next_index, next_occupied, next_gc, next_spawn = {}, {}, 0, 0, 0, 0
+local detached, detached_npcs = {}, {} -- name -> cover/holders; NPC -> guarded names
+local fresh = {} -- укрытия, созданные этим запуском Lua (верный поворот); прочие свои освобождаются при простое
+local seat_miss, reentry_until = {}, {}
+local ray, models, muzzle_target
+local index_level
+-- Причина последнего отказа (для журнала): почему у "окна"/"угла" отряда не встала анимированная поза.
+local why
+local LOW_BLOCK = "gw_tactical_low_block"
+local LOW_BLOCK_HEIGHT = 0.82
+local profiles = {gw_tactical_low = true, gw_tactical_low_block = true,
+  gw_tactical_corner = true, gw_tactical_corner_right = true}
+local tree_sides = {"gw_tactical_tree_left", "gw_tactical_tree_right"}
+-- OMF 4/5 with the root motion of attack_in applied. Local +Z points away from the threat.
+-- Shield samples span head, chest and hips through the idle and reload clips.
+local tree_profiles = {
+  gw_tactical_tree_left = {shield = {{-.04, .36, 1.72, -.12}, {-.02, .43, 1.45, -.18}, {-.01, .44, 1, -.20}},
+    step = {.908, 0, .159}, eye = {.89, 1.54, 0},
+    bore = {.73, 1.38, -.21}, muzzle = {.75, 1.38, -.89}},
+  gw_tactical_tree_right = {shield = {{-.45, .06, 1.75, -.02}, {-.40, .08, 1.45, -.12}, {-.40, .04, 1, -.17}},
+    step = {-.666, 0, .196}, eye = {-.80, 1.55, .14},
+    bore = {-.93, 1.43, -.12}, muzzle = {-.93, 1.43, -.79}},
+}
+for _, name in ipairs(tree_sides) do profiles[name] = true end
+-- Открытый край угла относительно лица бойца: 1 - слева (stand_front_left), -1 - справа (stand_front_right).
+local corner_side = {gw_tactical_corner = 1, gw_tactical_corner_right = -1}
+-- Угол по образцу ванильных combat_front (Затон, Юпитер, Припять): стена в 0,6-0,9 м перед лицом бойца, враг виден
+-- из позы огня по диагонали (40-70° к открытому краю), из позы покоя на 0,15-0,2 м глубже - уже нет. Центр сектора
+-- огня смещён от лица на 35° к краю (fov 70°).
+local CORNER = {offset = 35, turns = {50, 40, 60, 30, 20, 12}, step = 0.15, reach = 1.2, back = 0.2,
+  wall_min = 0.4, wall_max = 1.55, room = 0.4, min_dot = 0.82}
+
+local function log(fmt, ...)
+  if C.debug then printf("[gw_smart_cover] " .. fmt, ...) end
+end
+
+-- "min, max" в миллисекундах, как в gw_squad_combat
+local function span_setting(ini, key, a, b)
+  local s = type(ini.r_string_ex) == "function" and ini:r_string_ex("settings", key) or nil
+  local x, y
+  if s then x, y = string.match(s, "^%s*(%d+)%s*,%s*(%d+)") end
+  x, y = tonumber(x), tonumber(y)
+  if x and y and y >= x then return {x, y} end
+  return {a, b}
+end
+
+function configure(ini)
+  C.enabled = ini:r_bool_ex("settings", "animated_covers", true)
+  C.dynamic = ini:r_bool_ex("settings", "animated_covers_dynamic", true)
+  C.blind = ini:r_bool_ex("settings", "animated_covers_blind_fire", true)
+  C.debug = ini:r_bool_ex("settings", "debug", false)
+  C.wounded_hp = ini:r_float_ex("settings", "wounded_health") or 30
+  C.radius = ini:r_float_ex("settings", "animated_cover_radius") or 5
+  C.max_pool = ini:r_float_ex("settings", "animated_cover_pool") or 48
+  C.assault_dwell_ms = ini:r_float_ex("settings", "smart_cover_assault_dwell_ms") or 9000
+  C.assault_fire_dwell_ms = ini:r_float_ex("settings", "smart_cover_assault_fire_dwell_ms") or 16000
+  C.entry_ms = ini:r_float_ex("settings", "animated_cover_entry_ms") or 6500
+  -- 2026-11-14: место для позы ищут и рядом с постом (seat_near): до преграды впереди не дальше этого, 0 - выключено
+  C.seat_reach = ini:r_float_ex("settings", "animated_seat_reach") or 3
+  C.stall_ms = ini:r_float_ex("settings", "animated_cover_stall_ms") or 8000
+  C.fire_min_ms = ini:r_float_ex("settings", "animated_cover_fire_min_ms") or 4200
+  C.seen_hold = ini:r_float_ex("settings", "animated_cover_seen_hold_ms") or 2000
+  C.duck_extra = ini:r_float_ex("settings", "animated_cover_duck_extra_ms") or 700
+  -- Ритм анимированного укрытия: дольше в боевой фазе, короче в приседе; старые hold/cover диапазоны остаются запасом.
+  C.hold_peek = span_setting(ini, "hold_peek_ms", 3500, 6000)
+  C.hold_hide = span_setting(ini, "hold_hide_ms", 1000, 2000)
+  C.cover_peek = span_setting(ini, "cover_peek_ms", 4000, 6500)
+  C.cover_hide = span_setting(ini, "cover_hide_ms", 600, 1200)
+  C.cover_anim_peek = span_setting(ini, "animated_cover_peek_ms", 6800, 9200)
+  C.cover_anim_hide = span_setting(ini, "animated_cover_hide_ms", 650, 1050)
+  C.hit_hide = span_setting(ini, "hit_hide_ms", 2000, 4000)
+  C.suppress_ms = ini:r_float_ex("settings", "suppress_memory_ms") or 8000
+  C.cover_suppress_ms = ini:r_float_ex("settings", "cover_suppress_ms") or 15000
+  C.suppress_dist = ini:r_float_ex("settings", "suppress_max_dist") or 70
+  models = ini_file("ai_tweaks\\gw_smart_cover_models.ltx")
+end
+
+function set_debug(enabled)
+  C.debug = enabled == true
+end
+
+-- IsStalker включает игрока; методы SmartCover доступны только настоящим NPC.
+local function fighter(npc)
+  return npc and npc:id() ~= 0 and IsStalker(npc)
+end
+local function living(npc)
+  return IsStalker(npc) and npc:alive()
+end
+local function each_stalker(fn)
+  local st_tbl = db and db.storage
+  if not st_tbl then return end
+  local ids = db.OnlineStalkers
+  if ids and #ids > 0 then
+    for i = 1, #ids do
+      local id = ids[i]
+      local st = st_tbl[id]
+      local o = type(st) == "table" and st.object
+      if o and fn(id, o) then return end
+    end
+  else
+    for id, st in pairs(st_tbl) do
+      local o = type(st) == "table" and st.object
+      if o and fn(id, o) then return end
+    end
+  end
+end
+local function graph_level(gvid)
+  return gvid and game_graph():vertex(gvid):level_id() or nil
+end
+local function current_level(npc)
+  local obj = npc or db.actor
+  return obj and graph_level(obj:game_vertex_id()) or nil
+end
+local function on_level(se, here)
+  return graph_level(se.m_game_vertex_id) == here
+end
+local function point(p, h)
+  return vector():set(p.x, p.y + h, p.z)
+end
+local function axis(a, b)
+  local x, z = b.x - a.x, b.z - a.z
+  local d = math.sqrt(x * x + z * z)
+  if d < 0.1 then return nil end
+  return vector():set(x / d, 0, z / d)
+end
+-- Как vector_rotate_y: положительный угол поворачивает направление влево.
+local function turn(v, degrees)
+  local a = math.rad(degrees)
+  local c, s = math.cos(a), math.sin(a)
+  return vector():set(v.x * c - v.z * s, 0, v.x * s + v.z * c)
+end
+local function shift(p, dir, d)
+  return vector():set(p.x + dir.x * d, p.y, p.z + dir.z * d)
+end
+-- Сторона от лица бойца: sign 1 - влево, -1 - вправо.
+local function lateral(facing, sign)
+  return vector():set(-facing.z * sign, 0, facing.x * sign)
+end
+-- Семейства 4/5/8 стреляют вдоль -Z, остальные позы смотрят вдоль -X.
+local function heading(facing, description)
+  if description == LOW_BLOCK or tree_profiles[description] then return math.atan2(facing.x, -facing.z) end
+  return math.atan2(-facing.z, -facing.x)
+end
+local function facing_of(h, description)
+  if description == LOW_BLOCK or tree_profiles[description] then return vector():set(math.sin(h), 0, -math.cos(h)) end
+  return vector():set(-math.cos(h), 0, -math.sin(h))
+end
+-- Свой ритм у каждого бойца без math.random.
+local function span(range, id, tg)
+  return range[1] + (id * 7919 + math.floor(tg / 97) * 31) % (range[2] - range[1] + 1)
+end
+local function cast(a, b, pick, limit)
+  local d = vector():sub(b, a)
+  local length = math.min(d:magnitude(), limit or math.huge)
+  if length < 0.05 then return false, length end
+  local direction = d:normalize()
+  if pick then
+    local distance = pick(a, direction, length)
+    return distance >= 0, distance >= 0 and distance or length
+  end
+  ray = ray or ray_pick()
+  ray:set_position(a); ray:set_direction(direction); ray:set_range(length)
+  ray:set_flags(rq_target.rqtStatic)
+  local hit = ray:query()
+  return hit, hit and ray:get_distance() or length
+end
+local function clear(a, b, pick) return not cast(a, b, pick) end
+local function usable(npc, vid)
+  return vid and vid >= 0 and vid < MAX_U32_TYPE_SIZE and npc:accessible(vid) and
+    (not db.used_level_vertex_ids[vid] or db.used_level_vertex_ids[vid] == npc:id())
+end
+-- A synthetic seat is close enough to approach directly. The native
+-- transition may fail on a vertex across a wall or a floor seam.
+local function entry_reachable(npc, p, vid)
+  if not usable(npc, vid) then return false end
+  local pos, here = npc:position(), npc:level_vertex_id()
+  if math.abs(pos.y - p.y) > 0.8 then return false end
+  local direction = axis(pos, p)
+  if not direction then return here == vid end
+  if here ~= vid then
+    local reached = level.vertex_in_direction(here, direction, pos:distance_to(p) + 0.35)
+    if not reached or reached >= MAX_U32_TYPE_SIZE or
+        utils.level_vertex_position(reached):distance_to_sqr(p) > 0.9 ^ 2 then return false end
+  end
+  local pick = level.ray_pick_cover
+  local ankle = 0.35 + math.min(0.35, math.abs(pos.y - p.y) * 0.5)
+  return clear(point(pos, ankle), point(p, ankle), pick) and clear(point(pos, 1.25), point(p, 1.25), pick)
+end
+
+local function allowed(npc, p, r)
+  return (not r.leash_center or p:distance_to_sqr(r.leash_center) <= (r.leash_sqr or 60 ^ 2)) and
+    (not r.bound_origin or p:distance_to_sqr(r.bound_origin) <= r.bound_limit ^ 2) and
+    (not r.min_enemy_dist or not r.enemy_pos or p:distance_to(r.enemy_pos) >= r.min_enemy_dist)
+end
+local function room(p, radius, forward)
+  -- Коллизия тела и места для перехода, а не только свободная вершина ИИ.
+  radius = radius or 0.5
+  local pick = level.ray_pick_cover
+  for _, h in ipairs({0.3, 1.25, 1.75}) do
+    for i = 0, 7 do
+      local angle = i * math.pi / 4
+      local rx, rz = math.cos(angle), math.sin(angle)
+      local r = (forward and (rx * forward.x + rz * forward.z) > 0.45) and math.min(radius, 0.32) or radius
+      if not clear(point(p, h), vector():set(p.x + rx * r, p.y + h, p.z + rz * r), pick) then
+        return false
+      end
+    end
+  end
+  return clear(point(p, 0.2), point(p, 1.85), pick)
+end
+local function model_supported(npc)
+  local visual = npc:get_visual_name()
+  return visual and models:r_bool_ex("models", visual:lower():gsub("/", "\\"):gsub("%.ogf$", ""), false)
+end
+
+local function weapon_reject_reason(weapon)
+  if not weapon or not IsWeapon(weapon) then return "no active weapon" end
+  if gw_squad_tactics.is_sniper(weapon) then return "weapon (sniper)" end
+  local kind = gw_squad_tactics and type(gw_squad_tactics.weapon_kind) == "function" and
+    gw_squad_tactics.weapon_kind(weapon) or nil
+  if kind == "rpg" then return "weapon (rpg)" end
+  if kind == "pistol" then return "weapon (pistol)" end
+  if gw_squad_tactics.firing_range(weapon) < 38 then return "weapon (short range)" end
+  return nil
+end
+
+local function rifle(weapon)
+  return weapon_reject_reason(weapon) == nil
+end
+
+local function tree_point(p, forward, x, y, z)
+  return vector():set(p.x - forward.z * x - forward.x * z, p.y + y, p.z + forward.x * x - forward.z * z)
+end
+
+local function tree_axis(p, focus)
+  if not level.ray_pick_tree then return nil end
+  local forward = axis(p, focus)
+  if not forward then return nil end
+  local hit, distance = cast(point(p, 1.5), point(focus, 1.2), level.ray_pick_tree, 1.8)
+  if hit and distance >= 0.35 then return forward end
+end
+
+local function tree_shields(p, forward, target, pose)
+  for _, bounds in ipairs(pose.shield) do
+    for _, x in ipairs({bounds[1], (bounds[1] + bounds[2]) / 2, bounds[2]}) do
+      local from = tree_point(p, forward, x, bounds[3], bounds[4])
+      local hit, distance = cast(from, target, level.ray_pick_tree, 1.75)
+      if not hit or distance < 0.22 then return false end
+    end
+  end
+  return true
+end
+
+-- Зрение NPC (Feel::Vision) перемножает прозрачность поверхностей на линии от кости головы и видит, пока
+-- произведение не ниже transparency_threshold (m_stalker.ltx: 0,4, в тревоге 0,25). Ветки и кусты пропускают
+-- пули и лучи укрытия, но не взгляд: на Кордоне в шаге из-за ствола перед лицом была листва 0,2, и боец стрелял
+-- только по памяти. Старый движок без запроса прозрачности проверяется обычным лучом (листва = стена).
+local function sight_clear(a, b)
+  local d = vector():sub(b, a)
+  local length = d:magnitude()
+  if length < 0.05 then return true end
+  if not level.ray_vision_transparency then return clear(a, b) end
+  return level.ray_vision_transparency(a, d:normalize(), length) >= 0.4
+end
+
+local function tree_muzzle(p, forward, target, pose)
+  local pick = level.ray_pick_cover
+  -- Кость головы в позе огня на 0,1 м ниже глаз профиля (живой замер); годятся обе высоты.
+  local eye = tree_point(p, forward, unpack(pose.eye))
+  if not sight_clear(eye, target) or not sight_clear(point(eye, -0.1), target) then return nil end
+  local muzzle = tree_point(p, forward, unpack(pose.muzzle))
+  if clear(tree_point(p, forward, unpack(pose.bore)), muzzle, pick) and clear(muzzle, target, pick) then
+    return muzzle
+  end
+end
+
+local function tree_vertex(npc, p, exclude)
+  local vid = level.vertex_id(p)
+  if not usable(npc, vid) or (exclude and exclude[vid]) then return nil end
+  local q = utils.level_vertex_position(vid)
+  if math.abs(q.y - p.y) <= 0.42 and p:distance_to_sqr(q) <= 0.55 ^ 2 then return vid, q.y end
+end
+
+local function tree_footing(npc, p, forward, pose, r, exclude)
+  local peek = tree_point(p, forward, unpack(pose.step))
+  local peek_vid = tree_vertex(npc, peek, exclude)
+  if not peek_vid or (r and not allowed(npc, peek, r)) or not room(p, 0.36) or not room(peek, 0.36) then
+    return nil
+  end
+  local middle = tree_point(p, forward, pose.step[1] / 2, 0, pose.step[3] / 2)
+  if not tree_vertex(npc, middle, exclude) then return nil end
+  -- The two root paths are nearly straight. Sweep space for the body in both directions.
+  local pick = level.ray_pick_cover
+  for _, height in ipairs({0.28, 1.25, 1.73}) do
+    for _, offset in ipairs({-0.3, 0, 0.3}) do
+      if not clear(tree_point(p, forward, 0, height, offset), tree_point(peek, forward, 0, height, offset), pick) then
+        return nil
+      end
+    end
+  end
+  return peek, peek_vid
+end
+
+local function tree_fit(npc, p, forward, target, pose, r, exclude)
+  if not tree_shields(p, forward, target, pose) then return nil end
+  local muzzle = tree_muzzle(p, forward, target, pose)
+  if not muzzle then return nil end
+  local peek, peek_vid = tree_footing(npc, p, forward, pose, r, exclude)
+  if peek then return muzzle, peek, peek_vid end
+end
+
+local function find_tree(npc, p, focus, forward, r, exclude)
+  local target, left = point(focus, 1.2), lateral(forward, 1)
+  for _, offset in ipairs({0, -0.15, 0.15, -0.3, 0.3, -0.45, 0.45, -0.6, 0.6}) do
+    local spot = shift(p, left, offset)
+    local vid, y = tree_vertex(npc, spot, exclude)
+    if vid then
+      spot.y = y
+      if not r or allowed(npc, spot, r) then
+        for _, description in ipairs(tree_sides) do
+          local muzzle, peek, peek_vid = tree_fit(npc, spot, forward, target, tree_profiles[description], r, exclude)
+          if muzzle then
+            return {description = description, pos = spot, vid = vid, muzzle = muzzle, peek = peek, peek_vid = peek_vid}
+          end
+        end
+      end
+    end
+  end
+end
+
+-- A firing step may work even when an ordinary sight ray sees intervening foliage.
+function tree_peek(npc, vid, focus, exclude)
+  if not C.enabled or not C.dynamic or not level.ray_pick_tree then return nil end
+  local p = utils.level_vertex_position(vid)
+  if gw_squad_tactics and type(gw_squad_tactics.indoor) == "function" and gw_squad_tactics.indoor(p) then
+    return nil
+  end
+  local forward = tree_axis(p, focus)
+  if not forward or p:distance_to_sqr(focus) < 12 ^ 2 or type(npc.get_visual_name) ~= "function" or
+      not model_supported(npc) or not rifle(npc:active_item() or npc:best_weapon()) then return nil end
+  local tree = find_tree(npc, p, focus, forward, nil, exclude)
+  return tree and tree.peek_vid
+end
+
+local function low_muzzle(p, facing)
+  return vector():set(p.x + facing.x * 0.15, p.y + 1.4, p.z + facing.z * 0.15)
+end
+
+-- Calibrated to loophole_2_attack_shoot_1 OMF: barrel is offset +0.16 m to the fighter's right at y = 1.38 m.
+local function low_bore(p, facing)
+  local b = shift(shift(p, facing, 0.22), lateral(facing, -1), 0.16)
+  return point(b, 1.38)
+end
+
+local function low_aim_clear(p, facing, aim_pt, pick)
+  return clear(low_muzzle(p, facing), aim_pt, pick) and clear(low_bore(p, facing), aim_pt, pick)
+end
+
+local function low_window_clear(p, forward, focus, wall_dist)
+  local pick = level.ray_pick_cover
+  local chest, head = point(focus, 1.2), point(focus, 1.55)
+  local upper = point(p, 1.35)
+  local reach = math.max(1.1, (wall_dist or 1.1) + 0.35)
+  if not clear(upper, shift(upper, forward, reach), pick) then return false end
+  local bore = low_bore(p, forward)
+  if not clear(bore, shift(bore, forward, reach), pick) then return false end
+  local muzzle = low_muzzle(p, forward)
+  return (sight_clear(upper, chest) and clear(muzzle, chest, pick) and clear(bore, chest, pick)) or
+    (sight_clear(upper, head) and clear(muzzle, head, pick) and clear(bore, head, pick))
+end
+
+local function low_wall_distance(p, forward, height)
+  local a = point(p, height)
+  local hit, distance = cast(a, shift(a, forward, 2.1), level.ray_pick_cover)
+  if not hit or distance < 0.65 or distance > 1.8 then
+    why = not hit and "no low wall within 2.1 m" or distance < 0.65 and "low wall closer than 0.65 m" or
+      "low wall farther than 1.8 m"
+    return nil
+  end
+  return distance
+end
+
+local function low_wall(p, forward, height, width, distance)
+  distance = distance or low_wall_distance(p, forward, height)
+  if not distance then return false end
+  local side_vec = lateral(forward, 1)
+  for _, h in ipairs({0.35, height}) do
+    local fl = point(shift(p, side_vec, -width), h)
+    local fr = point(shift(p, side_vec, width), h)
+    local bl, dl = cast(fl, shift(fl, forward, 2.1), level.ray_pick_cover)
+    local br, dr = cast(fr, shift(fr, forward, 2.1), level.ray_pick_cover)
+    if not bl or not br or dl < 0.45 or dr < 0.45 or
+        math.abs((dl + dr) * 0.5 - distance) > 0.22 or
+        math.abs(dl - dr) > 2 * width * 0.95 + 0.18 then
+      why = "low wall not continuous at the sides"
+      return false
+    end
+  end
+  return true
+end
+
+local function low_block_shields(p, forward, target)
+  -- Верх коллизии головы в покое и при перезарядке до 0,80 м на проверенной модели.
+  local rest = shift(p, forward, 0.2)
+  for _, side in ipairs({0.10, 0.42}) do
+    local head = point(shift(rest, lateral(forward, 1), side), LOW_BLOCK_HEIGHT)
+    local hit, distance = cast(head, target, level.ray_pick_cover)
+    if not hit or distance > 2.1 then return false end
+  end
+  return true
+end
+
+local function low_block_position(p, forward, target, distance)
+  if not level.ray_pick_cover or not low_wall(p, forward, LOW_BLOCK_HEIGHT, 0.36, distance) or
+      not low_block_shields(p, forward, target) then
+    return nil
+  end
+  -- Ступни и входная анимация уходят назад примерно на метр.
+  local left = lateral(forward, 1)
+  for _, side in ipairs({-0.25, 0.25}) do
+    for _, height in ipairs({0.22, 0.95, 1.55}) do
+      local from = point(shift(p, left, side), height)
+      if not clear(from, shift(from, forward, -1.2)) then return nil end
+    end
+  end
+  local reach = math.max(1.1, (distance or 1.1) + 0.35)
+  local eye = point(p, 1.08)
+  if not clear(eye, shift(eye, forward, reach), level.ray_pick_cover) or not sight_clear(eye, target) then
+    return nil
+  end
+  local bore = point(shift(p, left, -0.16), 0.99)
+  local muzzle = shift(bore, forward, 0.74)
+  if clear(bore, muzzle) and clear(muzzle, target) then return muzzle end
+end
+
+-- Угол годится, пока из позы огня врага видно, а из позы покоя - нет.
+local function corner_lines(spot, sign, facing, target)
+  local pick = level.ray_pick_cover
+  local idle = shift(spot, lateral(facing, sign), -CORNER.back)
+  local fwd = axis(spot, target)
+  local out = fwd and point(shift(spot, lateral(fwd, sign), 0.35), 1.45)
+  return sight_clear(point(spot, 1.5), target) and sight_clear(point(spot, 1.35), target) and
+    clear(point(spot, 1.45), target, pick) and
+    (not out or clear(out, shift(out, fwd, 2.5), pick)) and
+    cast(point(idle, 1.5), target, pick)
+end
+
+-- Укрытие у самого тела: камыш/стена в двадцати метрах не превращается в боевой пост.
+-- Возвращает: описание, центр сектора огня, точку дула для проверки линии, точку укрытия (у угла она сдвигается
+-- от вершины отряда к краю стены) и лицо бойца.
+function geometry(p, focus, kind)
+  local forward = axis(p, focus)
+  if not forward then return nil end
+  local target = point(focus, 1.2)
+  if kind == "window" or kind == "open" then
+    local window = kind == "window"
+    local room_p
+    local function has_room_p()
+      if room_p == nil then room_p = room(p, nil, forward) end
+      return room_p
+    end
+    local wd = window and low_wall_distance(p, forward, 0.88)
+    if wd and low_wall(p, forward, 0.88, 0.4, wd) then
+      if low_window_clear(p, forward, focus, wd) then
+        if has_room_p() then
+          return "gw_tactical_low", forward, low_muzzle(p, forward), p, forward
+        end
+        why = "no room for the body"
+        return nil
+      end
+      -- Try a quarter-metre lateral shift to center the right-hand barrel in a narrow window opening.
+      local left = lateral(forward, 1)
+      for _, offset in ipairs({-0.25, 0.25}) do
+        local spot = shift(p, left, offset)
+        local facing = axis(spot, focus)
+        local swd = facing and low_wall_distance(spot, facing, 0.88)
+        if swd and low_wall(spot, facing, 0.88, 0.4, swd) and
+            low_window_clear(spot, facing, focus, swd) and has_room_p() and room(spot, nil, facing) then
+          return "gw_tactical_low", facing, low_muzzle(spot, facing), spot, facing
+        end
+      end
+      why = "no line over the wall"
+    end
+    local reason = why
+    local distance = level.ray_pick_cover and low_wall_distance(p, forward, LOW_BLOCK_HEIGHT)
+    if distance then
+      local muzzle = low_block_position(p, forward, target, distance)
+      if muzzle and has_room_p() then return LOW_BLOCK, forward, muzzle, p, forward end
+      -- Сместиться вдоль плиты на четверть метра, если её край оставляет голову открытой.
+      local left = lateral(forward, 1)
+      for _, offset in ipairs({-0.25, 0.25}) do
+        local spot = shift(p, left, offset)
+        local facing = axis(spot, focus)
+        local shifted_muzzle = facing and low_block_position(spot, facing, target)
+        if shifted_muzzle and (not window or has_room_p()) and room(spot, nil, facing) then
+          return LOW_BLOCK, facing, shifted_muzzle, spot, facing
+        end
+      end
+    end
+    why = reason
+    return nil
+  end
+  if kind == "corner" then
+    -- Вершина отряда "угол" закрыта и стоя. Ищем край стены в сторону, откуда в шаге видно врага.
+    local blocked, wall = cast(point(p, 1.5), target, level.ray_pick_cover)
+    if not blocked or wall < CORNER.wall_min or wall > 2.5 then
+      why = not blocked and "corner vertex not hidden" or "hiding wall not 0.4-2.5 m away"
+      return nil
+    end
+    why = "no wall edge within 1.2 m"
+    for _, sign in ipairs({1, -1}) do
+      local side, spot = lateral(forward, sign), nil
+      for t = CORNER.step, CORNER.reach + 0.01, CORNER.step do
+        local q = shift(p, side, t)
+        if not clear(point(p, 1.0), point(q, 1.0)) or not clear(point(p, 1.6), point(q, 1.6)) then break end
+        if sight_clear(point(q, 1.5), target) and sight_clear(point(q, 1.35), target) then spot = q; break end
+      end
+      local direction = spot and axis(spot, focus)
+      if direction then
+        why = "no room or no wall to face at the edge"
+        local room_spot
+        for _, angle in ipairs(CORNER.turns) do
+          -- Лицо к стене: направление на врага, повёрнутое к стороне стены.
+          local facing = turn(direction, -sign * angle)
+          local idle = shift(spot, lateral(facing, sign), -CORNER.back)
+          local hit, d = cast(point(idle, 1.5), point(shift(idle, facing, CORNER.wall_max + 0.1), 1.5), level.ray_pick_cover)
+          if hit and d >= CORNER.wall_min and d <= CORNER.wall_max and corner_lines(spot, sign, facing, target) then
+            if room_spot == nil then room_spot = room(spot, CORNER.room, direction) end
+            if room_spot then
+              return sign == 1 and "gw_tactical_corner" or "gw_tactical_corner_right",
+                turn(facing, sign * CORNER.offset), point(spot, 1.45), spot, facing
+            end
+            break
+          end
+        end
+      end
+    end
+  end
+end
+
+local function client(name, id, here)
+  local se = se_smart_cover and se_smart_cover.registered_smartcovers[name]
+  if not se or se.__gw_released or (id and se.id ~= id) or (here and not on_level(se, here)) then return nil end
+  local obj = level.object_by_id(se.id)
+  if not obj or obj:name() ~= name then return nil end
+  return se, obj
+end
+
+local function refresh_occupied(tg)
+  if tg < next_occupied then return end
+  next_occupied, occupied = tg + 500, {}
+  each_stalker(function(id, npc)
+    if fighter(npc) and type(npc.get_dest_smart_cover_name) == "function" then
+      local name = npc:get_dest_smart_cover_name()
+      if name and name ~= "" then occupied[name] = id end
+    end
+  end)
+end
+
+local function index(tg, here)
+  if not here or (index_level == here and tg < next_index) then return end
+  next_index, catalog, index_level = tg + 2000, {}, here
+  for name, se in pairs(se_smart_cover and se_smart_cover.registered_smartcovers or {}) do
+    if not se.__gw_released and type(se.description) == "function" and on_level(se, here) then
+      local own = se:section_name() == "gw_tactical_smart_cover"
+      if own and not pool[name] then pool[name] = {id = se.id, last = tg, level = here} end
+      -- Свои укрытия из прошлых запусков (в том числе со старым зеркальным поворотом) не переиспользуются.
+      if own and fresh[name] and level.object_by_id(se.id) then
+        local description = se:description()
+        if profiles[description] then
+          catalog[#catalog + 1] = {name = name, id = se.id, description = description,
+            pos = vector():set(se.position), vid = se.m_level_vertex_id, level = here,
+            facing = facing_of(se.angle and se.angle.y or 0, description)}
+        end
+      elseif not own and level.object_by_id(se.id) then
+        local description = se:description()
+        if description == "combat_front" or description == "combat_prone" then
+          catalog[#catalog + 1] = {name = name, id = se.id, description = description, authored = true,
+            pos = vector():set(se.position), vid = se.m_level_vertex_id, level = here,
+            facing = facing_of(se.angle and se.angle.y or 0, "gw_tactical_low")}
+        end
+      end
+    end
+  end
+  table.sort(catalog, function(a, b) return a.id < b.id end)
+end
+
+-- Подходит ли уже стоящее укрытие нынешнему врагу: центр сектора огня, точка дула и лицо бойца.
+-- Сектор проверяется и здесь, по известному повороту объекта, а не только движковым in_loophole_fov.
+local function fits(item, focus, kind, npc, r, hole)
+  local direction = axis(item.pos, focus)
+  if not direction then return nil end
+  if item.authored then
+    if item.pos:distance_to_sqr(focus) < 10.5 ^ 2 then return nil end
+    local center, muzzle = item.facing, point(item.pos, item.description == "combat_prone" and 0.65 or 1.45)
+    local hfov = hole and hole.fov_direction
+    if hfov then
+      if hfov.z < -0.3 then
+        center = turn(item.facing, 35)
+        muzzle = shift(muzzle, lateral(item.facing, 1), 0.75)
+      elseif hfov.z > 0.3 then
+        center = turn(item.facing, -35)
+        muzzle = shift(muzzle, lateral(item.facing, -1), 0.75)
+      end
+    end
+    if direction.x * center.x + direction.z * center.z < 0.70 then return nil end
+    if clear(muzzle, point(focus, 1.2), level.ray_pick_cover) then return center, muzzle, item.facing end
+    return nil
+  end
+  local tree = tree_profiles[item.description]
+  if tree then
+    if not level.ray_pick_tree or direction.x * item.facing.x + direction.z * item.facing.z < CORNER.min_dot then
+      return nil
+    end
+    local muzzle, peek, peek_vid = tree_fit(npc, item.pos, item.facing, point(focus, 1.2), tree, r)
+    if muzzle then return item.facing, muzzle, item.facing, peek, peek_vid end
+  elseif kind == "window" and item.description == "gw_tactical_low" then
+    if direction.x * item.facing.x + direction.z * item.facing.z >= 0.77 and
+        geometry(item.pos, focus, "window") == "gw_tactical_low" then
+      local muzzle = low_muzzle(item.pos, item.facing)
+      if low_aim_clear(item.pos, item.facing, point(focus, 1.2), level.ray_pick_cover) or
+          low_aim_clear(item.pos, item.facing, point(focus, 1.55), level.ray_pick_cover) then
+        return item.facing, muzzle, item.facing
+      end
+    end
+  elseif (kind == "window" or kind == "open") and item.description == LOW_BLOCK then
+    if direction.x * item.facing.x + direction.z * item.facing.z >= CORNER.min_dot then
+      local muzzle = low_block_position(item.pos, item.facing, point(focus, 1.2))
+      if muzzle then return item.facing, muzzle, item.facing end
+    end
+  elseif kind == "corner" and corner_side[item.description] then
+    local sign = corner_side[item.description]
+    local center = turn(item.facing, sign * CORNER.offset)
+    if direction.x * center.x + direction.z * center.z >= CORNER.min_dot and
+        corner_lines(item.pos, sign, item.facing, point(focus, 1.2)) then
+      return center, point(item.pos, 1.45), item.facing
+    end
+  end
+end
+
+local function cover_destination(npc)
+  if type(npc.get_dest_smart_cover_name) ~= "function" then return nil end
+  local name = npc:get_dest_smart_cover_name()
+  if name and name ~= "" then return name end
+end
+
+function owns(id) return units[id] ~= nil end
+
+local function keep_dot(u)
+  if u.authored then return 0.65 end
+  if corner_side[u.description] then return 0.76 end
+  if tree_profiles[u.description] or u.description == LOW_BLOCK then return 0.73 end
+  return 0.71
+end
+
+local function in_native_sector(npc, u, pos)
+  if not pos then return true end
+  if u.arrived and npc:in_smart_cover() and type(npc.in_current_loophole_fov) == "function" then
+    if not npc:in_current_loophole_fov(pos) then return false end
+    if type(npc.in_current_loophole_range) == "function" and not npc:in_current_loophole_range(pos) then
+      return false
+    end
+    return true
+  end
+  if client(u.name, u.id, u.level) and type(npc.in_loophole_fov) == "function" then
+    if not npc:in_loophole_fov(u.name, u.loophole, pos) then return false end
+    if type(npc.in_loophole_range) == "function" and not npc:in_loophole_range(u.name, u.loophole, pos) then
+      return false
+    end
+  end
+  return true
+end
+
+function holds(npc, enemy, focus, tg)
+  local u = units[npc:id()]
+  if not u or u.exiting or not u.forward then return false end
+  if (u.entered and cover_destination(npc) ~= u.name) or current_level(npc) ~= u.level then return false end
+  local w = npc:active_item()
+  local reloading = w and IsWeapon(w) and w:get_state() == 14
+  local active_fire = u.logged_fire and (tg - u.last_round < 10000 or (reloading and tg - u.last_round < 14000))
+  if u.role == "cover" and u.arrived then
+    local dwell = active_fire and (C.assault_fire_dwell_ms or 16000) or (C.assault_dwell_ms or 6000)
+    if u.storm_push then
+      dwell = math.min(dwell, (living(enemy) and npc:see(enemy) and active_fire) and 7000 or 3500)
+    end
+    if tg - u.arrived >= dwell then return false end
+  end
+  local timely = (not u.arrived and tg - (u.request_at or u.started) <= (u.entry_ms or C.entry_ms)) or
+    (u.arrived and tg - u.arrived < math.max(9000, C.stall_ms + 4000)) or
+    (u.logged_fire and (tg - u.last_round < 12000 or (reloading and tg - u.last_round < 16000)))
+  if not timely then return false end
+  if not focus then return u.enemy == (enemy and enemy:id()) end
+  local is_in_h = gw_squad_tactics and gw_squad_tactics.indoor and gw_squad_tactics.indoor(npc:position()) or false
+  local min_d2 = is_in_h and 9 ^ 2 or 12 ^ 2
+  if u.pos and u.pos:distance_to_sqr(focus) < min_d2 then return false end
+  if u.muzzle and muzzle_target then
+    local mt, _, enemy_cov = muzzle_target(u, focus)
+    if not mt and not (enemy_cov and (u.logged_fire or u.seen_at)) then return false end
+  end
+  local dir = u.pos and axis(u.pos, focus)
+  local dot = dir and (dir.x * u.forward.x + dir.z * u.forward.z) or -1
+  local sec_hold = (u.pos and u.pos:distance_to_sqr(focus) < 14 ^ 2) and 0 or 350
+  local native_ok = not u.entered or in_native_sector(npc, u, focus) or
+    in_native_sector(npc, u, point(focus, 1.2)) or in_native_sector(npc, u, point(focus, 1.55))
+  if not native_ok then
+    if u.logged_fire and dot > 0.1 and sec_hold > 0 then
+      u.sector_out_at = u.sector_out_at or tg
+      if tg - u.sector_out_at < sec_hold then return true end
+    end
+    return false
+  end
+  if u.enemy == (enemy and enemy:id()) and u.focus and u.focus:distance_to_sqr(focus) < 25 then return true end
+  if dir ~= nil and dot >= keep_dot(u) then return true end
+  if u.logged_fire and dot > 0.1 and sec_hold > 0 then
+    u.sector_out_at = u.sector_out_at or tg
+    if tg - u.sector_out_at < sec_hold then return true end
+  end
+  return false
+end
+
+-- A foreign scheme owns the NPC immediately, but it may have changed only
+-- the target while native current cover still points at ours. Keep a separate
+-- object-lifetime guard without retaining coordinator ownership or a claim.
+local function guard_detached(u, id)
+  local guard = detached[u.name]
+  if not guard or guard.id ~= u.id then
+    guard = {id = u.id, holders = {}}
+    detached[u.name] = guard
+  end
+  guard.holders[id] = true
+  detached_npcs[id] = detached_npcs[id] or {}
+  detached_npcs[id][u.name] = true
+end
+
+local function clear_detached(id)
+  local names = detached_npcs[id]
+  if not names then return end
+  for name in pairs(names) do
+    local guard = detached[name]
+    if guard then
+      guard.holders[id] = nil
+      if not next(guard.holders) then detached[name] = nil end
+    end
+  end
+  detached_npcs[id] = nil
+end
+
+local function unclaim(id, tg)
+  local u = units[id]
+  if not u then return end
+  if claims[u.name] == id then claims[u.name] = nil end
+  if pool[u.name] then pool[u.name].last = tg end
+  units[id] = nil
+end
+
+function release(npc, tg, bad, reason)
+  local id, u = npc:id(), units[npc:id()]
+  if not u then return end
+  tg = tg or time_global()
+  local storage = db.storage[id]
+  local destination = cover_destination(npc)
+  local owns_goal = destination == u.name or not destination and
+    (not u.entered or storage and storage.smartcover == u.storage)
+  -- Detect takeover before setting exiting: a previous descriptor restored by
+  -- our own earlier release must not be mistaken for a foreign scheme.
+  local foreign_goal = (destination and destination ~= u.name) or (not u.exiting and not owns_goal)
+  if bad and (type(bad) ~= "number" or bad > 0) then
+    local ban_ms = type(bad) == "number" and bad or 30000
+    failed[id] = {name = u.name, until_at = tg + ban_ms, pos = u.pos and vector():set(u.pos), level = u.level}
+  end
+  if not u.exiting then
+    u.exiting, u.exit_at = true, tg
+    if living(npc) and u.entered and owns_goal then
+      if npc:in_smart_cover() then npc:set_smart_cover_target_idle() end
+      npc:set_dest_smart_cover()
+      npc:set_dest_loophole()
+      npc:use_smart_covers_only(false)
+      npc:set_smart_cover_target_selector()
+      npc:set_smart_cover_target()
+    end
+    if u.entered and storage and storage.smartcover == u.storage then
+      storage.smartcover = u.previous_storage
+      if owns_goal and living(npc) and storage.state_mgr and storage.state_mgr.target_state == "smartcover" then
+        state_mgr.set_state(npc, "idle", nil, nil, nil, {fast_set = true})
+      end
+    end
+    log("%s: leaves %s (%s)", npc:name(), u.name, reason or "scheme released")
+  end
+  -- Clearing our destination also restores the previous Lua storage. On the
+  -- next release call that restored storage no longer identifies our cover;
+  -- it must not make an ongoing native exit look like a foreign takeover.
+  -- A foreign scheme also may have cleared the destination before takeover.
+  local native_active = npc:in_smart_cover()
+  if foreign_goal and native_active then guard_detached(u, id) end
+  if not native_active or foreign_goal then unclaim(id, tg) end
+end
+
+function maintain_npc(npc, tg)
+  if not fighter(npc) then return end
+  local id, u = npc:id(), units[npc:id()]
+  if detached_npcs[id] and not npc:in_smart_cover() then clear_detached(id) end
+  if not u and not recovered[id] then
+    recovered[id] = true
+    if type(npc.get_dest_smart_cover_name) == "function" then
+      local name = npc:get_dest_smart_cover_name()
+      local se = name and se_smart_cover and se_smart_cover.registered_smartcovers[name]
+      if se and not se.__gw_released and se:section_name() == "gw_tactical_smart_cover" then
+        -- В сохранении нативный cover мог остаться, а временной Lua-контроллер начинается заново.
+        local storage = db.storage[id]
+        units[id] = {name = name, id = se.id, entered = true, storage = storage and storage.smartcover, touched = tg}
+        claims[name] = id
+        release(npc, tg)
+        u = units[id]
+      end
+    end
+  end
+  if not u then return end
+  local destination = cover_destination(npc)
+  if destination and destination ~= u.name then
+    release(npc, tg, false, "another scheme took the cover destination")
+    return
+  end
+  -- Diagnostic only: a native exit may legitimately take several seconds.
+  -- Do not drop the claim or delete the cover while the engine still uses it.
+  if u.exiting and not u.exit_warned and tg - u.exit_at >= 8000 and npc:in_smart_cover() then
+    u.exit_warned = true
+    log("%s: native cover exit still pending after %s ms at %s", npc:name(), tg - u.exit_at, u.name)
+  end
+  -- xr_wounded ждёт выхода из SmartCover; малый HP освобождает укрытие до флага лежащего раненого.
+  if not living(npc) or npc.health * 100 <= (C.wounded_hp or 30) or IsWounded(npc) then
+    release(npc, tg, false, "wounded health"); return
+  end
+  if u.exiting then
+    if not npc:in_smart_cover() then unclaim(npc:id(), tg) end
+  elseif tg - u.touched > (u.arrived and 2500 or 1500) then
+    local pending_until = not u.arrived and (u.request_at and u.request_at + (u.entry_ms or C.entry_ms) or u.started + 3000) or 0
+    if tg > pending_until then release(npc, tg) end
+  end
+end
+
+function forget(id, destroyed)
+  local st = db.storage[id]
+  local npc = st and st.object
+  -- Death can precede native destruction. Only drop the guard when there is
+  -- no remaining native mode, or the explicit net-destroy callback arrived.
+  local exited = fighter(npc) and not npc:in_smart_cover()
+  if destroyed or exited then
+    clear_detached(id)
+  elseif units[id] then
+    -- Death may precede net-destroy even if no foreign scheme took over.
+    guard_detached(units[id], id)
+  end
+  -- Не освобождаем сам cover, пока нативный планировщик погибшего/исчезающего NPC может хранить его адрес.
+  unclaim(id, time_global())
+  failed[id], recovered[id], reentry_until[id] = nil, nil, nil
+end
+
+-- Свободное своё укрытие освобождается: без владельца, без нативного жильца и без выходящего из него бойца рядом.
+local function retire(name, here)
+  local item, se = pool[name], se_smart_cover and se_smart_cover.registered_smartcovers[name]
+  if not item or not se or se.id ~= item.id or se.__gw_released or item.level ~= here or claims[name] or occupied[name] or
+      (detached[name] and detached[name].id == item.id) then
+    return false
+  end
+  -- Текущий cover может сохраняться ещё несколько кадров после очистки dest при выходе.
+  local busy = false
+  each_stalker(function(_, npc)
+    if fighter(npc) and current_level(npc) == here and npc:in_smart_cover() and
+        npc:position():distance_to_sqr(se.position) < 9 then
+      busy = true
+      return true
+    end
+  end)
+  if busy then return false end
+  alife():release(se, true)
+  pool[name], fresh[name], next_index = nil, nil, 0
+  log("releases %s", name)
+  return true
+end
+
+function maintain()
+  local tg = time_global()
+  if tg < next_gc or not alife() then return end
+  local here = current_level()
+  if not here then return end
+  next_gc = tg + 5000
+  index(tg, here); refresh_occupied(tg)
+  for k, until_tg in pairs(seat_miss) do
+    if tg >= until_tg then seat_miss[k] = nil end
+  end
+  for id, cd in pairs(reentry_until) do
+    if tg >= cd.until_at or (cd.level and here and cd.level ~= here) then
+      reentry_until[id] = nil
+    end
+  end
+  for name, item in pairs(pool) do
+    local se = se_smart_cover and se_smart_cover.registered_smartcovers[name]
+    if not se or se.id ~= item.id or se.__gw_released then
+      pool[name], fresh[name] = nil, nil
+    elseif item.level == here and (not fresh[name] or tg - item.last > 30000) then
+      retire(name, here)
+    end
+  end
+end
+
+function reset()
+  -- Lua reinitialization does not prove a live native pointer has gone away.
+  -- Transfer existing occupants to detached lifetime guards before clearing
+  -- controller ownership; native exit or net-destroy releases them later.
+  for id, u in pairs(units) do
+    local st = db.storage[id]
+    local npc = st and st.object
+    if fighter(npc) and npc:in_smart_cover() then guard_detached(u, id) end
+  end
+  units, claims, pool, failed, catalog, occupied, recovered, fresh = {}, {}, {}, {}, {}, {}, {}, {}
+  seat_miss, reentry_until = {}, {}
+  next_index, next_occupied, next_gc, next_spawn = 0, 0, 0, 0
+  C.sel_frame, C.sel_count, C.near_count = nil, nil, nil
+  index_level = nil
+  RegisterScriptCallback("actor_on_update", maintain)
+end
+
+-- Собственный пакет соответствует CSE_SmartCover::STATE_Write + se_smart_cover::STATE_Write.
+-- Общий старый parse_se_smart_cover в моде не вычитывает last_description: его здесь не используем.
+local function spawn(npc, p, vid, description, facing, center, muzzle, tg, here)
+  if not C.dynamic or tg < next_spawn then return nil end
+  -- Локальные вершины и лимит относятся к текущей карте. Сохранённые объекты другой карты её не занимают.
+  local count = 0; for _, item in pairs(pool) do if item.level == here then count = count + 1 end end
+  if count >= C.max_pool then return nil end
+  next_spawn = tg + 500
+  local se = alife():create("gw_tactical_smart_cover", p, vid, npc:game_vertex_id())
+  if not se then return nil end
+  local name = se:name()
+  pool[name] = {id = se.id, last = tg, level = here}
+  se.last_description = description
+  local packet = net_packet()
+  packet:w_begin(0); se:STATE_Write(packet); packet:r_seek(2)
+  local data = {}
+  stpk_utils.parse_cse_alife_object_properties_packet(data, packet)
+  data.description, data.last_description = description, description
+  data.unk2_f32, data.enter_min_enemy_distance, data.exit_min_enemy_distance = 0, 0, 0
+  data.is_combat_cover, data.can_fire = 0, 1
+  data.shapes = {{shtype = 0, offset = vector():set(0, 1, 0), radius = 0.5}}
+  data.loopholes = {fire = true}
+  data.custom_data = "[gw_tactical_cover]\nversion = 2\n"
+  packet:w_begin(0)
+  stpk_utils.fill_cse_alife_object_properties_packet(data, packet)
+  stpk_utils.fill_cse_shape_properties_packet(data, packet)
+  stpk_utils.fill_cse_smart_cover_properties_packet(data, packet)
+  stpk_utils.fill_se_smart_cover_properties_packet(data, packet)
+  local size = packet:w_tell(); packet:r_seek(2); se:STATE_Read(packet, size)
+  se.angle = vector():set(0, heading(facing, description), 0)
+  se:set_available_loopholes(se.loopholes)
+  alife():set_switch_online(se.id, true)
+  alife():set_switch_offline(se.id, false)
+  fresh[name], next_index = true, 0
+  log("%s: creates %s at %s", npc:name(), description, vid)
+  return {name = name, id = se.id, pos = vector():set(p), vid = vid, description = description,
+    loophole = "fire", forward = vector():set(center), facing = vector():set(facing), muzzle = muzzle, level = here}
+end
+
+-- Some tactical windows were scored several metres behind the actual
+-- wall. Try one short step on the same floor, then validate the whole pose.
+local function closer_window(npc, p, vid, focus, r)
+  local direction = level.ray_pick_cover and axis(p, focus)
+  if not direction then return nil end
+  local from = point(p, 0.95)
+  local blocked, distance = cast(from, shift(from, direction, 3.8), level.ray_pick_cover)
+  if not blocked or distance <= 1.8 then return nil end
+  local candidate = level.vertex_in_direction(vid, direction, distance - 1.1)
+  if candidate == vid or not usable(npc, candidate) then return nil end
+  local q = utils.level_vertex_position(candidate)
+  if math.abs(q.y - p.y) > 0.25 or q:distance_to_sqr(p) > 2.8 ^ 2 or not allowed(npc, q, r) then return nil end
+  return geometry(q, focus, "window")
+end
+
+-- 2026-11-14: место для позы рядом с постом. Пост отряда выбран по лучам на рост и пояс: преграда может стоять в
+-- пяти метрах впереди, а анимированной позе нужна стена в 0,65-1,8 м перед телом или край стены в шаге сбоку.
+-- Журнал 13 ноября: 7 входов в укрытие на 383 отказа, из них 172 - "no low wall within 2.1 m" и 40 - "hiding wall
+-- not 0.4-2.5 m away". Теперь, когда сама вершина поста не годится: 1) к преграде впереди (не дальше seat_reach)
+-- боец подходит на метр; 2) проверяются соседние клетки впереди и по сторонам (0,7 и 1,4 м) - и как низкая стена,
+-- и как угол. Место - на том же полу, достижимо по прямой, в границах поста (allowed), полная проверка позы та же
+-- (geometry). Неудачный поиск для вершины и направления на врага запоминается на 20 с.
+local function seat_near(npc, p, vid, focus, r, kind, tg)
+  if not (C.dynamic and (C.seat_reach or 0) > 0 and level.ray_pick_cover) then return nil end
+  local forward = axis(p, focus)
+  if not forward then return nil end
+  local key = vid * 8 + math.floor((math.atan2(forward.z, forward.x) + math.pi) / (math.pi / 4)) % 8
+  if seat_miss[key] and tg < seat_miss[key] then return nil end
+  local dev = type(device) == "function" and device() or nil
+  local fr = dev and dev.frame or nil
+  if fr then
+    if C.sel_frame ~= fr then C.sel_frame, C.sel_count, C.near_count = fr, 0, 0 end
+    if (C.near_count or 0) >= 1 then
+      why = "seat_near frame budget"
+      return nil
+    end
+    C.near_count = (C.near_count or 0) + 1
+  end
+  local function try(candidate, pose)
+    if not candidate or candidate == vid or candidate >= MAX_U32_TYPE_SIZE or not usable(npc, candidate) then return nil end
+    local q = utils.level_vertex_position(candidate)
+    local gap = q:distance_to(p)
+    if gap < 0.3 or gap > C.seat_reach or math.abs(q.y - p.y) > 0.25 + 0.08 * gap or not allowed(npc, q, r) then return nil end
+    return geometry(q, focus, pose)
+  end
+  local from = point(p, kind == "window" and 0.95 or 1.5)
+  local blocked, distance = cast(from, shift(from, forward, C.seat_reach + 1.1), level.ray_pick_cover)
+  if blocked and distance > (kind == "window" and 1.8 or 2.5) then
+    -- у низкой стены сидят в метре от неё, к углу прислоняются: до стены 0,4-1,1 м
+    local description, center, muzzle, spot, facing =
+      try(level.vertex_in_direction(vid, forward, distance - (kind == "window" and 1.1 or 0.75)), kind)
+    if description then return description, center, muzzle, spot, facing end
+  end
+  local poses = kind == "window" and {"window", "corner"} or {"corner", "window"}
+  local tried = {}
+  for _, step in ipairs({0.7, 1.4}) do
+    for _, angle in ipairs({0, 45, -45, 90, -90}) do
+      local candidate = level.vertex_in_direction(vid, turn(forward, angle), step)
+      if candidate and not tried[candidate] then
+        tried[candidate] = true
+        for _, pose in ipairs(poses) do
+          local description, center, muzzle, spot, facing = try(candidate, pose)
+          if description then return description, center, muzzle, spot, facing end
+        end
+        if level.ray_pick_tree and candidate ~= vid and candidate < MAX_U32_TYPE_SIZE and usable(npc, candidate) then
+          local q = utils.level_vertex_position(candidate)
+          local gap = q:distance_to(p)
+          if gap >= 0.3 and gap <= C.seat_reach and math.abs(q.y - p.y) <= 0.25 + 0.08 * gap and
+              allowed(npc, q, r) and q:distance_to_sqr(focus) >= 12 ^ 2 then
+            local tf = tree_axis(q, focus)
+            local tree = tf and find_tree(npc, q, focus, tf, r)
+            if tree then
+              return tree.description, tf, tree.muzzle, tree.pos, tf, tree
+            end
+          end
+        end
+      end
+    end
+  end
+  seat_miss[key] = tg + 20000
+  return nil
+end
+
+local function select(npc, r, focus, options, tg)
+  local here = current_level(npc)
+  if not here then return nil end
+  local p = utils.level_vertex_position(options.vid)
+  local at_post = p:distance_to_sqr(npc:position()) <= 4 and allowed(npc, p, r) and usable(npc, options.vid)
+  local description, center, muzzle, spot, facing, tree_forward
+  if options.kind == "open" and at_post then
+    -- A block too low for the ordinary crouch can still shield the seated pose.
+    description, center, muzzle, spot, facing = geometry(p, focus, options.kind)
+    if not description then
+      tree_forward = C.dynamic and tree_axis(p, focus)
+    end
+  end
+  refresh_occupied(tg); index(tg, here)
+  local id, best, score = npc:id(), nil, nil
+  local ban = failed[id] and failed[id].level == here and tg < failed[id].until_at and failed[id] or nil
+  for _, item in ipairs(catalog) do
+    if not (ban and ban.name == item.name) and not claims[item.name] and not occupied[item.name] and
+        not (detached[item.name] and detached[item.name].id == item.id) and
+        item.pos:distance_to_sqr(npc:position()) <= C.radius ^ 2 and allowed(npc, item.pos, r) and usable(npc, item.vid) then
+      local se = client(item.name, item.id, here)
+      local description = smart_covers.descriptions[item.description]
+      for _, hole in ipairs(description and description.loopholes or {}) do
+        local available = se and se.loopholes and se.loopholes[hole.id]
+        if (available == true or available == 1) and npc:in_loophole_fov(item.name, hole.id, focus) and
+            npc:in_loophole_range(item.name, hole.id, focus) then
+          local center, muzzle, facing, peek, peek_vid = fits(item, focus, options.kind, npc, r, hole)
+          if center and entry_reachable(npc, item.pos, item.vid) then
+            local value = item.pos:distance_to_sqr(npc:position())
+            if not score or value < score then
+              best = {name = item.name, id = item.id, pos = item.pos, vid = item.vid, description = item.description,
+                authored = item.authored, loophole = hole.id, forward = center, facing = facing, muzzle = muzzle,
+                level = here, peek = peek, peek_vid = peek_vid}; score = value
+            end
+          end
+        end
+      end
+    end
+  end
+  if best then return best end
+  if not at_post then
+    why = "fighter not at his vertex"; return nil
+  end
+  if options.kind == "open" and not description and not tree_forward then
+    return nil
+  end
+  if options.kind == "window" then
+    description, center, muzzle, spot, facing = geometry(p, focus, "window")
+    if not description and C.dynamic then
+      description, center, muzzle, spot, facing = closer_window(npc, p, options.vid, focus, r)
+    end
+  end
+  tree_forward = tree_forward or (not description and C.dynamic and tree_axis(p, focus))
+  local tree
+  local vid = options.vid
+  if tree_forward then
+    tree = find_tree(npc, p, focus, tree_forward, r)
+    if not tree and options.kind ~= "corner" then why = "trunk has no protected firing step"; return nil end
+  end
+  if tree then
+    description, muzzle, spot, vid = tree.description, tree.muzzle, tree.pos, tree.vid
+    center, facing = tree_forward, tree_forward
+  elseif options.kind == "corner" then
+    -- Ствол без защищённого шага всё ещё может быть краем обычного угла (так было до профилей стволов).
+    description, center, muzzle, spot, facing = geometry(p, focus, "corner")
+  end
+  if not description and not tree and (options.kind == "window" or options.kind == "corner") then
+    local reason = why
+    local near_tree
+    description, center, muzzle, spot, facing, near_tree = seat_near(npc, p, options.vid, focus, r, options.kind, tg)
+    if near_tree then
+      tree, vid = near_tree, near_tree.vid
+    elseif not description then
+      if why ~= "seat_near frame budget" then why = reason end
+    end
+  end
+  if not description then return nil end
+  -- Только по ссылке: у движкового vector нет оператора ==, сравнение двух разных векторов через ~= — фатальная
+  -- ошибка Lua «No such operator defined» (вылет 2026-11-06 на первом же угловом укрытии).
+  if not tree and not rawequal(spot, p) then
+    -- Точная поза у края стены/плиты может оказаться на соседней вершине.
+    vid = level.vertex_id(spot)
+    if not allowed(npc, spot, r) or not usable(npc, vid) then why = "edge vertex unusable"; return nil end
+    local y = utils.level_vertex_position(vid).y
+    if y ~= spot.y then
+      if (description == LOW_BLOCK or description == "gw_tactical_low") and math.abs(y - spot.y) > 0.25 then return nil end
+      spot = vector():set(spot.x, y, spot.z)
+      if description == LOW_BLOCK then
+        muzzle = low_block_position(spot, facing, point(focus, 1.2))
+        if not muzzle or not room(spot) or not allowed(npc, spot, r) then return nil end
+      elseif description == "gw_tactical_low" then
+        muzzle = low_muzzle(spot, facing)
+        if not low_window_clear(spot, facing, focus) or not room(spot, nil, facing) or not allowed(npc, spot, r) then
+          return nil
+        end
+      end
+    end
+  end
+  local dx, dy3, dz = focus.x - spot.x, focus.y - spot.y, focus.z - spot.z
+  local len3 = math.sqrt(dx * dx + dy3 * dy3 + dz * dz)
+  if len3 > 0.1 then
+    local half_deg = (corner_side[description] and 40) or ((tree or description == LOW_BLOCK) and 43) or 44
+    if (dx * center.x + dz * center.z) / len3 < math.cos(math.rad(half_deg)) then
+      why = "target outside 3D loophole cone"
+      return nil
+    end
+  end
+  local clear_tgt
+  if description == "gw_tactical_low" then
+    clear_tgt = true
+  else
+    clear_tgt = clear(muzzle, point(focus, 1.2), level.ray_pick_cover) or
+      clear(muzzle, point(focus, 1.55), level.ray_pick_cover)
+  end
+  if not entry_reachable(npc, spot, vid) or not clear_tgt then
+    why = "entry or firing line blocked"
+    return nil
+  end
+  -- Неудачное место не повторяется полминуты, даже новым объектом.
+  if ban and ban.pos and ban.pos:distance_to_sqr(spot) < 4 then why = "recently failed here"; return nil end
+  -- Не создавать дубликаты у того же места. Своё свободное укрытие, которое больше не подходит этому врагу (или
+  -- осталось от прошлого запуска), уступает место: следующая попытка через 3 с поставит верно повёрнутое.
+  for k, until_tg in pairs(seat_miss) do
+    if tg >= until_tg then seat_miss[k] = nil end
+  end
+  for name, item in pairs(pool) do
+    local se = se_smart_cover.registered_smartcovers[name]
+    if se and item.level == here and se.position:distance_to_sqr(spot) < 4 then
+      retire(name, here)
+      why = "an old cover object is being replaced"
+      return nil
+    end
+  end
+  -- se_smart_cover индексирует объекты по вершине; не перезаписывать таким объектом карту/сюжет.
+  for _, se in pairs(se_smart_cover.registered_smartcovers) do
+    if not se.__gw_released and on_level(se, here) and se.m_level_vertex_id == vid then
+      why = "another cover on this vertex"; return nil
+    end
+  end
+  why = "pool full or spawn throttled"
+  local cover = spawn(npc, spot, vid, description, facing, center, muzzle, tg, here)
+  if cover and tree then cover.peek, cover.peek_vid = tree.peek, tree.peek_vid end
+  return cover
+end
+
+local function cover_safe_lane(npc, u, focus, sees, tg)
+  local pad = sees and 0.4 or 0.7
+  return gw_squad_tactics.safe_lane(npc, focus, tg, u.muzzle, pad) and
+    gw_squad_tactics.safe_lane(npc, focus, tg, nil, pad)
+end
+
+-- Линия от дула бойницы: корпус (+1.2 м) или голова/плечи (+1.55 м) цели за подоконником/низким укрытием.
+-- Третье значение (true) означает, что луч на голову прошёл мимо нашего укрытия и упёрся в укрытие самого врага.
+muzzle_target = function(u, focus)
+  if u.line_lost_at or not focus or not u.muzzle then return nil, false, false end
+  local pick = level.ray_pick_cover
+  local low = u.description == "gw_tactical_low" and u.pos and u.facing
+  local bore = low and low_bore(u.pos, u.facing) or nil
+  local chest = point(focus, 1.2)
+  if clear(u.muzzle, chest, pick) and (not bore or clear(bore, chest, pick)) then
+    return chest, false, false
+  end
+  local head = point(focus, 1.55)
+  local hm, dm = cast(u.muzzle, head, pick)
+  if not hm then
+    if not bore then return head, true, false end
+    local hb, db = cast(bore, head, pick)
+    if not hb then return head, true, false end
+    local tot = bore:distance_to(head)
+    return nil, false, db >= 3.5 and tot - db <= 4.5
+  end
+  local tot_m = u.muzzle:distance_to(head)
+  local enemy_cov = dm >= 3.5 and tot_m - dm <= 4.5
+  if enemy_cov and bore then
+    local hb, db = cast(bore, head, pick)
+    if hb and (db < 3.5 or bore:distance_to(head) - db > 4.5) then
+      enemy_cov = false
+    end
+  end
+  return nil, false, enemy_cov
+end
+
+-- Удержание позы огня считается по времени в открытой фазе, а не по времени приседа/перезарядки за подоконником.
+local function recently_seen(u, tg)
+  if not u.seen_at then return false end
+  local unseen = u.exposed_unseen_ms or 0
+  if u.applied == "fire" and u.clock_at and tg > u.clock_at then
+    unseen = unseen + (tg - u.clock_at)
+  end
+  return unseen < (C.seen_hold or 2000) and (tg - u.seen_at) < (C.suppress_ms or 8000)
+end
+
+local function selector(npc)
+  local u = units[npc:id()]
+  if not u or u.exiting or not npc:alive() or cover_destination(npc) ~= u.name then return end
+  local entered = u.arrived ~= nil or (type(npc.smart_cover_entered) == "function" and npc:smart_cover_entered())
+  if not entered then npc:set_smart_cover_target_idle(); return end
+  local storage = db.storage[u.enemy]
+  local enemy = u.enemy == 0 and db.actor or storage and storage.object
+  local tg = time_global()
+  local sees = living(enemy) and npc:see(enemy)
+  if sees then u.seen_at, u.exposed_unseen_ms = tg, 0 end
+  local fresh_ms = tg - math.max(gw_squad_tactics.evidence_at(u.enemy), u.seen_at or 0)
+  local suppress = tg < (u.suppress_until or 0)
+  if not living(enemy) or npc:relation(enemy) < game_object.enemy or u.sector_out_at or
+      not muzzle_target(u, u.focus) or
+      not cover_safe_lane(npc, u, u.focus, sees, tg) then
+    if object and object.idle ~= nil and type(npc.set_item) == "function" then
+      local w = npc:active_item()
+      local ws = w and IsWeapon(w) and type(w.get_state) == "function" and w:get_state() or nil
+      if ws == 12 or ws == 13 then npc:set_item(object.idle, w) end
+    end
+    npc:set_smart_cover_target_idle(); return
+  end
+  local recent = recently_seen(u, tg)
+  -- В момент завершения входной анимации C++ вызывает target_selector до следующего Lua step():
+  -- не уходить в полный клип idle_0 (2.37-3.37 с), если боец уже готов открыть огонь или осмотреться.
+  if not u.arrived then
+    if sees or recent or suppress then
+      npc:set_smart_cover_target_fire()
+    elseif fresh_ms < 6000 or (fresh_ms < (C.suppress_ms or 8000) and not gw_squad_tactics.under_fire(npc:id(), tg)) then
+      npc:set_smart_cover_target_lookout()
+    else
+      npc:set_smart_cover_target_idle()
+    end
+    return
+  end
+  if u.applied == "lookout" and tg < (u.probe_until or 0) then
+    npc:set_smart_cover_target_lookout(); return
+  end
+  if not sees and not recent and fresh_ms >= 6000 and not suppress then npc:set_smart_cover_target_idle(); return end
+  if u.applied == "fire" then
+    local weapon = npc:active_item()
+    local reloading = weapon and IsWeapon(weapon) and
+      (weapon:get_ammo_in_magazine() == 0 or (type(weapon.get_state) == "function" and weapon:get_state() == 14))
+    -- Враг пригнулся на секунду или стрелок приседал/перезаряжался за стеной: не уходить в долгий lookout -> idle -> fire.
+    if sees or recent or suppress or reloading then
+      npc:set_smart_cover_target_fire()
+    else npc:set_smart_cover_target_lookout() end
+  elseif u.applied == "blind" and fresh_ms < 4000 then
+    npc:set_smart_cover_target_fire_no_lookout()
+  else npc:set_smart_cover_target_idle() end
+end
+
+local function has_support(npc, enemy, focus, tg)
+  local found = false
+  each_stalker(function(id, mate)
+    if id ~= npc:id() and living(mate) and npc:relation(mate) == game_object.friend and
+        mate:position():distance_to_sqr(npc:position()) < 55 ^ 2 and
+        (gw_squad_tactics.covers(mate, enemy, focus, tg) or
+          ((units[id] ~= nil or (fighter(mate) and mate:in_smart_cover())) and gw_squad_tactics.safe_lane(mate, focus, tg))) then
+      found = true
+      return true
+    end
+  end)
+  return found
+end
+
+local function mates_firing(npc, tg)
+  local found = false
+  local my_id = npc:id()
+  local my_pos = npc:position()
+  each_stalker(function(id, mate)
+    if id ~= my_id and living(mate) and npc:relation(mate) == game_object.friend and
+        mate:position():distance_to_sqr(my_pos) < 65 ^ 2 and
+        gw_squad_tactics and type(gw_squad_tactics.recently_fired) == "function" and
+        gw_squad_tactics.recently_fired(mate, tg) then
+      found = true
+      return true
+    end
+  end)
+  return found
+end
+
+local function reentry_level(npc, fallback)
+  if fallback ~= nil then return fallback end
+  if npc and type(npc.game_vertex_id) == "function" and type(game_graph) == "function" then
+    return current_level(npc)
+  end
+  return nil
+end
+
+local function reentry_blocked(id, npc, tg)
+  local cd = reentry_until[id]
+  if not cd then return false end
+  local here = cd.level and reentry_level(npc) or nil
+  if tg < cd.until_at and (not cd.level or not here or cd.level == here) then return true end
+  reentry_until[id] = nil
+  return false
+end
+
+local function set_reentry_cooldown(id, npc, tg, lvl)
+  reentry_until[id] = {until_at = tg + 3500, level = reentry_level(npc, lvl)}
+end
+
+local function sudden_fire_state(npc, enemy, focus, tg, options)
+  local fresh_hit = options.hit ~= nil and tg - options.hit < 2500
+  local is_in_ent = gw_squad_tactics and gw_squad_tactics.indoor and gw_squad_tactics.indoor(npc:position()) or false
+  local ent_min_d2 = is_in_ent and 9 ^ 2 or 12 ^ 2
+  local close_ene = living(enemy) and (npc:position():distance_to_sqr(enemy:position()) < ent_min_d2 or
+    npc:position():distance_to_sqr(focus) < ent_min_d2)
+  return close_ene, fresh_hit
+end
+
+function step(npc, r, enemy, focus, tg, options)
+  options = options or {}
+  local id, u = npc:id(), units[npc:id()]
+  if u and u.exiting then
+    maintain_npc(npc, tg)
+    return units[id] ~= nil
+  end
+  if u then
+    local destination = cover_destination(npc)
+    if destination and destination ~= u.name then
+      release(npc, tg, false, "another scheme took the cover destination")
+      return false
+    end
+    u.touched = tg
+    -- Пересчёт поста не отменяет вход/позу у той же стены. Настоящий приказ идти к другой линии
+    -- (support) или новый пост за радиусом укрытия, напротив, требует выхода.
+    local keep_r = math.max(C.radius, 10)
+    local recent_sc = u.entered and ((u.seen_at and tg - u.seen_at < 6000) or
+      (u.last_round and tg - u.last_round < 6000))
+    local changed = r.anchor ~= u.anchor and ((r.support and not recent_sc) or
+      not r.anchor or r.anchor >= MAX_U32_TYPE_SIZE or
+      u.pos:distance_to_sqr(utils.level_vertex_position(r.anchor)) > keep_r ^ 2)
+    local is_in_sc = gw_squad_tactics and gw_squad_tactics.indoor and gw_squad_tactics.indoor(npc:position()) or false
+    local min_d2 = is_in_sc and 9 ^ 2 or 12 ^ 2
+    if not C.enabled or r.role == "move" or r.role == "free" or r.role == "watch" or r.role == "sweep" or
+        r.ladder_hold or changed or not living(enemy) or npc:position():distance_to_sqr(focus) < min_d2 or
+        npc:position():distance_to_sqr(enemy:position()) < min_d2 or not allowed(npc, npc:position(), r) then
+      release(npc, tg, false, changed and "new firing post" or "role, threat or bounds changed")
+      return units[id] ~= nil
+    end
+    u.anchor = r.anchor
+    u.role = r.role
+    u.storm_push = options and options.storm_push == true or nil
+    -- Враг ушёл из сектора огня (порог удержания с гистерезисом по реальному 3D-конусу и дальности бойницы).
+    local direction = axis(u.pos, focus)
+    local tree = tree_profiles[u.description]
+    local min_dot = keep_dot(u)
+    local dot = direction and (direction.x * u.forward.x + direction.z * u.forward.z) or -1
+    local missing_cover = u.entered and not client(u.name, u.id, u.level)
+    local native_ok = not u.entered or in_native_sector(npc, u, focus) or
+      in_native_sector(npc, u, point(focus, 1.2)) or in_native_sector(npc, u, point(focus, 1.55))
+    if current_level(npc) ~= u.level or not direction or missing_cover then
+      release(npc, tg, true, "level, sector or cover changed"); return units[id] ~= nil
+    elseif dot < min_dot or not native_ok then
+      local sec_hold = (u.pos and u.pos:distance_to_sqr(focus) < 14 ^ 2) and 0 or 350
+      if u.logged_fire and dot > 0.1 and sec_hold > 0 then
+        u.sector_out_at = u.sector_out_at or tg
+        if tg - u.sector_out_at >= sec_hold then
+          release(npc, tg, false, "target left firing sector"); return units[id] ~= nil
+        end
+      else
+        release(npc, tg, not u.logged_fire, "level, sector or cover changed"); return units[id] ~= nil
+      end
+    else
+      u.sector_out_at = nil
+    end
+    if u.enemy ~= enemy:id() then
+      u.seen_at, u.exposed_unseen_ms, u.no_sight_ms = nil, 0, 0
+    end
+    if u.peek and (not allowed(npc, u.peek, r) or not usable(npc, u.peek_vid)) then
+      release(npc, tg, false, "tree firing step no longer available")
+      return units[id] ~= nil
+    end
+    if u.shield_focus and (u.shield_focus:distance_to_sqr(focus) > 1 or
+        (u.line_lost_at and tg >= (u.next_shield_check or 0))) then
+      local target = point(focus, 1.2)
+      local shielded = tree and tree_shields(u.pos, u.facing, target, tree) or
+        not tree and low_block_shields(u.pos, u.facing, target)
+      if not shielded then
+        release(npc, tg, true, "cover no longer shields the fighter")
+        return units[id] ~= nil
+      end
+      if tree then
+        local muzzle = tree_muzzle(u.pos, u.facing, target, tree)
+        if muzzle then
+          u.muzzle, u.line_lost_at = muzzle, nil
+        else
+          u.line_lost_at = u.line_lost_at or tg
+          u.next_shield_check = tg + 250
+        end
+      end
+      u.shield_focus:set(focus)
+    end
+  else
+    local enter_d2 = (gw_squad_tactics and gw_squad_tactics.indoor and gw_squad_tactics.indoor(npc:position())) and 10 ^ 2 or 13 ^ 2
+    if not C.enabled or not fighter(npc) or not options.at_cover or not options.vid or (r.role ~= "hold" and r.role ~= "cover") or
+        r.ladder_hold or (options.kind ~= "window" and options.kind ~= "corner" and not (options.kind == "open" and level.ray_pick_cover)) or
+        not living(enemy) or
+        type(npc.get_visual_name) ~= "function" or type(npc.set_dest_smart_cover) ~= "function" or
+        npc:in_smart_cover() or cover_destination(npc) or npc:position():distance_to_sqr(focus) < enter_d2 or
+        npc:position():distance_to_sqr(enemy:position()) < enter_d2 then return false end
+    if reentry_blocked(id, npc, tg) then return false end
+    local close_ene, fresh_hit = sudden_fire_state(npc, enemy, focus, tg, options)
+    if close_ene or options.answering or fresh_hit then return false end
+    local storage = db.storage[id]
+    if storage and tg < (storage.gw_animated_try_at or 0) then return false end
+    if storage then storage.gw_animated_try_at = tg + 3000 + (id % 5) * 180 end
+    why = nil
+    local post_close = utils.level_vertex_position(options.vid):distance_to_sqr(npc:position()) <= 4
+    if not model_supported(npc) then why = "model without cover animations"
+    else
+      why = weapon_reject_reason(npc:active_item())
+      if not why then
+        if (not post_close and (options.pinned or r.cover_bound) and gw_squad_tactics.recently_fired(npc, tg) and
+              not has_support(npc, enemy, focus, tg)) or
+            (not post_close and npc:see(enemy) and IsStalker(enemy) and type(enemy.character_community) == "function" and
+              enemy:character_community() == "zombied" and
+              npc:position():distance_to_sqr(enemy:position()) < 22 ^ 2 and
+              gw_squad_tactics.recently_fired(npc, tg)) then
+          why = "last covering rifle keeps firing"
+        else
+          local dev = type(device) == "function" and device() or nil
+          local fr = dev and dev.frame or nil
+          if fr then
+            if C.sel_frame ~= fr then C.sel_frame, C.sel_count, C.near_count = fr, 0, 0 end
+            if C.sel_count >= 2 then
+              if storage then storage.gw_animated_try_at = tg + 120 end
+              return false
+            end
+            C.sel_count = C.sel_count + 1
+          end
+          u = select(npc, r, focus, options, tg)
+        end
+      end
+    end
+    if not u then
+      if why == "seat_near frame budget" and storage then
+        storage.gw_animated_try_at = tg + 120
+        return false
+      end
+      if C.debug and options.kind ~= "open" and storage and tg >= (storage.gw_animated_why_at or 0) then
+        storage.gw_animated_why_at = tg + 10000
+        log("%s: no animated cover at %s (%s): %s", npc:name(), options.vid, options.kind, why or "unknown")
+      end
+      return false
+    end
+    local peek = C.cover_anim_peek or (r.role == "hold" and C.hold_peek or C.cover_peek)
+    u.anchor, u.started, u.touched, u.last_round, u.enemy, u.role, u.hit = r.anchor, tg, tg, tg, enemy:id(), r.role, options.hit
+    if (living(enemy) and npc:see(enemy)) or
+        (type(gw_squad_tactics.own_sight) == "function" and gw_squad_tactics.own_sight(npc, enemy:id(), tg)) then
+      u.seen_at, u.exposed_unseen_ms = tg, 0
+    end
+    u.storm_push = options and options.storm_push == true or nil
+    if u.description == LOW_BLOCK or u.peek then u.shield_focus = vector():set(focus) end
+    -- Первое высовывание включает анимацию входа.
+    u.command, u.applied, u.phase_until = "fire", "idle", tg + 1500 + span(peek, id, tg)
+    units[id], claims[u.name] = u, id
+  end
+  gw_squad_tactics.reserve(npc, u.vid, tg)
+  u.focus, u.enemy = vector():set(focus), enemy:id()
+  if not u.entered then
+    local close_ene, fresh_hit = sudden_fire_state(npc, enemy, focus, tg, options)
+    if close_ene or options.answering or fresh_hit then
+      set_reentry_cooldown(id, npc, tg, u.level)
+      release(npc, tg, false, "aborted smart cover entry under sudden fire")
+      return false
+    end
+    if not client(u.name, u.id, u.level) then
+      if tg - u.started > 3000 then release(npc, tg, true, "client spawn timeout") end
+      return units[id] ~= nil
+    end
+    if not (in_native_sector(npc, u, focus) or in_native_sector(npc, u, point(focus, 1.2))) then
+      release(npc, tg, true, "native firing sector rejected the target")
+      return units[id] ~= nil
+    end
+    local storage = db.storage[id]
+    u.previous_storage = storage and storage.smartcover
+    u.storage = {cover_name = u.name, loophole_name = u.loophole}
+    if storage then
+      storage.smartcover = u.storage
+      if storage.state_mgr then state_mgr.set_state(npc, "smartcover", nil, nil, nil, {fast_set = true}) end
+    end
+    npc:use_smart_covers_only(true)
+    npc:set_movement_type(move.run)
+    npc:set_dest_smart_cover(u.name)
+    npc:set_dest_loophole(u.loophole)
+    local init_aim, init_lifted = muzzle_target(u, focus)
+    local init_tgt = init_aim or point(focus, 1.2)
+    npc:set_smart_cover_target((not init_lifted and in_native_sector(npc, u, enemy:position())) and enemy or init_tgt)
+    npc:set_smart_cover_target_selector(selector)
+    u.entered, u.request_at = true, tg
+    u.entry_progress_at, u.entry_gap = tg, npc:position():distance_to(u.pos)
+    -- к месту в нескольких шагах от поста (seat_near) времени на вход больше
+    u.entry_ms = C.entry_ms + math.max(0, u.entry_gap - 2.8) / 2.5 * 1000
+    log("%s: requests entry to %s (%s)", npc:name(), u.name, u.description)
+  end
+  local native_mode = npc:in_smart_cover()
+  if native_mode and not u.mode_at then
+    u.mode_at = tg
+    log("%s: native cover mode active at %s after %s ms", npc:name(), u.name, tg - u.started)
+  end
+  -- in_smart_cover включает входную анимацию. Огневой цикл и его часы начинаются
+  -- только когда движок поставил бойца в бойницу; старый API сохраняет прежний путь.
+  local entered = native_mode
+  if type(npc.smart_cover_entered) == "function" then entered = npc:smart_cover_entered() end
+  if not entered then
+    local close_ene, fresh_hit = sudden_fire_state(npc, enemy, focus, tg, options)
+    if close_ene or options.answering or (fresh_hit and options.hit > (u.hit or 0)) then
+      set_reentry_cooldown(id, npc, tg, u.level)
+      release(npc, tg, false, "aborted smart cover entry under sudden fire")
+      return units[id] ~= nil
+    end
+    if living(npc) and living(enemy) and npc:see(enemy) then
+      u.seen_at, u.exposed_unseen_ms = tg, 0
+    end
+    local gap = npc:position():distance_to(u.pos)
+    if gap < u.entry_gap - 0.35 then u.entry_progress_at, u.entry_gap = tg, gap end
+    if tg - u.request_at > (u.entry_ms or C.entry_ms) then
+      release(npc, tg, true, "native entry timeout")
+    elseif not native_mode and tg - u.entry_progress_at >= math.min(3200, C.entry_ms) and
+        not (type(npc.is_body_turning) == "function" and npc:is_body_turning()) then
+      release(npc, tg, true, "no progress toward entry")
+    end
+    return units[id] ~= nil
+  end
+  if not u.arrived then
+    u.arrived, u.fire_phase_at, u.clock_at = tg, tg, tg
+    u.command, u.phase_until = "fire", tg + span(C.cover_anim_peek or (r.role == "hold" and C.hold_peek or C.cover_peek), id, tg)
+    local sample = gw_squad_tactics.sample(npc, tg)
+    u.sample_weapon, u.sample_round = sample.weapon, sample.round_at
+    u.probe_until = tg + 1500
+    log("%s: pose ready at %s, starts first firing phase after %s ms", npc:name(), u.name, tg - u.started)
+  end
+  local raw_dt = (u.clock_at and tg > u.clock_at) and (tg - u.clock_at) or 0
+  u.clock_at = tg
+  local sees = living(npc) and living(enemy) and npc:see(enemy)
+  local w = npc:active_item()
+  local reloading = w and IsWeapon(w) and (w:get_state() == 14 or
+    (w:get_ammo_in_magazine() == 0 and type(w.get_ammo_total) == "function" and w:get_ammo_total() > 0))
+  local ready = w and IsWeapon(w) and w:get_ammo_in_magazine() > 0 and w:get_state() ~= 14
+  if reloading then
+    u.was_reloading = true
+  elseif u.was_reloading then
+    u.was_reloading, u.reload_end_at = nil, tg
+  end
+  if sees then
+    u.seen_at, u.exposed_unseen_ms = tg, 0
+  elseif u.applied == "fire" and ready and tg >= (u.safe_until or 0) then
+    u.exposed_unseen_ms = (u.exposed_unseen_ms or 0) + raw_dt
+  end
+  local sampled = gw_squad_tactics.sample(npc, tg)
+  if sampled.weapon ~= u.sample_weapon then
+    u.sample_weapon, u.sample_round = sampled.weapon, sampled.round_at
+  elseif sampled.round_at and sampled.round_at > (u.sample_round or 0) and sampled.round_at > u.arrived then
+    u.sample_round, u.last_round = sampled.round_at, sampled.round_at
+    if u.command == "fire" and u.fire_phase_at and sampled.round_at > u.fire_phase_at and not u.phase_round_at then
+      u.phase_round_at = sampled.round_at
+      u.phase_until = math.max(u.phase_until, sampled.round_at + (C.fire_min_ms or 4200))
+    end
+    if not u.logged_fire then
+      u.logged_fire = true
+      log("%s: sampled rounds from animated cover %s", npc:name(), u.name)
+    end
+  end
+  local peek = C.cover_anim_peek or (r.role == "hold" and C.hold_peek or C.cover_peek)
+  local hide = C.cover_anim_hide or (r.role == "hold" and C.hold_hide or C.cover_hide)
+  local aim_target, aim_lifted, enemy_covered = muzzle_target(u, focus)
+  local target = aim_target or point(focus, 1.2)
+  local muzzle_clear = aim_target ~= nil
+  local lane_ok = cover_safe_lane(npc, u, focus, sees, tg)
+  local safe = not u.sector_out_at and muzzle_clear and lane_ok
+  local can_answer = ready and safe and
+    (sees or (u.seen_at ~= nil and (u.exposed_unseen_ms or 0) < 1500 and tg - u.seen_at < C.suppress_ms))
+  if options.hit and options.hit > (u.hit or 0) then
+    u.hit = options.hit
+    if not can_answer or tg >= (u.next_duck or 0) then
+      local delay = math.min(span(C.hit_hide, id, tg), 1400 + C.duck_extra)
+      if can_answer then
+        delay, u.next_duck = math.min(delay, 600 + C.duck_extra), tg + 4600
+      end
+      u.command, u.phase_until, u.safe_until = "idle", tg + delay, tg + delay
+    end
+  end
+  if safe or (muzzle_clear and not sees and lane_ok) or (enemy_covered and not sees and lane_ok) or u.sector_out_at then
+    u.blocked_at = nil
+  else
+    u.blocked_at = u.blocked_at or tg
+  end
+  local fresh_ms = tg - math.max(gw_squad_tactics.evidence_at(enemy:id()), u.seen_at or 0)
+  -- Настоящий огонь без высовывания: короткая очередь только по свежему известному сектору с чистой линией оружия.
+  -- Настоящие no_look-клипы есть только у низкой стены; угловые ванильные позы для этого высовываются.
+  local can_blind = C.blind and u.description == "gw_tactical_low" and u.command ~= "blind" and not sees and ready and
+    safe and gw_squad_tactics.under_fire(id, tg) and fresh_ms < 4000 and
+    tg >= (u.blind_next or 0) and (not u.pos or clear(point(u.pos, 1.54), target, level.ray_pick_cover))
+  -- Плотный огонь по бойцу: из-за низкой стены ответная очередь вслепую, иначе короткая пауза за стеной, как у
+  -- обычной стрельбы из укрытия (отхода нет).
+  local pressed = gw_squad_tactics.react(npc, tg)
+  if pressed and not can_blind and u.command ~= "blind" and tg >= (u.safe_until or 0) and
+      (not can_answer or tg >= (u.next_duck or 0)) then
+    local delay = pressed + C.duck_extra
+    if can_answer then
+      delay, u.next_duck = math.min(delay, 600 + C.duck_extra), tg + 4600
+    end
+    u.command, u.phase_until, u.safe_until = "idle", tg + delay, tg + delay
+  end
+  -- Нативному переходу no_look_in требуется 0.7 с. Лимит очереди отсчитывается от реальных выстрелов.
+  if u.command == "blind" and ready then
+    local ammo = w:get_ammo_in_magazine()
+    if u.blind_ammo and ammo < u.blind_ammo then
+      u.blind_first_round = u.blind_first_round or tg
+      u.blind_rounds = (u.blind_rounds or 0) + u.blind_ammo - ammo
+    end
+    u.blind_ammo = ammo
+    if (u.blind_rounds or 0) >= 6 or (u.blind_first_round and tg - u.blind_first_round >= 800) then
+      u.command, u.phase_until = "idle", tg + 1000
+    end
+  end
+  if tg >= u.phase_until then
+    if u.command == "blind" then u.command, u.phase_until = "idle", tg + 1000
+    elseif u.command == "fire" then
+      -- Пока остальные перебегают, работающий стрелок продолжает прикрытие.
+      local last_coverer = gw_squad_tactics.recently_fired(npc, tg) and not has_support(npc, enemy, focus, tg)
+      local zomb_sustain = sees and ready and not gw_squad_tactics.under_fire(id, tg) and
+        IsStalker(enemy) and type(enemy.character_community) == "function" and enemy:character_community() == "zombied"
+      if not u.phase_round_at and ready and safe and u.applied == "fire" and tg >= (u.safe_until or 0) then
+        -- Не уйти за стену прежде первой очереди. Если огонь так и не начнётся,
+        -- ограниченные часы no_fire_ms отпустят бойца в обычную схему.
+        u.phase_until = tg + 500
+      elseif r.cover_bound or last_coverer or zomb_sustain then u.phase_until = tg + 3000
+      else u.command, u.phase_until = "idle", tg + span(hide, id, tg) + C.duck_extra end
+    else u.command, u.phase_until, u.duck_end_at = "fire", tg + span(peek, id, tg), tg end
+  end
+  if can_blind and u.command ~= "blind" and tg >= (u.safe_until or 0) then
+    u.command, u.phase_until, u.blind_next = "blind", tg + 3500, tg + 6000
+    u.blind_ammo, u.blind_first_round, u.blind_rounds = w:get_ammo_in_magazine(), nil, 0
+  end
+  if u.command == "fire" then
+    if not u.fire_phase_at then u.fire_phase_at, u.phase_round_at = tg, nil end
+  else u.fire_phase_at, u.phase_round_at = nil, nil end
+  -- Подавление недавно замеченного места из позы огня, как в обычной схеме: только по настоящим сведениям, в
+  -- пределах дистанции и при чистой линии от оружия. Прикрывая перебежку своих, место держат под огнём дольше.
+  local window = r.cover_bound and C.cover_suppress_ms or C.suppress_ms
+  local memory = npc:memory_time(enemy)
+  local suppress = not sees and ready and fresh_ms < window and memory > 0 and tg - memory < window and
+    npc:position():distance_to_sqr(focus) < C.suppress_dist ^ 2 and muzzle_clear
+  u.suppress_until = suppress and tg + 1200 or 0
+  local recent = recently_seen(u, tg)
+  local can_expose = sees or recent or suppress or (fresh_ms < 6000 and muzzle_clear)
+  local intent = safe and ((u.command == "fire" and can_expose) or u.command == "blind") and tg >= (u.safe_until or 0)
+  u.applied = intent and u.command or "idle"
+  -- Один короткий осмотр из-за стены, если вход закончился после потери обзора.
+  -- Это lookout, не выстрел по невидимой цели; попадание и плотный огонь его отменяют.
+  local probe = not sees and ready and safe and tg < (u.probe_until or 0) and memory > 0 and
+    fresh_ms < C.suppress_ms and tg >= (u.safe_until or 0) and
+    not gw_squad_tactics.under_fire(id, tg)
+  if probe and not intent then u.applied = "lookout" end
+  local aim_obj = sees and not aim_lifted and in_native_sector(npc, u, enemy:position()) and enemy or target
+  npc:set_smart_cover_target(aim_obj)
+  selector(npc)
+  -- Выглянуть, не видя врага, ещё не огонь: стрелком отряда считается только тот, кто действительно ведёт огонь.
+  local firing = intent and ready and (u.command == "blind" or sees or recent or suppress)
+  if firing then
+    r.firing, r.fire_at = true, tg
+    gw_squad_tactics.order(npc, focus, tg)
+  end
+  local elapsed = tg - (u.sample_at or tg)
+  local dt = elapsed > 0 and elapsed <= 2000 and math.min(elapsed, 1000) or 0
+  u.sample_at = tg
+  local planned_hide = u.command == "idle" or tg < (u.safe_until or 0) or
+    (u.duck_end_at ~= nil and tg - u.duck_end_at < 1200) or
+    (u.reload_end_at ~= nil and tg - u.reload_end_at < 1200)
+  local rising = u.logged_fire and u.fire_phase_at and tg - u.fire_phase_at < 2400
+  local fire_grace = u.logged_fire and 3000 or 2000
+  if sampled.round_at and sampled.round_at == u.last_round and tg - u.last_round <= 2500 then u.no_fire_ms = 0
+  elseif firing and not reloading and not planned_hide and tg - u.arrived > fire_grace and not rising then
+    u.no_fire_ms = (u.no_fire_ms or 0) + dt
+  end
+  if sees then
+    u.no_sight_ms = 0
+  elseif not reloading and not planned_hide then
+    u.no_sight_ms = (u.no_sight_ms or 0) + raw_dt
+  end
+  -- Без обзора не сидеть: обороняющийся ждёт дольше (окно - его дело), прикрывающий ищет обзор раньше.
+  local mates_active = mates_firing(npc, tg)
+  local wait = u.peek and 6500 or (r.role == "hold" and (mates_active and 7500 or 14000) or (mates_active and 5500 or 9000))
+  if not u.seen_at and not u.logged_fire then wait = math.min(wait, mates_active and 5000 or 6500) end
+  if u.storm_push then wait = math.min(wait, 3500) end
+  local blocked_limit = muzzle_clear and ((u.entered and not sees) and 5500 or 4000) or 2500
+  local stall_limit = u.logged_fire and math.min(C.stall_ms, 7000) or math.min(C.stall_ms, 5500)
+  local no_sight = u.no_sight_ms or 0
+  if u.blocked_at and tg - u.blocked_at >= blocked_limit and not gw_squad_tactics.under_fire(id, tg) then
+    release(npc, tg, true, muzzle_clear and "ally stayed in the firing corridor" or "firing line stayed blocked")
+  elseif (u.no_fire_ms or 0) > stall_limit then
+    log("%s: no sampled fire in animated cover, returns to ordinary firing position", npc:name())
+    release(npc, tg, 12000)
+  elseif not sees and not suppress and not reloading and not planned_hide and
+      ((no_sight > wait and not gw_squad_tactics.under_fire(id, tg)) or no_sight > wait + 3000) then
+    log("%s: no sight from animated cover, returns to ordinary positioning", npc:name())
+    release(npc, tg, 12000)
+  end
+  return units[id] ~= nil
+end

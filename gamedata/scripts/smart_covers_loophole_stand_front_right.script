@@ -34,7 +34,6 @@ function get_loophole(id, fov_direction, position, enter_direction)
             "loophole_stand_front_right_attack_idle_0"
           },
           shoot = {
-            "loophole_stand_front_right_attack_shoot_0",
             "loophole_stand_front_right_attack_shoot_1"
           }
         }
@@ -45,7 +44,6 @@ function get_loophole(id, fov_direction, position, enter_direction)
             "loophole_stand_front_right_attack_idle_0"
           },
           shoot = {
-            "loophole_stand_front_right_attack_shoot_0",
             "loophole_stand_front_right_attack_shoot_1"
           }
         }
