@@ -605,6 +605,17 @@ animations = {
     idle = {[0] = "wounded_idle_0"},
     rnd = {[0] = {"wounded_idle_1"}}
   },
+  wounded_zombie_rise = {
+    prop = {
+      maxidle = 5,
+      sumidle = 10,
+      rnd = 70
+    },
+    into = nil,
+    out = {[0] = {"wounded_to_idle_0"}},
+    idle = {[0] = "wounded_idle_0"},
+    rnd = {[0] = {"wounded_idle_1"}}
+  },
   choosing = {
     prop = {
       maxidle = 8,
@@ -1056,7 +1067,7 @@ animations = {
         {d = "medkit_script"}
       }
     },
-    out = nil,
+    out = {[0] = {{d = "medkit_script"}}},
     idle = nil,
     rnd = nil
   },

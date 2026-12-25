@@ -9,9 +9,8 @@ actid = evaid
 --------------------------------------
 
 local STEP_SIZE = 15
-local DONT_SHOOT_CACHE_MS = 250
-local DONT_SHOOT_MAX_CHECK_DIST_SQR = 225
-local DONT_SHOOT_MAX_SCAN_PER_EVAL = 10
+local DONT_SHOOT_CACHE_MS = 35
+local DONT_SHOOT_MAX_CHECK_DIST_SQR = 9025
 
 local math_random = math.random
 
@@ -66,13 +65,109 @@ local function update_dont_shoot_cache(st, tg, enemy_id, result)
   return st.__last_eval_result
 end
 
+local function cease_weapon_fire(npc)
+  if not npc or type(npc.active_item) ~= "function" or type(npc.set_item) ~= "function" then return end
+  local wpn = npc:active_item()
+  if wpn and IsWeapon(wpn) and object and object.idle ~= nil then
+    npc:set_item(object.idle, wpn)
+  end
+end
+
 local function set_flag(npc, val)
+  if val then cease_weapon_fire(npc) end
   db.storage[npc:id()].rx_dont_shoot = val
   return val or false
 end
 
-local function get_enemy_snapshot(npc, st, be, tg)
-  if not be then
+local function resolve_target_obj(ref)
+  if ref == nil then
+    return nil
+  end
+  if type(ref) == "number" then
+    if ref == 0 then
+      return db and db.actor or nil
+    end
+    local st = db and db.storage and db.storage[ref]
+    if st and st.object then
+      return st.object
+    end
+    if level and type(level.object_by_id) == "function" then
+      return level.object_by_id(ref)
+    end
+    return nil
+  end
+  return ref
+end
+
+local CROUCH_STATES = {
+  hide = true,
+  hide_na = true,
+  hide_fire = true,
+  hide_sniper_fire = true,
+  sneak = true,
+  sneak_run = true,
+  sneak_fire = true,
+}
+
+local function is_gw_active_fighter(npc, sid)
+  sid = sid or (type(npc.id) == "function" and npc:id() or nil)
+  return sid and gw_squad_combat and (
+    (type(gw_squad_combat.active_role) == "function" and gw_squad_combat.active_role(sid)) or
+    (type(gw_squad_combat.get_role) == "function" and gw_squad_combat.get_role(sid) == "finish")
+  ) or false
+end
+
+local function should_keep_crouch(npc)
+  if not is_gw_active_fighter(npc) then
+    return false
+  end
+  if move and move.crouch ~= nil and type(npc.target_body_state) == "function" and
+      npc:target_body_state() == move.crouch then
+    return true
+  end
+  local sm_st = state_mgr and type(state_mgr.get_state) == "function" and state_mgr.get_state(npc) or nil
+  return sm_st ~= nil and CROUCH_STATES[sm_st] == true
+end
+
+local function resolve_fire_target(npc, is_firing)
+  local sid = type(npc.id) == "function" and npc:id() or nil
+  if is_gw_active_fighter(npc, sid) then
+    local st_npc = db and db.storage and db.storage[sid]
+    local sm = st_npc and st_npc.state_mgr
+    local cand = (sm and resolve_target_obj(sm.gw_fire_target_id)) or
+      (sm and resolve_target_obj(sm.look_object)) or
+      (type(npc.target) == "table" and resolve_target_obj(npc.target.look_object)) or nil
+    local cand_ok = cand and type(cand.alive) == "function" and cand:alive() and
+      (type(npc.relation) ~= "function" or npc:relation(cand) >= 2)
+    if is_firing then
+      local lpos = (sm and sm.look_position) or
+        (type(npc.target) == "table" and npc.target.look_position) or nil
+      if lpos and type(lpos.x) == "number" and (not sm or not sm.look_object) and
+          (not (sm and sm.gw_fire_target_id) or cand_ok) then
+        return nil, lpos
+      end
+    end
+    if cand_ok then
+      return cand, nil
+    end
+  end
+  local be = type(npc.best_enemy) == "function" and npc:best_enemy() or nil
+  return be, nil
+end
+
+local function fire_target_key(be, lpos)
+  if be then
+    return be:id()
+  end
+  if lpos then
+    return "pos:" .. math.floor((lpos.x or 0) * 2) .. ":" ..
+      math.floor((lpos.y or 0) * 2) .. ":" .. math.floor((lpos.z or 0) * 2)
+  end
+  return nil
+end
+
+local function get_enemy_snapshot(npc, st, be, tg, be_id, lpos)
+  if not be and not lpos then
     st.__enemy_snapshot_id = nil
     st.__enemy_snapshot_be_pos = nil
     st.__enemy_snapshot_shooter_pos = nil
@@ -81,12 +176,19 @@ local function get_enemy_snapshot(npc, st, be, tg)
     return nil, nil, nil
   end
 
-  local be_id = be:id()
+  be_id = be_id or fire_target_key(be, lpos)
   if st.__enemy_snapshot_id == be_id and st.__enemy_snapshot_until and tg < st.__enemy_snapshot_until then
     return st.__enemy_snapshot_be_pos, st.__enemy_snapshot_shooter_pos, st.__enemy_snapshot_dist
   end
 
-  local be_pos = alun_utils.safe_bone_pos(be, "bip01_spine")
+  local be_pos
+  if be then
+    be_pos = alun_utils.safe_bone_pos(be, "bip01_spine")
+  else
+    local npos = type(npc.position) == "function" and npc:position() or nil
+    local ly = (npos and math.abs((lpos.y or 0) - (npos.y or 0)) < 0.45) and ((lpos.y or 0) + 1.0) or (lpos.y or 0)
+    be_pos = vector():set(lpos.x, ly, lpos.z)
+  end
   local shooter_pos = npc:bone_position("bip01_r_finger02")
   local be_dist = shooter_pos and be_pos and shooter_pos:distance_to(be_pos)
 
@@ -94,7 +196,7 @@ local function get_enemy_snapshot(npc, st, be, tg)
   st.__enemy_snapshot_be_pos = be_pos
   st.__enemy_snapshot_shooter_pos = shooter_pos
   st.__enemy_snapshot_dist = be_dist
-  st.__enemy_snapshot_until = tg + 100
+  st.__enemy_snapshot_until = tg + 35
 
   return be_pos, shooter_pos, be_dist
 end
@@ -107,48 +209,233 @@ end
 
 local function update_cached_actor_los_result(st, enemy_id, tg, result)
   st.__actor_los_enemy_id = enemy_id
-  st.__actor_los_until = tg + 100
+  st.__actor_los_until = tg + 35
   st.__actor_los_result = result and true or false
   return st.__actor_los_result
 end
 
+-- Проверяем геометрию за целью, чтобы союзник за глухой стеной не блокировал огонь
+local function has_clear_backstop(be_pos, friend_pos)
+  if not (level and type(vector) == "function") then
+    return nil
+  end
+  local has_cover = type(level.ray_pick_cover) == "function"
+  local has_vis = type(level.ray_vision_transparency) == "function"
+  if not (has_cover or has_vis) then
+    return nil
+  end
+  local dx = friend_pos.x - be_pos.x
+  local dy = friend_pos.y - be_pos.y
+  local dz = friend_pos.z - be_pos.z
+  local seg_len = math.sqrt(dx * dx + dy * dy + dz * dz)
+  if seg_len <= 0.6 then
+    return true
+  end
+  local inv = 1 / seg_len
+  local dir = vector():set(dx * inv, dy * inv, dz * inv)
+  if has_cover then
+    if level.ray_pick_cover(be_pos, dir, seg_len - 0.5) < 0 then
+      return true
+    end
+    local hi_from = vector():set(be_pos.x, be_pos.y + 0.45, be_pos.z)
+    return level.ray_pick_cover(hi_from, dir, seg_len - 0.5) < 0
+  end
+  return level.ray_vision_transparency(be_pos, dir, seg_len - 0.5) >= 0.4
+end
+
 function evaluator_dont_shoot:check_in_los(friend, be, be_pos, shooter_pos, be_dist)
-  if (friend and friend:alive() and self.object:relation(friend) < 2 and self.object:see(friend)) then
-    local friend_pos = alun_utils.safe_bone_pos(friend, "bip01_spine")
+  if not (friend and friend:alive() and self.object:relation(friend) < 2) then
+    return false
+  end
+  if not (shooter_pos and be_pos) then
+    return false
+  end
 
-    local friend_dist = shooter_pos:distance_to(friend_pos)
+  local dx, dy, dz = be_pos.x - shooter_pos.x, be_pos.y - shooter_pos.y, be_pos.z - shooter_pos.z
+  local aim_len = math.sqrt(dx * dx + dy * dy + dz * dz)
+  if (aim_len <= 0.05) then
+    return false
+  end
 
-    if (be_dist and friend_dist > be_dist) then
+  local max_dist = be_dist and math.min(math.max(be_dist + 25, 45), 95) or 95
+  local turning = type(self.object.is_body_turning) == "function" and self.object:is_body_turning() == true
+  local fpos = type(friend.position) == "function" and friend:position() or nil
+  if fpos then
+    local fox, foz = fpos.x - shooter_pos.x, fpos.z - shooter_pos.z
+    local fh_sqr = fox * fox + foz * foz
+    local max_coarse = max_dist + 2.0
+    if fh_sqr > max_coarse * max_coarse then
       return false
     end
-
-    if (friend_dist <= 2.1) then
-      return true
+    if fh_sqr > 3.5 * 3.5 then
+      local haim_sqr = dx * dx + dz * dz
+      if haim_sqr > 0.04 then
+        local halong = (fox * dx + foz * dz) / math.sqrt(haim_sqr)
+        if halong < -1.2 or halong > max_coarse then
+          return false
+        end
+        local hperp_sqr = math.max(0, fh_sqr - halong * halong)
+        local coarse_r
+        if halong < aim_len - 2.0 and math.abs(dy) <= 1.5 then
+          coarse_r = (turning and 1.25 or 0.95) + math.max(0, halong) * (turning and 0.08 or 0.015) + 1.2
+        else
+          local max_along = math.max(0, halong) + 2.0
+          coarse_r = (turning and (1.35 + max_along * 0.09) or math.min(1.0 + max_along * 0.045, 2.5)) + 1.2
+        end
+        if hperp_sqr > coarse_r * coarse_r then
+          return false
+        end
+      end
     end
+  end
 
-    local dir_aim = vector():sub(be_pos, shooter_pos):normalize()
-    local dir_friend = vector():sub(friend_pos, shooter_pos):normalize()
-    local vec_be, vec_who = vector():set(dir_aim):set_length(friend_dist), dir_friend:set_length(friend_dist)
-    if (vec_who:similar(vec_be, 0) == 1) then
-      return true
+  local friend_pos = alun_utils.safe_bone_pos(friend, "bip01_spine")
+  if not friend_pos then
+    return false
+  end
+
+  local friend_dist = shooter_pos:distance_to(friend_pos)
+  if friend_dist > max_dist then
+    return false
+  end
+
+  local inv = 1 / aim_len
+  local ax, ay, az = dx * inv, dy * inv, dz * inv
+
+  local ox, oy, oz = friend_pos.x - shooter_pos.x, friend_pos.y - shooter_pos.y, friend_pos.z - shooter_pos.z
+  local fdy = friend_pos.y - shooter_pos.y
+  if (dy > 0.5 and fdy < -0.75) or (dy < -0.5 and fdy > 0.75) then
+    return false
+  end
+  -- Проверка вплотную по центрам капсул (npc:position -> friend:position): кисть с оружием может быть вынесена дальше спины впереди стоящего союзника
+  local npos = type(self.object.position) == "function" and self.object:position() or nil
+  if npos and fpos and math.abs(fpos.y - npos.y) < 1.8 then
+    local cox, coz = fpos.x - npos.x, fpos.z - npos.z
+    local chdist_sqr = cox * cox + coz * coz
+    if chdist_sqr < 1.15 * 1.15 then
+      local ep = (be and type(be.position) == "function" and be:position()) or be_pos
+      local cdx, cdz = ep.x - npos.x, ep.z - npos.z
+      local chaim_sqr = cdx * cdx + cdz * cdz
+      if chaim_sqr > 0.0001 then
+        local calong = (cox * cdx + coz * cdz) / math.sqrt(chaim_sqr)
+        local cperp_sqr = math.max(0, chdist_sqr - calong * calong)
+        if (chdist_sqr < 0.45 * 0.45 and calong > -0.25) or (calong > 0.05 and cperp_sqr <= 0.65 * 0.65) then
+          return true
+        end
+      end
     end
-    if (vec_who:similar(vec_be, 1) == 1) then
+  end
+  local along = ox * ax + oy * ay + oz * az
+  -- Союзник вплотную перекрывает корпус/ствол даже чуть сбоку или позади кисти
+  if (friend_dist < 0.75 and along > -0.45 and math.abs(fdy) < 1.8) then
+    return true
+  end
+  -- При крутом прицеливании вверх или вниз 3D-дистанция между кистью и спиной растёт, даже когда корпуса вплотную впереди
+  local hdist_sqr = ox * ox + oz * oz
+  if (hdist_sqr < 0.75 * 0.75 and math.abs(fdy) < 1.8) then
+    local haim_sqr = dx * dx + dz * dz
+    local along_2d = haim_sqr > 0.0001 and ((ox * dx + oz * dz) / math.sqrt(haim_sqr)) or 0
+    if (along_2d > 0.05) then
       return true
     end
   end
+  if (along <= 0.1) then
+    -- Союзник находится сзади или сбоку от ствола: линию огня не перекрывает
+    return false
+  end
+
+  local perp_sqr = math.max(0, ox * ox + oy * oy + oz * oz - along * along)
+  local ray_fdy = math.abs(friend_pos.y - (shooter_pos.y + ay * math.max(0, math.min(aim_len, along))))
+  if along < aim_len - 0.5 then
+    if friend_dist <= 3.0 then
+      if math.abs(fdy) >= 1.8 and ray_fdy >= 1.8 then
+        return false
+      end
+      if perp_sqr <= 0.95 * 0.95 then
+        return true
+      end
+      -- Учитываем лежащего раненого союзника вплотную перед стволом: по вертикали 3D-перпендикуляр больше 0.95 м, но по горизонтали он прямо на линии огня
+      local haim_sqr = dx * dx + dz * dz
+      if haim_sqr > 0.0001 then
+        local along_2d = (ox * dx + oz * dz) / math.sqrt(haim_sqr)
+        if along_2d > 0.1 then
+          local perp_2d_sqr = math.max(0, hdist_sqr - along_2d * along_2d)
+          return perp_2d_sqr <= 0.85 * 0.85
+        end
+      end
+      return false
+    end
+    local sid = type(self.object.id) == "function" and self.object:id() or nil
+    local gw_managed = sid and gw_squad_combat and type(gw_squad_combat.active_role) == "function" and
+      gw_squad_combat.active_role(sid) and state_mgr and type(state_mgr.get_state) == "function" and
+      state_mgr.get_state(self.object) ~= "idle"
+    local wpn = gw_managed and type(self.object.active_item) == "function" and self.object:active_item() or nil
+    local ws = wpn and IsWeapon(wpn) and type(wpn.get_state) == "function" and wpn:get_state() or nil
+    local hold_cone = self.st.__verso_active == true
+    local in_cone
+    if gw_managed and ws ~= 12 and ws ~= 13 and not hold_cone then
+      -- Active gw_squad_combat already gates turning bursts in state_mgr and safe_lane; avoid doorway 1.25m turning hijacks.
+      local gw_r = 0.65 + along * 0.025
+      in_cone = perp_sqr <= gw_r * gw_r
+    elseif gw_managed then
+      -- Tighter cone during active bursts (ws == 12/13) beyond 3.0m so turning does not hijack multi-squad doorway/street fire.
+      local burst_r = 0.75 + along * 0.02
+      in_cone = perp_sqr <= burst_r * burst_r
+    else
+      local radius = (turning and 1.25 or 0.95) + along * (turning and 0.08 or 0.015)
+      in_cone = perp_sqr <= radius * radius
+    end
+    if not in_cone then
+      return false
+    end
+    if not (self.object:alive() and friend:alive() and self.object:see(friend)) then
+      if (math.abs(fdy) >= 1.8 and ray_fdy >= 1.8) or has_clear_backstop(shooter_pos, friend_pos) ~= true then
+        return false
+      end
+    end
+    return true
+  end
+
+  -- Если боец под активным управлением gw_squad_combat (а не в движковом ближнем бою), проверку сектора за целью выполняет safe_lane внутри схемы
+  local sid = type(self.object.id) == "function" and self.object:id() or nil
+  if sid and gw_squad_combat and type(gw_squad_combat.active_role) == "function" and gw_squad_combat.active_role(sid) then
+    local sm_st = state_mgr and type(state_mgr.get_state) == "function" and state_mgr.get_state(self.object) or nil
+    if sm_st ~= "idle" then
+      return false
+    end
+  end
+
+  -- Конус перекрёстного огня за целью (прострел насквозь или разброс)
+  if along > math.min(math.max(aim_len + 25, 45), 95) or math.abs(friend_pos.y - be_pos.y) >= 2.5 then
+    return false
+  end
+  local back_r = turning and (1.35 + along * 0.09) or math.min(1.0 + along * 0.045, 2.5)
+  if perp_sqr > back_r * back_r then
+    return false
+  end
+  if along <= aim_len + 1.5 then
+    return true
+  end
+  local clear = has_clear_backstop(be_pos, friend_pos)
+  if clear ~= nil then
+    return clear
+  end
+  return self.object:alive() and friend:alive() and self.object:see(friend) == true
 end
 
-function evaluator_dont_shoot:check_all_in_los()
-  local be = self.object:best_enemy()
-  if not (be and be:alive()) then
+function evaluator_dont_shoot:check_all_in_los(be, lpos, be_id)
+  if not be and not lpos then
+    be, lpos = resolve_fire_target(self.object, true)
+  end
+  if not ((be and be:alive()) or lpos) then
     return false
   end
 
   local npc = self.object
   local st = self.st
   local tg = time_global()
-  local be_id = be:id()
-  local be_pos, shooter_pos, be_dist = get_enemy_snapshot(npc, st, be, tg)
+  be_id = be_id or fire_target_key(be, lpos)
+  local be_pos, shooter_pos, be_dist = get_enemy_snapshot(npc, st, be, tg, be_id, lpos)
 
   -- check if actor in los
   local actor_cached = get_cached_actor_los_result(st, be_id, tg)
@@ -178,39 +465,38 @@ function evaluator_dont_shoot:check_all_in_los()
 
   local sid = npc:id()
   local npc_pos = npc:position()
-  local enemy_pos = be:position()
+  local enemy_pos = lpos or be:position()
   local enemy_dist_sqr = enemy_pos:distance_to_sqr(npc_pos)
-  local id
-  local scan_count = math.min(size, DONT_SHOOT_MAX_SCAN_PER_EVAL)
-  local cursor = self.st.__scan_cursor or 1
+  local max_back_dist = math.min(math.max((be_dist or 15) + 25, 45), 95)
+  local max_back_sqr = max_back_dist * max_back_dist
 
-  -- check if any neutral or ally in los
-  for offset = 0, scan_count - 1 do
-    local index = ((cursor + offset - 1) % size) + 1
-    id = db.OnlineStalkers[index]
+  -- Проверяем всех близких живых союзников и нейтралов без ограничения выборки
+  for i = 1, size do
+    local id = db.OnlineStalkers[i]
     local friend = id and id ~= sid and db.storage[id] and db.storage[id].object
 
-    if (friend and IsStalker(friend)) then
-      if (not friend:alive() or npc:relation(friend) >= 2) then
-      else
-        local friend_pos = friend:position()
-        local friend_dist_sqr = friend_pos:distance_to_sqr(npc_pos)
-        local friend_enemy_dist_sqr = friend_pos:distance_to_sqr(enemy_pos)
-
-        if
-          (friend_dist_sqr <= DONT_SHOOT_MAX_CHECK_DIST_SQR and friend_dist_sqr <= enemy_dist_sqr and
-            friend_enemy_dist_sqr <= enemy_dist_sqr and
-            self:check_in_los(friend, be, be_pos, shooter_pos, be_dist) == true)
-         then
+    if (friend and IsStalker(friend) and friend:alive() and npc:relation(friend) < 2) then
+      local friend_pos = friend:position()
+      local friend_dist_sqr = friend_pos:distance_to_sqr(npc_pos)
+      if (friend_dist_sqr <= DONT_SHOOT_MAX_CHECK_DIST_SQR) then
+        local close_pass = friend_dist_sqr <= 9.0 or
+          (friend_dist_sqr <= enemy_dist_sqr and friend_pos:distance_to_sqr(enemy_pos) <= enemy_dist_sqr) or
+          (friend_dist_sqr <= max_back_sqr and friend_pos:distance_to_sqr(enemy_pos) <= 2025)
+        if (close_pass and self:check_in_los(friend, be, be_pos, shooter_pos, be_dist) == true) then
           self.st.friend_id = id
-          self.st.__scan_cursor = ((index) % size) + 1
           return true
         end
       end
     end
   end
 
-  self.st.__scan_cursor = ((cursor + scan_count - 1) % size) + 1
+  local gw_active = sid and gw_squad_combat and type(gw_squad_combat.active_role) == "function" and
+    gw_squad_combat.active_role(sid) or false
+  local sm_st = gw_active and state_mgr and type(state_mgr.get_state) == "function" and state_mgr.get_state(npc) or nil
+  if (not gw_active or sm_st == "idle") and gw_squad_tactics and type(gw_squad_tactics.safe_lane) == "function" and
+      not gw_squad_tactics.safe_lane(npc, enemy_pos, tg) then
+    return true
+  end
 
   return false
 end
@@ -223,36 +509,92 @@ function evaluator_dont_shoot:evaluate()
     return false
   end
 
-  local be = npc:best_enemy()
-  local be_id = be and be:id() or nil
-  local tg = time_global()
+  local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
+  if lad_fn and lad_fn(npc) ~= nil then
+    cease_weapon_fire(npc)
+    st.__last_eval_result = nil
+    st.__last_eval_time = nil
+    st.__hold_until = nil
+    return set_flag(npc, false)
+  end
 
-  if (be and can_use_cached_dont_shoot(st, tg, be_id)) then
+  local wpn = type(npc.active_item) == "function" and npc:active_item() or nil
+  local has_wpn = wpn and IsWeapon(wpn)
+  local ws = has_wpn and type(wpn.get_state) == "function" and wpn:get_state() or nil
+  local sid = type(npc.id) == "function" and npc:id() or nil
+  local tg = time_global()
+  local gw_active = is_gw_active_fighter(npc, sid)
+  local verso_hold = st.__verso_active == true and st.__hold_until ~= nil and tg < st.__hold_until
+  local sm_st = gw_active and state_mgr and type(state_mgr.get_state) == "function" and state_mgr.get_state(npc) or nil
+  local is_fire_state = type(sm_st) == "string" and string.find(sm_st, "fire", 1, true) ~= nil
+  local is_firing = ws == 12 or ws == 13 or is_fire_state or (gw_active and verso_hold)
+
+  local be, lpos = resolve_fire_target(npc, is_firing)
+  local be_id = fire_target_key(be, lpos)
+
+  if ((be or lpos) and can_use_cached_dont_shoot(st, tg, be_id)) then
     return set_flag(npc, st.__last_eval_result)
   end
 
-  if not (be and be:alive()) then
+  if not ((be and be:alive()) or lpos) then
+    st.__hold_until = nil
     return set_flag(npc, update_dont_shoot_cache(st, tg, nil, false))
   end
 
-  if not npc:see(be) then
-    return set_flag(npc, update_dont_shoot_cache(st, tg, be_id, false))
+  if type(npc.active_item) == "function" and not has_wpn then
+    st.__last_eval_result = nil
+    st.__hold_until = nil
+    return set_flag(npc, false)
+  end
+
+  if not lpos and not (npc:alive() and be:alive() and npc:see(be)) then
+    -- Пока ствол реально стреляет по пропавшей с глаз цели (fire_make_sense), или движковый action_combat_planner
+    -- продолжает вести только что виденную цель (которую перекрыл союзник перед самым выстрелом),
+    -- контролируем линию огня.
+    local mgr = type(npc.motivation_action_manager) == "function" and npc:motivation_action_manager() or nil
+    local native_blind_fire = mgr and type(mgr.initialized) == "function" and mgr:initialized() and
+      stalker_ids and mgr:current_action_id() == stalker_ids.action_combat_planner and
+      type(npc.memory_time) == "function" and (tg - (npc:memory_time(be) or -99999)) < 4500
+    if ws ~= 12 and ws ~= 13 and not native_blind_fire and not (gw_active and (is_fire_state or verso_hold)) then
+      st.__last_eval_result = nil
+      st.__hold_until = nil
+      return set_flag(npc, false)
+    end
   end
 
   if (db.storage[npc:id()].panicked) then
+    st.__hold_until = nil
     return set_flag(npc, update_dont_shoot_cache(st, tg, be_id, false))
+  end
+
+  -- Под активным управлением gw_squad_combat не перехватываем бойца в action_verso, пока он не стреляет
+  -- (бежит в укрытие / штурм / добивание / прячется): safe_lane не даст открыть огонь, а при *_fire проверка сработает сразу.
+  if sid and gw_smart_cover and type(gw_smart_cover.owns) == "function" and gw_smart_cover.owns(sid) then
+    st.__last_eval_result = nil
+    st.__hold_until = nil
+    return set_flag(npc, false)
+  end
+  if ws ~= 12 and ws ~= 13 and not (st.__hold_until and tg < st.__hold_until) then
+    if gw_active and st.__verso_active ~= true then
+      if type(sm_st) == "string" and sm_st ~= "idle" and not is_fire_state then
+        st.__last_eval_result = nil
+        st.__hold_until = nil
+        return set_flag(npc, false)
+      end
+    end
   end
 
   if (st.__hold_until and validate(npc, st.vertex_id) and tg < st.__hold_until) then
     return set_flag(npc, update_dont_shoot_cache(st, tg, be_id, true))
   end
 
-  if (self:check_all_in_los()) then
-    st.__hold_until = tg + 2500
+  if (self:check_all_in_los(be, lpos, be_id)) then
+    st.__hold_until = tg + (gw_active and 160 or 260)
     return set_flag(npc, update_dont_shoot_cache(st, tg, be_id, true))
   end
 
   st.friend_id = nil
+  st.__hold_until = nil
   if (st.vertex_id) then
     db.used_level_vertex_ids[st.vertex_id] = nil
     st.vertex_id = nil
@@ -269,7 +611,12 @@ end
 
 function action_verso:initialize()
   action_base.initialize(self)
+  self.st.__verso_active = true
   local npc = self.object
+  cease_weapon_fire(npc)
+  if type(npc.use_smart_covers_only) == "function" and not npc:in_smart_cover() then
+    npc:use_smart_covers_only(false)
+  end
   --npc:set_desired_position()
   --npc:set_desired_direction()
 end
@@ -278,39 +625,51 @@ function action_verso:execute()
   action_base.execute(self)
 
   local npc = self.object
+  cease_weapon_fire(npc)
 
-  local be = npc:best_enemy()
-  if not (be) then
+  local be, lpos = resolve_fire_target(npc, true)
+  if not (be or lpos) then
     return
   end
 
+  local tg = time_global()
+  if self.st.vertex_id and (self.st.vertex_id == npc:level_vertex_id() or
+      (type(npc.path_completed) == "function" and npc:path_completed()) or
+      (self.st.__vertex_until and tg >= self.st.__vertex_until)) then
+    db.used_level_vertex_ids[self.st.vertex_id] = nil
+    self.st.vertex_id = nil
+    self.st.__vertex_until = nil
+  end
   local friend = self.st.friend_id and db.storage[self.st.friend_id] and db.storage[self.st.friend_id].object
   if not (self.st.vertex_id) then
-    local be_pos = be:position()
+    local be_pos = (be and be:position()) or lpos
     local rnd = math.random(1, 100)
-    if (rnd < 33) then
+    if (not friend or rnd < 50) then
       self.st.vertex_id = alun_utils.try_to_strafe(npc)
-    elseif (rnd < 66) then
-      self.st.vertex_id = alun_utils.try_go_position(npc, be_pos)
     else
       self.st.vertex_id = alun_utils.try_go_aside_object(npc, friend, be_pos)
     end
+    self.st.__vertex_until = self.st.vertex_id and (tg + 2000) or nil
   end
 
+  local look_target = be and {look_object = be} or {look_position = lpos}
+  local keep_crouch = should_keep_crouch(npc)
   if (self.st.vertex_id == nil or self.st.vertex_id == npc:level_vertex_id()) then
     if (self.st.vertex_id) then
       db.used_level_vertex_ids[self.st.vertex_id] = nil
       self.st.vertex_id = nil
     end
-    state_mgr.set_state(npc, "threat", nil, nil, {look_object = be})
+    self.st.__vertex_until = nil
+    state_mgr.set_state(npc, keep_crouch and "hide_na" or "threat", nil, nil, look_target, {fast_set = true})
     return
   end
 
-  state_mgr.set_state(npc, "raid", nil, nil, {look_object = be})
+  state_mgr.set_state(npc, keep_crouch and "sneak_run" or "raid", nil, nil, look_target, {fast_set = true})
 end
 
 function action_verso:finalize()
   action_base.finalize(self)
+  self.st.__verso_active = nil
   if (self.st.vertex_id) then
     db.used_level_vertex_ids[self.st.vertex_id] = nil
     self.st.vertex_id = nil

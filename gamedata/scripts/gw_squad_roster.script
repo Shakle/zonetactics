@@ -1,0 +1,29 @@
+-- Состав для ПДА проверяется по живым серверным/клиентским объектам, без изменения отряда из подсказки.
+-- Нативный npc_count() считает записи в группе: там могут ещё оставаться погибшие и удалённые ID.
+function count(squad, details)
+  if not squad or squad.__gw_released then return 0, 0, 0 end
+  local total, wounded, nearby = 0, 0, 0
+  local commander = details and alife_object(squad:commander_id())
+  local origin = commander and commander.position
+  for member in squad:squad_members() do
+    local se = alife_object(member.id)
+    -- После повторного использования ID чужой NPC не становится бойцом старого отряда.
+    if se and (se.group_id == nil or se.group_id == squad.id) then
+      local st = db.storage[member.id]
+      local npc = st and st.object
+      local alive = type(se.alive) == "function" and se:alive()
+      if npc then alive = alive and npc:alive() end
+      if alive then
+        total = total + 1
+        if details and npc and IsWounded(npc) then wounded = wounded + 1 end
+        if npc and origin and npc:position():distance_to_sqr(origin) <= 50 ^ 2 then nearby = nearby + 1 end
+      end
+    end
+  end
+  return total, wounded, nearby
+end
+
+function departing(squad, smart)
+  local target = squad.assigned_target_id
+  return type(target) == "number" and target >= 0 and target < (MAX_COUNT_ID_SIZE or 65535) and target ~= smart.id
+end

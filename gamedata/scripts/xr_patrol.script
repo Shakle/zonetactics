@@ -25,12 +25,12 @@ formations["line"] = {
 }
 
 formations["back"] = {
-  {dir = vector():set(0.3, 0, -1), dist = 1.2},
-  {dir = vector():set(-0.3, 0, -1), dist = 2.4},
-  {dir = vector():set(0.3, 0, -1), dist = 3.6},
-  {dir = vector():set(-0.3, 0, -1), dist = 4.8},
-  {dir = vector():set(0.3, 0, -1), dist = 6},
-  {dir = vector():set(-0.3, 0, -1), dist = 7.2}
+  {dir = vector():set(0.55, 0, -1), dist = 1.8},
+  {dir = vector():set(-0.55, 0, -1), dist = 3.3},
+  {dir = vector():set(0.55, 0, -1), dist = 4.8},
+  {dir = vector():set(-0.55, 0, -1), dist = 6.3},
+  {dir = vector():set(0.55, 0, -1), dist = 7.8},
+  {dir = vector():set(-0.55, 0, -1), dist = 9.3}
 
   --[[
 										 { dir = vector ():set (-0.89442718, 0, -0.44721359), dist = 2.2360680 },
@@ -303,6 +303,52 @@ end
 --'-------------------------------------------------------------------------------------------------------------------
 --' Actions
 --'--------------------------------------------------------------------------------------------------------------------
+local slow_patrol_states = {patrol = true, walk = true, walk_noweap = true, raid = true, sneak = true}
+local function patrol_combat_alert(npc, tg)
+  if not (gw_squad_combat and npc) then return nil, false, false end
+  local on_lad = type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now(npc) ~= nil
+  local sector = (not on_lad) and type(gw_squad_combat.alert_direction) == "function" and
+    gw_squad_combat.alert_direction(npc, tg) or nil
+  local urgent = sector ~= nil or (type(gw_squad_combat.is_urgent) == "function" and
+    gw_squad_combat.is_urgent(npc, tg) == true)
+  return sector, urgent, on_lad
+end
+
+-- 2026-11-24: защита от бега/ходьбы на месте в патруле (например при встрече на узкой лестнице после боя)
+local function patrol_move_stalled(npc, st, tg, urgent)
+  if not npc or type(npc.position) ~= "function" then return false end
+  local mm = db and db.storage and db.storage[npc:id()] and db.storage[npc:id()].move_mgr
+  if mm and (mm.__ladder_restore or mm.__yield_restore) then
+    st.__stuck_pos, st.__stuck_since, st.__stuck_seen = nil, nil, nil
+    return false
+  end
+  if st.__stuck_hold_until and tg < st.__stuck_hold_until then
+    state_mgr.set_state(npc, urgent and "threat_na" or "guard")
+    return true
+  end
+  if type(npc.movement_type) == "function" and npc:movement_type() == move.stand then
+    st.__stuck_pos, st.__stuck_since, st.__stuck_seen = nil, nil, nil
+    return false
+  end
+  local p = npc:position()
+  if not p then return false end
+  if not st.__stuck_pos or (p.x - st.__stuck_pos.x) ^ 2 + (p.z - st.__stuck_pos.z) ^ 2 >= 0.4 ^ 2 or
+      (st.__stuck_seen and tg - st.__stuck_seen > 1500) then
+    st.__stuck_pos = {x = p.x, z = p.z}
+    st.__stuck_since = tg
+    st.__stuck_seen = tg
+    return false
+  end
+  st.__stuck_seen = tg
+  if tg - st.__stuck_since >= 2000 then
+    st.__stuck_hold_until = tg + 4000
+    st.__stuck_pos, st.__stuck_since = nil, nil
+    state_mgr.set_state(npc, urgent and "threat_na" or "guard")
+    return true
+  end
+  return false
+end
+
 class "action_commander"(action_base)
 function action_commander:__init(npc, action_name, storage)
   super(nil, action_name)
@@ -319,6 +365,8 @@ function action_commander:initialize()
 end
 function action_commander:activate_scheme()
   self.st.signals = {}
+  self.st.__stuck_pos, self.st.__stuck_since, self.st.__stuck_seen, self.st.__stuck_hold_until = nil, nil, nil, nil
+  self.__alert_hold = nil
   --printf ("[XR_PATROL] SET PATROL PATH : %s", self.st.path_walk)
   if self.st.path_walk_info == nil then
     self.st.path_walk_info = utils.path_parse_waypoints(self.st.path_walk)
@@ -343,9 +391,33 @@ function action_commander:activate_scheme()
 end
 function action_commander:execute()
   action_base.execute(self)
+  local tg = time_global()
+  if self.move_mgr and self.move_mgr.check_nav_yield and self.move_mgr:check_nav_yield(tg) then
+    return
+  end
+  local sector, urgent = patrol_combat_alert(self.object, tg)
+  if sector ~= nil then
+    self.__alert_hold = true
+    state_mgr.set_state(self.object, "threat_na", nil, nil, {look_position = sector}, {fast_set = true})
+    patrols[self.st.patrol_key]:set_command(self.object, "threat_na", self.st.formation)
+    return
+  elseif self.__alert_hold then
+    self.__alert_hold = nil
+    if self.move_mgr and self.move_mgr.continue then
+      self.move_mgr:continue()
+    end
+  end
+  if patrol_move_stalled(self.object, self.st, tg, urgent) then
+    patrols[self.st.patrol_key]:set_command(self.object, urgent and "threat_na" or "guard", self.st.formation)
+    return
+  end
   self.move_mgr:update()
 
   local new_state = state_mgr.get_state(self.object)
+  if urgent and (new_state == "guard" or new_state == "wait" or new_state == "wait_na") then
+    new_state = "threat_na"
+    state_mgr.set_state(self.object, "threat_na", nil, nil, nil, {fast_set = true})
+  end
   local old_state = self.old_state
 
   if old_state ~= new_state then
@@ -377,6 +449,7 @@ function action_commander:execute()
 end
 ----------------------
 function action_commander:finalize()
+  self.__alert_hold = nil
   if self.object:alive() == true then
     ----printf ("ACTION_COMMANDER:FINALIZE CALLED")
     patrols[self.st.patrol_key]:set_command(self.object, "guard", self.st.formation)
@@ -429,6 +502,8 @@ function action_patrol:initialize()
 end
 function action_patrol:activate_scheme()
   self.st.signals = {}
+  self.st.__stuck_pos, self.st.__stuck_since, self.st.__stuck_seen, self.st.__stuck_hold_until = nil, nil, nil, nil
+  self.__urgent_patrol = nil
   --printf ("[XR_PATROL] SET SOLDIER PATROL PATH : %s", self.st.path_walk)
   if self.st.path_walk_info == nil then
     self.st.path_walk_info = utils.path_parse_waypoints(self.st.path_walk)
@@ -450,16 +525,45 @@ function action_patrol:activate_scheme()
 end
 function action_patrol:execute()
   action_base.execute(self)
+  local tg = time_global()
+  local sector, urgent, on_lad = patrol_combat_alert(self.object, tg)
+  local yield_vid = gw_squad_combat and type(gw_squad_combat.nav_check_yield) == "function" and
+    gw_squad_combat.nav_check_yield(self.object, tg) or nil
+  if yield_vid then
+    self.object:set_path_type(game_object.level_path)
+    self.l_vid = utils.send_to_nearest_accessible_vertex(self.object, yield_vid)
+    local arrived = (not on_lad) and self.l_vid == self.object:level_vertex_id()
+    state_mgr.set_state(self.object,
+      arrived and (urgent and "threat_na" or "guard") or (urgent and "assault" or "patrol"),
+      nil, nil, nil, {fast_set = true})
+    return
+  end
+  if sector ~= nil then
+    self.time_to_update = 0
+    state_mgr.set_state(self.object, "threat_na", nil, nil, {look_position = sector}, {fast_set = true})
+    return
+  end
+  if patrol_move_stalled(self.object, self.st, tg, urgent) then
+    return
+  end
+
+  if urgent and not self.__urgent_patrol then
+    self.__urgent_patrol = true
+    self.time_to_update = 0
+  elseif not urgent and self.__urgent_patrol then
+    self.__urgent_patrol = nil
+    self.time_to_update = 0
+  end
 
   --'	if db.actor and xr_logic.try_switch_to_another_section (self.object, self.st, db.actor) then
   --'       return
   --'	end
 
-  if self.time_to_update - time_global() > 0 then
+  if self.time_to_update - tg > 0 then
     return
   end
 
-  self.time_to_update = time_global() + 1000
+  self.time_to_update = tg + 1000
 
   self.l_vid, self.dir, self.cur_state = patrols[self.st.patrol_key]:get_npc_command(self.object)
   -- get_npc_command может вернуть nil (нет командира / NPC не в списке) —
@@ -468,7 +572,26 @@ function action_patrol:execute()
     return
   end
 
-  self.l_vid = utils.send_to_nearest_accessible_vertex(self.object, self.l_vid)
+  local wait_vid, lad_blocked
+  if gw_squad_combat and type(gw_squad_combat.nav_ladder_pass) == "function" then
+    wait_vid, _, lad_blocked = gw_squad_combat.nav_ladder_pass(self.object, self.l_vid, tg)
+    if not wait_vid and lad_blocked and type(self.object.level_vertex_id) == "function" then
+      wait_vid = self.object:level_vertex_id()
+    end
+  end
+  if wait_vid then
+    self.object:set_path_type(game_object.level_path)
+    self.l_vid = utils.send_to_nearest_accessible_vertex(self.object, wait_vid)
+    local arrived = self.l_vid == self.object:level_vertex_id()
+    local wait_state = arrived and (urgent and "threat_na" or "guard") or
+      ((urgent and slow_patrol_states[self.cur_state]) and "assault" or self.cur_state)
+    state_mgr.set_state(self.object, wait_state)
+    return
+  end
+
+  local steer_vid = gw_squad_combat and type(gw_squad_combat.nav_crowd_steer) == "function" and
+    gw_squad_combat.nav_crowd_steer(self.object, self.l_vid, tg) or self.l_vid
+  self.l_vid = utils.send_to_nearest_accessible_vertex(self.object, steer_vid)
   local desired_direction = self.dir
   --printf("desired_direction = %s", vec_to_str(desired_direction))
   if desired_direction ~= nil and not utils.vector_cmp(desired_direction, vector():set(0, 0, 0)) then
@@ -478,9 +601,18 @@ function action_patrol:execute()
   self.object:set_path_type(game_object.level_path)
 
   --'перемещаемся по пути
-  state_mgr.set_state(self.object, self.cur_state)
+  local mv_state = self.cur_state
+  if urgent then
+    if slow_patrol_states[mv_state] then
+      mv_state = "assault"
+    elseif mv_state == "guard" or mv_state == "wait" or mv_state == "wait_na" then
+      mv_state = "threat_na"
+    end
+  end
+  state_mgr.set_state(self.object, mv_state)
 end
 function action_patrol:finalize()
+  self.__urgent_patrol = nil
   if self.object:alive() == true then
     self.move_mgr:finalize()
   end

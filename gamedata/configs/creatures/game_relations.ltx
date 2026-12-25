@@ -274,8 +274,14 @@ immunities_novice_k			= 1.0
 immunities_experienced_k	= 1.0
 visibility_novice_k			= 1.0
 visibility_experienced_k	= 1.0
-dispersion_novice_k			= 1.0
-dispersion_experienced_k	= 0.8
+dispersion_novice_k			= 1.2
+dispersion_experienced_k	= 1.0
+; Global War (engine 2026-11-03): accuracy by the mod's real ranks (0..15000). rank_scale = the rank that counts
+; as the best; the dispersion goes from dispersion_low_rank_k at rank 0 to dispersion_high_rank_k at rank_scale.
+; Older engines ignore these keys and keep the two lines above (every NPC from rank 100 up = experienced).
+rank_scale				= 15000
+dispersion_low_rank_k	= 1.35
+dispersion_high_rank_k	= 0.85
 
 
 ; ???????? ????????? ?????? ??? ??????????? ? ????? ????? ????????
