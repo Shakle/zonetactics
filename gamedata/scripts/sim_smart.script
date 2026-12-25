@@ -748,7 +748,11 @@ function try_to_respawn_faction(smart)
       -- (sim_factions.update), so a disabled or never-created faction has no entry
       -- here at all and must be skipped instead of indexed.
       local fi = sim_factions.faction_information[faction]
+      local is_eliminated = gm_faction_leaders_events_after_dead and
+        type(gm_faction_leaders_events_after_dead.is_faction_eliminated) == "function" and
+        gm_faction_leaders_events_after_dead.is_faction_eliminated(faction)
       local faction_can_be_respawned =
+        (not is_eliminated) and
         db.actor_binder and db.actor_binder.faction_respawn and db.actor_binder.faction_respawn[faction]
 
       if fi and fi.base_count and fi.base_count < 1 and faction_can_be_respawned then
@@ -959,6 +963,11 @@ function check_npc(smart, customTime)
   -- faction_information only holds sim_tables.active_factions, so a smart owned
   -- by a disabled faction has no entry and must be skipped, not indexed.
   if not sim_factions.faction_information[smart.owning_faction] then
+    return
+  end
+  if gm_faction_leaders_events_after_dead and
+      type(gm_faction_leaders_events_after_dead.is_faction_eliminated) == "function" and
+      gm_faction_leaders_events_after_dead.is_faction_eliminated(smart.owning_faction) then
     return
   end
 
@@ -1425,6 +1434,11 @@ function spawn_defense_squad(smart)
   if not board then return end
   local fi = sim_factions.faction_information[faction]
   if not fi or not fi.respawn_defend or fi.respawn_defend <= 0 then return end
+  if gm_faction_leaders_events_after_dead and
+      type(gm_faction_leaders_events_after_dead.is_faction_eliminated) == "function" and
+      gm_faction_leaders_events_after_dead.is_faction_eliminated(faction) then
+    return
+  end
 
   local now = game.get_game_time()
   local last, interval = defense_timers[id], defense_next_update[id]
@@ -1645,6 +1659,11 @@ function spawn_attack_squad(smart)
   -- by a disabled faction has no entry and must be skipped, not indexed.
   local faction = smart.owning_faction
   if not sim_factions.faction_information[faction] then
+    return
+  end
+  if gm_faction_leaders_events_after_dead and
+      type(gm_faction_leaders_events_after_dead.is_faction_eliminated) == "function" and
+      gm_faction_leaders_events_after_dead.is_faction_eliminated(faction) then
     return
   end
 

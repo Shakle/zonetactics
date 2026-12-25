@@ -1963,10 +1963,17 @@ function se_smart_terrain:try_respawn()
       self.faction = self.default_faction
     end
 
+    local function is_eliminated_faction(fac)
+      return fac and gm_faction_leaders_events_after_dead and
+        type(gm_faction_leaders_events_after_dead.is_faction_eliminated) == "function" and
+        gm_faction_leaders_events_after_dead.is_faction_eliminated(fac)
+    end
+
     local max_respawn_count
     for k, v in pairs(self.respawn_params) do
       if (v.num and self.already_spawned[k] and self.already_spawned[k].num) then
-        if (self.faction_controlled == nil) or (self.faction ~= nil and v.faction == self.faction) then
+        if (not is_eliminated_faction(v.faction)) and
+            ((self.faction_controlled == nil) or (self.faction ~= nil and v.faction == self.faction)) then
           max_respawn_count = tonumber(xr_logic.pick_section_from_condlist(db.actor, self, v.num) or 0)
 
           if max_respawn_count > self.already_spawned[k].num then
@@ -1992,6 +1999,8 @@ function se_smart_terrain:try_respawn()
 
       if (sect_to_spawn_params.squads) then
         local squad
+        local sect_choice = sect_to_spawn_params.squads[math_random(1, #sect_to_spawn_params.squads)]
+        local sect_fac = type(sect_choice) == "string" and string.match(sect_choice, "^(.-)_sim_squad_") or nil
         if (IsSurvivalMode() and math_random(1, 100) < 90) then
           local t = {
             "simulation_zombie",
@@ -1999,17 +2008,21 @@ function se_smart_terrain:try_respawn()
             "simulation_zombie",
             "simulation_zombie",
             "simulation_zombie",
-            "zombied_sim_squad_novice",
-            "zombied_sim_squad_advanced",
-            "zombied_sim_squad_veteran",
             "simulation_fracture",
             "simulation_snork"
           }
+          if not is_eliminated_faction("zombied") then
+            t[#t + 1] = "zombied_sim_squad_novice"
+            t[#t + 1] = "zombied_sim_squad_advanced"
+            t[#t + 1] = "zombied_sim_squad_veteran"
+          end
           squad = SIMBOARD:create_squad(self, t[math_random(#t)])
+        elseif is_eliminated_faction(sect_fac) and not has_alife_info("actor_made_wish_for_control") then
+          return
         else
           squad =
             has_alife_info("actor_made_wish_for_control") and SIMBOARD:create_squad(self, "simulation_controller_psy") or
-            SIMBOARD:create_squad(self, sect_to_spawn_params.squads[math_random(1, #sect_to_spawn_params.squads)])
+            SIMBOARD:create_squad(self, sect_choice)
         end
 
         if (squad) then

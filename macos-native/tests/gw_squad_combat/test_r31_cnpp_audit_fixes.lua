@@ -1454,15 +1454,17 @@ case("R31_7_medicine_70pct_cap_and_medic_interrupt", function()
 end)
 
 -- ============================================================================
--- 8. P1 #9: Doors (C++ & Lua Duplicate Removal) & ai_space.cpp box.c
+-- 8. P1 #9: Doors (Cooldown-Guarded Lua Fallback) & ai_space.cpp box.c
 -- ============================================================================
 case("R31_8_doors_and_climable_box_c", function()
   local door_open_calls, door_close_calls = 0, 0
+  local now_tg = 50000
+  local actor_pos = make_vec(0, 0, 0)
   local m_env = make_env({
-    time_global = function() return 50000 end,
-    device = function() return { time_global = function() return 50000 end, precache_frame = 0 } end,
+    time_global = function() return now_tg end,
+    device = function() return { time_global = function() return now_tg end, precache_frame = 0 } end,
     db = {
-      actor = { position = function() return make_vec(0, 0, 0) end, alive = function() return true end },
+      actor = { position = function() return actor_pos end, alive = function() return true end },
       storage = { [3001] = {} },
       level_doors = { [1] = { id = 1 } },
     },
@@ -1479,6 +1481,7 @@ case("R31_8_doors_and_climable_box_c", function()
     npc_update_profile_end = function() end,
     get_object_squad = function() return nil end,
     get_console = function() return nil end,
+    npc_in_actor_frustrum = function() return false end,
     callback = {},
   })
   load_script("gamedata/scripts/xr_motivator.script", m_env)
@@ -1497,17 +1500,44 @@ case("R31_8_doors_and_climable_box_c", function()
   binder.object = npc_m
   binder.st = m_env.db.storage[3001]
   binder.opened_doors = {}
-  -- Force all update buckets due
-  binder.__next_medium, binder.__next_slow, binder.__next_switch, binder.__next_callback = 0, 0, 0, 0
+  -- Near lane with empty opened_doors: runs try_to_open_door, skips try_to_close_door
+  binder.__npc_doors_interval, binder.__npc_doors_next = 500, 0
+  binder.__npc_medium_interval, binder.__npc_medium_next = 800, 0
+  binder.__npc_slow_interval, binder.__npc_slow_next = 1000, 0
+  binder.__npc_switch_interval, binder.__npc_switch_next = 800, 0
+  binder.__npc_callback_interval, binder.__npc_callback_next = 800, 0
   binder:update(16)
-  assert(door_open_calls == 0 and door_close_calls == 0,
-    "xr_motivator must NOT call Lua ph_door.try_to_open_door/try_to_close_door duplicates for living stalkers")
+  assert(door_open_calls == 1 and door_close_calls == 0,
+    "xr_motivator near lane must call ph_door.try_to_open_door and skip try_to_close_door when opened_doors is empty")
+  -- Near lane with tracked opened_doors: calls both open and close fallback
+  binder.opened_doors[1] = 0
+  binder.__npc_doors_next = 0
+  binder:update(16)
+  assert(door_open_calls == 2 and door_close_calls == 1,
+    "xr_motivator near lane must call ph_door.try_to_close_door when opened_doors is non-empty")
+  -- Far lane skips door scan completely
+  actor_pos = make_vec(150, 0, 150)
+  binder.__npc_doors_next, binder.__npc_slow_next = 0, 0
+  binder:update(16)
+  assert(door_open_calls == 2 and door_close_calls == 1,
+    "xr_motivator far lane must skip Lua door fallback calls")
 
-  -- ph_door.try_to_open_door & try_to_close_door remain intact for 73.9 compatibility
-  local pd_env = make_env({ db = { level_doors = {} } })
+  -- ph_door.try_to_open_door & try_to_close_door remain intact with cooldown tracking
+  local pd_env = make_env({ time_global = function() return now_tg end, db = { level_doors = {} } })
   load_script("gamedata/scripts/ph_door.script", pd_env)
   assert(type(pd_env.try_to_open_door) == "function" and type(pd_env.try_to_close_door) == "function",
     "ph_door.try_to_open_door and try_to_close_door must remain intact")
+  local test_st = { not_for_npc = false, locked = false, closed = true, no_force = true }
+  local test_act = {
+    object = { id = function() return 99 end, set_fastcall = function() end, get_physics_shell = function() return nil end },
+    st = test_st,
+    show_tips = false,
+    joint = { set_max_force_and_velocity = function() end },
+    get_physics_object = function() return { set_door_ignore_dynamics = function() end } end,
+  }
+  test_act.object.get_physics_object = test_act.get_physics_object
+  pd_env.action_door.open_door(test_act, true)
+  assert(test_st.__last_toggle_tg == now_tg, "action_door:open_door must record __last_toggle_tg")
 
   -- C++ source checks & mirror parity (repo vs build-source)
   local repo_doors = "macos-native/engine-src/src/xrGame/doors_actor.cpp"

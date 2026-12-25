@@ -3814,6 +3814,43 @@ index 895309d..fc0b0c0 100644
      Device.Shutdown();
  
      return 0;
+diff --git a/src/xrEngine/xrSheduler.cpp b/src/xrEngine/xrSheduler.cpp
+index 4e8485f..5177a8a 100644
+--- a/src/xrEngine/xrSheduler.cpp
++++ b/src/xrEngine/xrSheduler.cpp
+@@ -865,13 +865,18 @@ bool CSheduler::IsNear(const Item& item, bool keep) const
+     }
+ }
+ 
+-// Step 4d: see the comment at ps_shed_urgent_share. Only the living creatures are asked (one virtual call): the rest of
+-// the near class is never urgent. On the Game thread between the updates (the requeue, the scans, RebuildNearFar);
+-// shedule_Urgent reads the state of the game logic (see CAI_Stalker::shedule_Urgent)
++// Step 4d: see the comment at ps_shed_urgent_share. Living creatures and active-fuse world explosives are asked
++// (one virtual call); sleeping barrels and the rest of the near class stay in ItemsNear. On the Game thread between
++// the updates (the requeue, the scans, RebuildNearFar); shedule_Urgent reads the state of the game logic
+ bool CSheduler::IsUrgent(const Item& item)
+ {
+-    return item.Object && item.NearKind == ShedNearCreature && ShedAlive(*item.GameObject) &&
+-        item.Object->shedule_Urgent();
++    if (!item.Object)
++        return false;
++    if (item.NearKind == ShedNearCreature)
++        return ShedAlive(*item.GameObject) && item.Object->shedule_Urgent();
++    if (item.NearKind == ShedNearExplosive)
++        return item.GameObject->H_Root() == item.GameObject && item.Object->shedule_Urgent();
++    return false;
+ }
+ 
+ xr_vector<CSheduler::Item>& CSheduler::NearHeapOf(const Item& item)
+@@ -1456,7 +1461,7 @@ void CSheduler::ProcessStep()
+         {
+             for (const auto& it : *list)
+             {
+-                if (IsUrgent(it))
++                if (it.NearKind == ShedNearCreature && IsUrgent(it))
+                     ++urgent_creatures;
+             }
+         }
 diff --git a/src/xrGame/CharacterPhysicsSupport.cpp b/src/xrGame/CharacterPhysicsSupport.cpp
 index b35ed3b..1191ef6 100644
 --- a/src/xrGame/CharacterPhysicsSupport.cpp
@@ -4341,6 +4378,34 @@ index 9301483..fdc58e4 100644
          m_fDeltaPower -= hit_power * m_fPowerHitPart;
          break;
      default: { R_ASSERT2(0, "unknown hit type");
+diff --git a/src/xrGame/ExplosiveItem.cpp b/src/xrGame/ExplosiveItem.cpp
+index 131a57e..5077466 100644
+--- a/src/xrGame/ExplosiveItem.cpp
++++ b/src/xrGame/ExplosiveItem.cpp
+@@ -79,6 +79,11 @@ bool CExplosiveItem::shedule_Needed()
+     return (inherited::shedule_Needed() || CDelayedActionFuse::isActive());
+ }
+ 
++bool CExplosiveItem::shedule_Urgent() const
++{
++    return !H_Parent() && const_cast<CExplosiveItem*>(this)->CDelayedActionFuse::isActive();
++}
++
+ void CExplosiveItem::net_Relcase(IGameObject* O)
+ {
+     CExplosive::net_Relcase(O);
+diff --git a/src/xrGame/ExplosiveItem.h b/src/xrGame/ExplosiveItem.h
+index 55fddc0..09fda8f 100644
+--- a/src/xrGame/ExplosiveItem.h
++++ b/src/xrGame/ExplosiveItem.h
+@@ -33,6 +33,7 @@ public:
+     virtual void Hit(SHit* pHDS);
+     virtual void shedule_Update(u32 dt);
+     virtual bool shedule_Needed();
++    virtual bool shedule_Urgent() const override;
+ 
+     virtual void UpdateCL();
+     virtual void ChangeCondition(float fDeltaCondition) { CInventoryItem::ChangeCondition(fDeltaCondition); };
 diff --git a/src/xrGame/GameObject.cpp b/src/xrGame/GameObject.cpp
 index 3d5e1e7..1844f8e 100644
 --- a/src/xrGame/GameObject.cpp
@@ -4402,6 +4467,44 @@ index 3d5e1e7..1844f8e 100644
                  else
                  {
                      const u32 jitter = (u32(ID()) % 120);
+diff --git a/src/xrGame/Grenade.cpp b/src/xrGame/Grenade.cpp
+index 1259ce6..ceeb5d5 100644
+--- a/src/xrGame/Grenade.cpp
++++ b/src/xrGame/Grenade.cpp
+@@ -296,6 +296,21 @@ void CGrenade::UpdateCL()
+ 
+     if (!IsGameTypeSingle())
+         make_Interpolation();
++
++    if (!H_Parent() && getVisible() && m_pPhysicsShell && m_dwDestroyTime != 0xffffffff &&
++        m_dwDestroyTime <= Level().timeServer())
++    {
++        m_dwDestroyTime = 0xffffffff;
++        VERIFY(!m_pInventory);
++        if (!m_explosion_flags.test(flExplodEventSent) && !m_explosion_flags.test(flExploding))
++            Destroy();
++        return;
++    }
++}
++
++bool CGrenade::shedule_Urgent() const
++{
++    return !H_Parent() && m_dwDestroyTime != 0xffffffff;
+ }
+ 
+ bool CGrenade::Action(u16 cmd, u32 flags)
+diff --git a/src/xrGame/Grenade.h b/src/xrGame/Grenade.h
+index 1b9c1d2..9e3c6d7 100644
+--- a/src/xrGame/Grenade.h
++++ b/src/xrGame/Grenade.h
+@@ -27,6 +27,7 @@ public:
+ 
+     virtual void OnAnimationEnd(u32 state);
+     virtual void UpdateCL();
++    virtual bool shedule_Urgent() const override;
+ 
+     virtual void Throw();
+     virtual void Destroy();
 diff --git a/src/xrGame/PHMovementControl.cpp b/src/xrGame/PHMovementControl.cpp
 index 51123db..6f3845a 100644
 --- a/src/xrGame/PHMovementControl.cpp

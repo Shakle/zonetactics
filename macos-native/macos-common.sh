@@ -78,7 +78,7 @@ gw_prepare_runtime() {
 
     [ -f "$GW_NATIVE_DIR/prebuilt/bin/xr_3da" ] || gw_die 'The native executable is missing. Run Build-Mac.command.'
     GW_PREBUILT_HASH="$(/usr/bin/shasum -a 256 "$GW_NATIVE_DIR/prebuilt/bin/xr_3da" | /usr/bin/awk '{print $1}')"
-    [ "$GW_PREBUILT_HASH" = 96e67b278bfbde32cdd2ee36591f948881341579db2f337760f4e5097a6c53bd ] \
+    [ "$GW_PREBUILT_HASH" = 32db0d6734133003e390ae7194368f6166613e5a850ce03133768e1268bb08da ] \
         || gw_die 'The bundled native executable has an unexpected checksum.'
     GW_INSTALL_ENGINE=0
     if [ ! -f "$GW_RUNTIME_ROOT/bin/xr_3da" ]; then

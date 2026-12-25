@@ -1083,6 +1083,10 @@ function sim_squad_scripted.sim_squad_scripted.hide(self)
     return
   end
 
+  if not self.simulation_spot then
+    return
+  end
+
   level.map_remove_object_spot(self.id, self.simulation_spot)
   self.simulation_spot = nil
 end

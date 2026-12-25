@@ -6,6 +6,25 @@
 -- Доработка: Oleg Kreptul (Haron)
 ----------------------------------------------------------------------------------------------------
 
+local DOOR_TOGGLE_COOLDOWN_MS = 1500
+
+local function get_door_tg()
+  return type(time_global) == "function" and time_global() or 0
+end
+
+local function is_toggle_cooldown_active(st, tg)
+  local last_toggle = st and st.__last_toggle_tg
+  return type(last_toggle) == "number" and tg >= last_toggle and (tg - last_toggle) < DOOR_TOGGLE_COOLDOWN_MS
+end
+
+local function is_actor_initiator(actor)
+  if not (actor and db and db.actor) then return false end
+  if type(actor.id) == "function" and type(db.actor.id) == "function" then
+    return actor:id() == db.actor:id()
+  end
+  return false
+end
+
 class "action_door"
 function action_door:__init(obj, storage)
   --printf	("action_door::action_door() called")
@@ -158,6 +177,10 @@ function action_door:open_door(disable_snd)
   if self.show_tips and self.st.tip_close then
     self.object:set_tip_text(self.st.tip_close)
   end
+
+  if self.st then
+    self.st.__last_toggle_tg = get_door_tg()
+  end
 end
 
 function action_door:is_closed()
@@ -218,6 +241,10 @@ function action_door:close_door(disable_snd)
       self.object:set_tip_text(self.st.tip_open)
     end
   end
+
+  if self.st then
+    self.st.__last_toggle_tg = get_door_tg()
+  end
 end
 
 function action_door:try_switch()
@@ -238,13 +265,20 @@ end
 
 function action_door:use_callback(door, actor)
   --alun_utils.printf("door=%s actor=%s",door and door:name(),actor and actor:name())
+  local tg = get_door_tg()
+  if not is_actor_initiator(actor) and is_toggle_cooldown_active(self.st, tg) then
+    return
+  end
+
   if self.st.locked then
     if self.st.snd_open_start then
       xr_sound.set_sound_play(self.object:id(), self.st.snd_open_start)
     end
   end
 
-  self:try_switch()
+  if self:try_switch() and self.st then
+    self.st.__last_toggle_tg = tg
+  end
 end
 function action_door:hit_callback(obj, amount, local_direction, who, bone_index)
   --printf("DOOR: hit_callback: obj='%s', amount=%d, who='%s', bone='%s'", obj and obj:name(), amount, who and who:name(), bone_index)
@@ -328,8 +362,10 @@ end
 
 function try_to_open_door(npc, opened_doors)
   if not (npc and opened_doors and db and db.level_doors and db.storage) then return end
-  local npc_position = npc:position()
-  local tg = type(time_global) == "function" and time_global() or 0
+  if not next(db.level_doors) then return end
+  local npc_position = type(npc.position) == "function" and npc:position()
+  if not npc_position then return end
+  local tg = get_door_tg()
   for id, position in pairs(db.level_doors) do
     local st = db.storage[id]
     if st and st.ph_door and position and
@@ -338,9 +374,14 @@ function try_to_open_door(npc, opened_doors)
       local action = st.ph_door.door_action
       if action and action.st and action.st.not_for_npc == false and action.st.locked ~= true then
         if action.st.closed == true then
-          action:use_callback()
+          if not is_toggle_cooldown_active(action.st, tg) then
+            action:use_callback()
+            action.st.__last_toggle_tg = tg
+            opened_doors[id] = tg + 2500
+          end
+        else
+          opened_doors[id] = tg + 2500
         end
-        opened_doors[id] = tg + 2500
       end
     elseif opened_doors[id] and position and
         math.abs((npc_position.y or 0) - (position.y or 0)) <= 2.2 and
@@ -352,10 +393,12 @@ end
 
 function try_to_close_door(npc, doors)
   if not (npc and doors and db and db.storage) then return end
-  local npc_position = npc:position()
+  if not next(doors) then return end
+  local npc_position = type(npc.position) == "function" and npc:position()
+  if not npc_position then return end
   local nid = type(npc.id) == "function" and npc:id() or nil
-  local tg = type(time_global) == "function" and time_global() or 0
-  local closed_doors = {}
+  local tg = get_door_tg()
+  local closed_doors = nil
   local function someone_near_door(dpos)
     local actor = db.actor
     if actor and (type(actor.alive) ~= "function" or actor:alive()) and
@@ -386,22 +429,30 @@ function try_to_close_door(npc, doors)
       if tg >= hold_until and
           (npc_position:distance_to_sqr(dpos) > 9.0 or math.abs((npc_position.y or 0) - (dpos.y or 0)) > 2.2) then
         local action = st.ph_door.door_action
-        if action and action.st and action.st.not_for_npc == false and action.st.closed ~= true then
-          if someone_near_door(dpos) then
+        if action and action.st and action.st.not_for_npc == false and action.st.locked ~= true and action.st.closed ~= true then
+          if is_toggle_cooldown_active(action.st, tg) then
+            doors[id] = math.max(hold_until, action.st.__last_toggle_tg + DOOR_TOGGLE_COOLDOWN_MS)
+          elseif someone_near_door(dpos) then
             doors[id] = tg + 1200
           else
             action:use_callback()
+            action.st.__last_toggle_tg = tg
+            closed_doors = closed_doors or {}
             closed_doors[id] = true
           end
         else
+          closed_doors = closed_doors or {}
           closed_doors[id] = true
         end
       end
     else
+      closed_doors = closed_doors or {}
       closed_doors[id] = true
     end
   end
-  for id, _ in pairs(closed_doors) do
-    doors[id] = nil
+  if closed_doors then
+    for id, _ in pairs(closed_doors) do
+      doors[id] = nil
+    end
   end
 end

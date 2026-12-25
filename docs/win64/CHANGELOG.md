@@ -4,11 +4,14 @@ All notable changes to **Global War — Тактика Зоны (Zone Tactics) f
 
 The format follows [Semantic Versioning](https://semver.org/).
 
-## [1.0.4] - 2026-12-24
+## [1.0.4] - 2026-12-25
 
-Pure script release (zero C++ engine changes; reuses verified `1.0.2` binaries on both macOS ARM64 and Windows x64).
+Includes **rebuilt Windows x64 engine binaries** (`xrEngine.dll`, `xrGame.dll`) for the F1 grenade / active explosive fuse & scheduler urgency fix (`engine/xray-16-zt.patch`), alongside Phase 1 + Phase 2 script fixes.
 
 ### Fixed
+- **F1 grenade & active explosive fuse timing under load (`src/xrEngine/xrSheduler.cpp`, `src/xrGame/Grenade.{h,cpp}`, `src/xrGame/ExplosiveItem.{h,cpp}`):** classified thrown grenades and active-fuse world explosives (`!H_Parent()` + active fuse) as `shedule_Urgent()` in `CSheduler` (`ShedNearExplosive`) while keeping sleeping barrels in `ItemsNear`, and triggered `CGrenade::Destroy()` from `CGrenade::UpdateCL()` when `m_dwDestroyTime <= Level().timeServer()`, preventing delayed or stuck F1 detonations during busy combat. Rebuilt Win64 `xrEngine.dll` / `xrGame.dll`.
+- **NPC doors Lua fallback & anti-oscillation cooldown (`ph_door.script`, `xr_motivator.script`):** restored `ph_door.try_to_open_door` / `try_to_close_door` in `xr_motivator.script` (500 ms near lane, slow-tick medium lane, skipped far lane; profiled as `motivator/doors`), added a 1500 ms `DOOR_TOGGLE_COOLDOWN_MS` guard blocking non-actor rapid double-toggles while letting `db.actor` bypass immediately, and compared initiators strictly by numeric `:id()` (avoiding OpenXRay Luabind `CScriptGameObject*` missing `__eq` crash).
+- **Faction Hegemony full off-level/unpack/respawn/team absorption (`gm_faction_leaders.script`, `gm_faction_leaders_events_after_dead.script`, `sim_garrison_pack.script`, `sim_squad_scripted.script`, `sim_squad.script`, `sim_smart.script`, `smart_terrain.script`, `gm_actor_hunter.script`):** fixed `actor_` prefix stripping (`sub(community, 7)`), guarded nil `who` in `npc_on_death`, added `make_offline_killer_stub(faction)` (`id() == -1`) for packed-garrison leader kills, absorbed/purged live union squads, off-level packed garrisons (`convert_packed_faction` / `purge_packed_faction`), smart owners, hunters, and counters, persisted `eliminated_factions`, pruned stale `registered_squads` IDs, enforced `entry.faction` on `unpack_level`, skipped eliminated factions in `refill_packed_smart`, and refreshed `registered_squads`, member `team`, and map spots in `set_squad_community`.
 - **Reload timer corruption (`utils.script`, `sim_brain.script`, `sim_smart.script`):** `utils.deserialize_timer_map()` now restores valid saved CTime tables/userdata directly during `load_state` (which runs in C++ before `time_manager().load()`) instead of overwriting every timer with `start_time + 1h` (causing mass instant spawns after reload). Added `utils.sanitize_timer_map(timer_map, now)` executed post-load once game time is loaded (`actor_on_first_update`, callback-order independent, plus defensive pre-init pass) to clamp only genuinely future/corrupt/NaN timers to `now`.
 - **Same-session reload premature `sim_brain` init & defense spawns (`sim_brain.script`, `sim_smart.script`):** gated loading/precache frames (`device().precache_frame > 0`), initialized `last_actor_update = nil`, rebuilt `squads_by_level` on `actor_on_first_update`, added a 5 s post-load settle window and `post_load_await_brain_init` so `check_owner` cannot transiently wipe saved timers before `sim_brain.initialized`. In `spawn_defense_squad` on the actor's level, bases under attack always redirect to a safe same-level base or defer (`"under attack"`, `"wait"`) without consuming `defense_timers`; bases with `actor <= 70m` redirect to a safe alternate base when available and defer (`"actor nearby"`, `"wait"`) only when the actor is hostile, allowing peaceful non-hostile single bases to spawn normally (`R17_1`).
 - **False pauses in service NPC respawn (`sim_smart.script`):** `service_point_under_attack()` now ignores distant unrelated fights (140 m), established neighbor-smart garrisons (e.g. behind `pri_shop_books`), and service squads, while still pausing on real attacks, active captures, and own combat garrison fights (including named 1-man combat officers). Save/load does not bypass pause.
@@ -20,6 +23,8 @@ Pure script release (zero C++ engine changes; reuses verified `1.0.2` binaries o
 - **`tests/test_post_combat_idle.lua`:** 9 regression tests for ladder/order/combat idle transitions.
 - **`macos-native/tests/test_reload_and_service_spawn_104.lua`:** 11 regression tests covering post-load timer restoration/sanitization, same-session reload guards, `spawn_defense_squad` siege/hostile/peaceful rules, and `service_point_under_attack` filtering.
 - **`macos-native/tests/test_service_npc_behavior_104.lua`:** 5 regression tests covering service NPC `xr_combat_ignore`, `gw_squad_combat`, `xr_danger`, and `xr_meet` invariants.
+- **`macos-native/tests/test_doors_fallback_104.lua`:** 7 regression tests covering NPC door fallback, locked/`not_for_npc` handling, 1500 ms cooldown vs `db.actor` bypass with Luabind-strict `__eq` guard, and lane throttling.
+- **`macos-native/tests/test_hegemony_104.lua`:** 8 regression tests covering hegemony absorption, off-level packed garrisons, unpack/refill guards, `set_squad_community`, offline packed-garrison leader killer stub, persistence, and stale `registered_squads` pruning.
 
 ### Verified
 - `luajit tests/test_gw_ai_medkits.lua gamedata/scripts`: **20/20 PASS**.
@@ -27,6 +32,12 @@ Pure script release (zero C++ engine changes; reuses verified `1.0.2` binaries o
 - `luajit tests/test_post_combat_idle.lua gamedata/scripts`: **9/9 PASS**.
 - `luajit macos-native/tests/test_reload_and_service_spawn_104.lua gamedata/scripts`: **11/11 PASS**.
 - `luajit macos-native/tests/test_service_npc_behavior_104.lua`: **5/5 PASS**.
+- `luajit macos-native/tests/test_doors_fallback_104.lua`: **7/7 PASS**.
+- `luajit macos-native/tests/test_hegemony_104.lua gamedata/scripts`: **8/8 PASS**.
+- `luajit macos-native/tests/npc_map_spawn/test_base_occupation.lua gamedata/scripts`: **33/33 PASS**.
+- `luajit macos-native/tests/npc_map_spawn/test_service_respawn.lua gamedata/scripts`: **24/24 PASS**.
+- `luajit macos-native/tests/npc_map_spawn/test_r17_pripyat_fixes.lua gamedata/scripts`: **7/7 PASS**.
+- `luajit macos-native/tests/offline_combat/test_offline_combat.lua gamedata/scripts`: **PASS** (case 9 updated for the 1.0.4 packed-killer stub contract).
 - `luajit -bl` bytecode check passes across all scripts; `audit_delta.py --verify --strict` OK.
 
 ## [1.0.3] - 2026-12-23

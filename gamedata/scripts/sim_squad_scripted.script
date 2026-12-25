@@ -1478,21 +1478,93 @@ function sim_squad_scripted:get_squad_community()
   return squad_community
 end
 
+local community_team_cache = nil
+
+local function get_community_team_id(faction)
+  if type(faction) ~= "string" or faction == "" then
+    return nil
+  end
+  if community_team_cache == nil then
+    local ini = type(system_ini) == "function" and system_ini() or nil
+    local raw = ini and type(ini.r_string_ex) == "function" and ini:r_string_ex("game_relations", "communities") or nil
+    if type(raw) ~= "string" or raw == "" then
+      return nil
+    end
+    local cache = {}
+    for name, id_str in string.gmatch(raw, "([^,%s]+)%s*,%s*(%-?%d+)") do
+      local num = tonumber(id_str)
+      if num then
+        cache[name] = num
+      end
+    end
+    community_team_cache = cache
+  end
+  return community_team_cache[faction]
+end
+
 function sim_squad_scripted:set_squad_community(newFaction)
+  if not newFaction or newFaction == "" then
+    return
+  end
+
+  local oldFaction = nil
+  if squad_community_by_behaviour and self.player_id then
+    oldFaction = squad_community_by_behaviour[self.player_id]
+  end
+  if not oldFaction then
+    oldFaction = self.player_id
+  end
+
+  local had_spot = (self.simulation_spot ~= nil) or (self.current_spot_id ~= nil and self.spot_section ~= nil)
+  local prev_spot_id = self.current_spot_id
+  if had_spot and type(self.hide) == "function" then
+    self:hide()
+    if self.current_spot_id == nil and prev_spot_id ~= nil then
+      self.current_spot_id = prev_spot_id
+    end
+  end
+
   self.player_id = newFaction
 
+  if sim_tables and sim_tables.registered_squads then
+    local rec = nil
+    if oldFaction and oldFaction ~= newFaction and sim_tables.registered_squads[oldFaction] then
+      rec = sim_tables.registered_squads[oldFaction][self.id]
+      sim_tables.registered_squads[oldFaction][self.id] = nil
+    end
+    if newFaction ~= "trader" then
+      if not sim_tables.registered_squads[newFaction] then
+        sim_tables.registered_squads[newFaction] = {}
+      end
+      if not sim_tables.registered_squads[newFaction][self.id] then
+        sim_tables.registered_squads[newFaction][self.id] = rec or {}
+      end
+    end
+  end
+
+  local new_team = get_community_team_id(newFaction)
+
   for k in self:squad_members() do
+    local se_member = k and (k.object or (k.id and type(alife_object) == "function" and alife_object(k.id)))
     utils.debug(
       "sim_squad_scripted:set_squad_community, squad=[%s] npc=[%s] id=[%s] (%s) db.storage[k.id]=[%s]",
       self:name(),
-      k.object:name(),
-      k.object.id,
-      k.id,
-      db.storage[k.id]
+      se_member and se_member:name() or "nil",
+      se_member and se_member.id or "nil",
+      k and k.id or "nil",
+      k and k.id and db.storage[k.id] or "nil"
     )
-    local client_obj = db.storage[k.id] and db.storage[k.id].object
+    local client_obj = k and k.id and db.storage[k.id] and db.storage[k.id].object
+    local squad_num =
+      (client_obj and type(client_obj.squad) == "function" and client_obj:squad()) or
+      (se_member and se_member.squad) or 0
+    local group_num =
+      (client_obj and type(client_obj.group) == "function" and client_obj:group()) or
+      (se_member and se_member.group) or 0
     if client_obj then
-      client_obj:set_character_community(newFaction)
+      if type(client_obj.set_character_community) == "function" then
+        client_obj:set_character_community(newFaction, squad_num, group_num)
+      end
       if newFaction == "zombied" then
         if sr_light and type(sr_light.disable_torch) == "function" then
           sr_light.disable_torch(client_obj, true)
@@ -1502,16 +1574,28 @@ function sim_squad_scripted:set_squad_community(newFaction)
         end
       end
     end
-    if k and k.id and k.object then
-      k.object:set_community(newFaction)
-      SIMBOARD:setup_squad_and_group(k.object)
+    if k and k.id and se_member then
+      if type(se_member.set_community) == "function" then
+        se_member:set_community(newFaction)
+      end
+      if new_team ~= nil and se_member.team ~= nil then
+        se_member.team = new_team
+      end
+      if SIMBOARD and type(SIMBOARD.setup_squad_and_group) == "function" then
+        SIMBOARD:setup_squad_and_group(se_member)
+      end
     end
   end
 
-  if self.simulation_spot then
-    level.map_remove_object_spot(self.id, self.simulation_spot)
-    self.simulation_spot = nil
-    self:show()
+  if type(self.show) == "function" then
+    local can_show =
+      had_spot or
+      self.current_spot_id ~= nil or
+      self.registered_in_simultaion or
+      (gm_actor_hunter and gm_actor_hunter.hunters_squads and gm_actor_hunter.hunters_squads[self.id])
+    if can_show then
+      self:show()
+    end
   end
 end
 

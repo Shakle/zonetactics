@@ -521,6 +521,12 @@ function refill_packed_smart(smart)
   if is_squad_monster and is_squad_monster[owner] then
     return 0
   end
+  local is_eliminated = gm_faction_leaders_events_after_dead and
+    type(gm_faction_leaders_events_after_dead.is_faction_eliminated) == "function" and
+    gm_faction_leaders_events_after_dead.is_faction_eliminated or nil
+  if is_eliminated and is_eliminated(owner) then
+    return 0
+  end
 
   local meta = packed_garrisons[smart_id]
   if (not meta or #meta == 0) and SIMBOARD and SIMBOARD.smarts and SIMBOARD.smarts[smart_id] then
@@ -539,7 +545,8 @@ function refill_packed_smart(smart)
   local damaged = nil
   for i = 1, #meta do
     local entry = meta[i]
-    if entry and entry.faction == owner and is_regular_combat_meta_entry(entry) then
+    if entry and entry.faction == owner and not (is_eliminated and is_eliminated(entry.faction)) and
+        is_regular_combat_meta_entry(entry) then
       local cur_count = tonumber(entry.npc_count) or 0
       if cur_count > 0 then
         local target_size = estimate_count_fn(entry.section, entry.faction)
@@ -642,7 +649,10 @@ local function can_pack_squad(squad, level_id)
 end
 
 local function make_entry_from_squad(squad)
-  local faction = squad:get_squad_community()
+  local faction = type(squad.get_squad_community) == "function" and squad:get_squad_community() or nil
+  if not faction or faction == "" then
+    faction = squad.player_id
+  end
   local section = type(squad.section_name) == "function" and squad:section_name() or nil
   local npc_count = squad:npc_count() or 0
 
@@ -730,6 +740,13 @@ local function spawn_from_meta_entry(smart, entry)
   local squad = sim_squad.create_squad(smart, faction, nil, entry.section)
   if not IsSquad(squad) then
     return nil
+  end
+
+  if faction and faction ~= "" and faction ~= "none" and
+      type(squad.get_squad_community) == "function" and
+      squad:get_squad_community() ~= faction and
+      type(squad.set_squad_community) == "function" then
+    squad:set_squad_community(faction)
   end
 
   -- Trim excess spawned NPCs when a damaged meta entry unpacks so offline losses are preserved.
@@ -962,6 +979,108 @@ local function actor_on_update_slow()
   end
 
   unpack_level(lvl)
+end
+
+local function collect_all_meta_tables()
+  local by_smart = {}
+  local seen_meta = {}
+
+  for smart_id, meta in pairs(packed_garrisons) do
+    if type(smart_id) == "number" and type(meta) == "table" and not seen_meta[meta] then
+      by_smart[smart_id] = meta
+      seen_meta[meta] = true
+    end
+  end
+
+  if SIMBOARD and SIMBOARD.smarts then
+    for smart_id, board_smart in pairs(SIMBOARD.smarts) do
+      local meta = board_smart and board_smart.meta
+      if type(smart_id) == "number" and type(meta) == "table" and not by_smart[smart_id] and not seen_meta[meta] then
+        packed_garrisons[smart_id] = meta
+        by_smart[smart_id] = meta
+        seen_meta[meta] = true
+      end
+    end
+  end
+
+  return by_smart
+end
+
+function convert_packed_faction(old_faction, new_faction)
+  if not old_faction or not new_faction or old_faction == new_faction then
+    return 0, {}
+  end
+
+  local converted = 0
+  local affected_smarts = {}
+  local by_smart = collect_all_meta_tables()
+
+  for smart_id, meta in pairs(by_smart) do
+    local touched = false
+    for i = 1, #meta do
+      local entry = meta[i]
+      if entry and entry.faction == old_faction then
+        entry.faction = new_faction
+        converted = converted + 1
+        touched = true
+      end
+    end
+    if touched then
+      affected_smarts[smart_id] = true
+    end
+  end
+
+  if converted > 0 and sim_offline_control and type(sim_offline_control.rebuild_packed_counters_from_meta) == "function" then
+    sim_offline_control.rebuild_packed_counters_from_meta(packed_garrisons)
+  end
+
+  return converted, affected_smarts
+end
+
+function purge_packed_faction(old_faction)
+  if not old_faction or old_faction == "" then
+    return 0, {}
+  end
+
+  local removed = 0
+  local affected_smarts = {}
+  local by_smart = collect_all_meta_tables()
+
+  for smart_id, meta in pairs(by_smart) do
+    local smart = type(alife_object) == "function" and alife_object(smart_id) or nil
+    if not smart and SIMBOARD and SIMBOARD.smarts and SIMBOARD.smarts[smart_id] then
+      smart = SIMBOARD.smarts[smart_id].smrt
+    end
+    local touched = false
+    for i = #meta, 1, -1 do
+      local entry = meta[i]
+      if entry and entry.faction == old_faction then
+        table.remove(meta, i)
+        removed = removed + 1
+        touched = true
+      end
+    end
+    if touched then
+      affected_smarts[smart_id] = true
+      recalc_smart_population(smart_id)
+      if #meta == 0 then
+        local level_id = smart and get_level_id_from_obj(smart) or nil
+        if level_id then
+          index_remove(level_id, smart_id)
+        else
+          for _, ids in pairs(meta_smarts_by_level) do
+            ids[smart_id] = nil
+          end
+        end
+      end
+    end
+  end
+
+  if removed > 0 and sim_offline_control and type(sim_offline_control.rebuild_packed_counters_from_meta) == "function" then
+    sim_offline_control.rebuild_packed_counters_from_meta(packed_garrisons)
+  end
+
+  return removed, affected_smarts
 end
 
 function on_game_start()

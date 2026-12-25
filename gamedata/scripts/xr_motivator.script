@@ -2,6 +2,7 @@ local elapsedTime = nil
 
 local NPC_UPDATE_NEAR_DIST_SQR = 35 * 35
 local NPC_UPDATE_MEDIUM_DIST_SQR = 80 * 80
+local NPC_DOORS_NEAR_INTERVAL = 500
 -- Intervals from npc_perf_motivator_* (user.ltx)
 local function perf_int(name, default)
   if get_console() then
@@ -421,6 +422,7 @@ function motivator_binder:net_destroy()
   end
 
   trade_manager.on_npc_death(self.object)
+  self.opened_doors = {}
 
   object_binder.net_destroy(self)
 end
@@ -497,6 +499,9 @@ function motivator_binder:death_callback(victim, who)
   end
 
   trade_manager.on_npc_death(self.object)
+  if self.opened_doors then
+    self.opened_doors = {}
+  end
   self:hit_callback(victim, 1, vector():set(0, 0, 0), who, "from_death_callback")
 
   local id = victim:id()
@@ -637,6 +642,25 @@ function motivator_binder:update(delta)
 
   if run_slow then
     sr_light.check_light(object)
+  end
+
+  if lane ~= "far" and ph_door then
+    local run_doors =
+      (lane == "near" and is_bucket_due(self, "__npc_doors", id, NPC_DOORS_NEAR_INTERVAL)) or
+      (lane == "medium" and run_slow)
+    if run_doors then
+      if not self.opened_doors then
+        self.opened_doors = {}
+      end
+      local doors_profile = npc_update_profile_begin("motivator/doors")
+      if ph_door.try_to_open_door then
+        ph_door.try_to_open_door(object, self.opened_doors)
+      end
+      if next(self.opened_doors) and ph_door.try_to_close_door then
+        ph_door.try_to_close_door(object, self.opened_doors)
+      end
+      npc_update_profile_end(doors_profile)
+    end
   end
 
   if not best_enemy then

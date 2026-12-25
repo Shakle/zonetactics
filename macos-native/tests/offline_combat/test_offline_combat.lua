@@ -384,7 +384,8 @@ do
     sim_offline_control.squad_on_update(s)
     local expected = case.leader and 1 or 0
     check(s.deaths == 1 and #events == expected and (ui_pda_factions_tab.leaders.csky.dead == true) == case.leader and
-      (not case.leader or (events[1].who == nil and news[1]:match('stalker$'))),
+      (not case.leader or (events[1].who ~= nil and events[1].who:id() == -1 and
+        events[1].who:character_community() == 'stalker' and news[1]:match('stalker$'))),
       string.format('9 packed kill leader=%s members=%d', tostring(case.leader), case.count))
   end
   sim_offline_control.math = nil
