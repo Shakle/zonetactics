@@ -493,6 +493,9 @@ function actor_sound:play(npc, faction, point, sound)
     printf("sound_theme.actor_sound:play() snd is nil! %s", sound)
     return
   end
+  if self.snd_obj ~= nil and self.snd_obj:playing() then
+    self.snd_obj:stop()
+  end
   self.snd_obj = sound_object(snd)
   self.snd_obj.volume = 0.8
   self.snd_obj:play_at_pos(db.actor, vector():set(0, 0, 0), 0, sound_object.s2d)
@@ -706,9 +709,15 @@ function object_sound:play(obj_id, faction, point, sound)
     snd and obj:position():distance_to_sqr(db.actor:position()) >= 5 and
       getFS():exist("$game_sounds$", snd .. "_pda.ogg") ~= nil
    then
+    if self.pda_snd_obj ~= nil and self.pda_snd_obj:playing() then
+      self.pda_snd_obj:stop()
+    end
     self.pda_snd_obj = sound_object(snd .. "_pda")
     self.pda_snd_obj:play_at_pos(db.actor, vector():set(0, 0, 0), 0, sound_object.s2d)
     self.pda_snd_obj.volume = 0.8
+  end
+  if self.snd_obj ~= nil and self.snd_obj:playing() then
+    self.snd_obj:stop()
   end
   self.snd_obj = sound_object(snd)
   self.snd_obj:play_at_pos(obj, obj:position(), 0, sound_object.s3d)

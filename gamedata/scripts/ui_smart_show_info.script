@@ -46,8 +46,7 @@ local function show_ui(smart)
   end
 
   local actor_faction = sim_brain.actor_faction
-  local smart_faction = smart.owning_faction
-  local smart_faction_text_id = smart.owning_faction
+  local smart_faction = smart.owning_faction or "none"
   local text = gs(smart:name())
   local dist = string.format("%.1f", smart.position:distance_to_sqr(alife():actor().position))
 
@@ -60,7 +59,7 @@ local function show_ui(smart)
     )
   else
     ui_smart_capture_info.progress_table[latest_index].status_text_2:TextControl():SetText(
-      strformat(GetString("ui_hud_smart_capture_info"), GetString(smart_faction_text_id), npc_in_smart, squad_in_smart)
+      strformat(GetString("ui_hud_smart_capture_info"), GetString(smart_faction), npc_in_smart, squad_in_smart)
     )
   end
   ui_smart_capture_info.progress_table[latest_index].status_text_3:TextControl():SetText(
@@ -80,29 +79,20 @@ local function show_ui(smart)
 end
 
 local function smart_terrain_on_update(smart)
-  if not sim_brain.initialized then
+  -- The active capture owns the shared HUD row until it finishes or aborts.
+  if smart.manual_capture ~= nil then return end
+
+  local owner = smart.owning_faction or "none"
+  if not sim_brain.initialized or not smart.props or not smart.online or not has_smart_capture_info or
+      (owner == "none" and not sim_smart.already_captured_smarts[smart.id]) then
+    ui_smart_capture_info.hide_ui(smart)
     return
   end
 
-  if not smart.props or not smart.online then
-    return
-  end
-
-  if not has_smart_capture_info then
-    return
-  end
-
-  if smart.owning_faction == "none" and not sim_smart.already_captured_smarts[smart.id] then
-    return
-  end
-
-  local dist = alife():actor().position:distance_to_sqr(smart.position)
-
-  if dist < sim_smart_capture.capture_dist then
+  local actor = alife():actor()
+  if actor and actor.position:distance_to_sqr(smart.position) < sim_smart_capture.capture_dist then
     show_ui(smart)
-  end
-
-  if dist > sim_smart_capture.capture_dist then
+  else
     ui_smart_capture_info.hide_ui(smart)
   end
 end

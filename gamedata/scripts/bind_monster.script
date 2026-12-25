@@ -318,8 +318,11 @@ function generic_object_binder:net_spawn(sobject)
     force_set_position = utils.level_vertex_position(db.offline_objects[se_obj.id].level_vertex_id)
     db.offline_objects[se_obj.id].level_vertex_id = nil
   elseif db.spawned_vertex_by_id[se_obj.id] ~= nil then
-    force_set_position = utils.level_vertex_position(db.spawned_vertex_by_id[se_obj.id])
+    local svid = db.spawned_vertex_by_id[se_obj.id]
     db.spawned_vertex_by_id[se_obj.id] = nil
+    if type(svid) == "number" then
+      force_set_position = utils.level_vertex_position(svid)
+    end
   end
 
   if (force_set_position) then

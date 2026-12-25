@@ -14,11 +14,54 @@ actid = 188114
 -------------------------------------------------------------
 already_selected = {}
 
+local function release_selection(st, npc_id)
+  if st and st.selected_id then
+    if npc_id == nil or already_selected[st.selected_id] == npc_id then
+      already_selected[st.selected_id] = nil
+    end
+    st.selected_id = nil
+    st.__claimed_at = nil
+  end
+end
+
+local function is_claim_active(camp_id, self_id, tg)
+  local owner_id = already_selected[camp_id]
+  if owner_id == nil or owner_id == self_id then
+    return false
+  end
+
+  local ost = db.storage[owner_id] and db.storage[owner_id].turn_on_campfire
+  local onpc = (db.storage[owner_id] and db.storage[owner_id].object) or
+    (level and type(level.object_by_id) == "function" and level.object_by_id(owner_id))
+  local alive = onpc and type(onpc.alive) == "function" and onpc:alive() == true
+  local wounded = alive and IsWounded and IsWounded(onpc)
+  local enemy = alive and type(onpc.best_enemy) == "function" and onpc:best_enemy() ~= nil
+  local danger = alive and xr_danger and type(xr_danger.has_danger) == "function" and xr_danger.has_danger(onpc)
+  if not alive or wounded or enemy or danger or not ost or ost.selected_id ~= camp_id then
+    already_selected[camp_id] = nil
+    if ost and ost.selected_id == camp_id then
+      ost.selected_id = nil
+      ost.__claimed_at = nil
+    end
+    return false
+  end
+
+  if tg > (ost.__claimed_at or 0) + 3000 and not is_under_turn_on_campfire(onpc) then
+    already_selected[camp_id] = nil
+    ost.selected_id = nil
+    ost.__claimed_at = nil
+    return false
+  end
+
+  return true
+end
+
 local function eval_reset(st)
   if (st.selected_id) then
     already_selected[st.selected_id] = nil
     st.selected_id = nil
   end
+  st.__claimed_at = nil
   st.vid = nil
   st.__stimer = nil
   st.camp = nil
@@ -65,6 +108,38 @@ function light_campfire(npc)
   eval_reset(st)
 end
 
+local function is_service_or_explorer(npc, job_section)
+  if not npc then
+    return false
+  end
+  local nid = type(npc.id) == "function" and npc:id() or nil
+  if nid and type(get_object_story_id) == "function" and get_object_story_id(nid) ~= nil then
+    return true
+  end
+  if xr_conditions and type(xr_conditions.is_npc_explorer) == "function" then
+    local ok, res = pcall(xr_conditions.is_npc_explorer, nil, npc)
+    if ok and res then
+      return true
+    end
+  end
+  local sq = type(get_object_squad) == "function" and get_object_squad(npc) or nil
+  local sq_sec = sq and type(sq.section_name) == "function" and sq:section_name() or ""
+  local sec = string.lower(
+    tostring(type(npc.section) == "function" and npc:section() or "") .. "|" ..
+    tostring(type(npc.name) == "function" and npc:name() or "") .. "|" ..
+    tostring(job_section or "") .. "|" .. tostring(sq_sec or "")
+  )
+  return string.find(sec, "explorer", 1, true) ~= nil or
+    string.find(sec, "trader", 1, true) ~= nil or
+    string.find(sec, "barmen", 1, true) ~= nil or
+    string.find(sec, "barman", 1, true) ~= nil or
+    string.find(sec, "mechanic", 1, true) ~= nil or
+    string.find(sec, "medik", 1, true) ~= nil or
+    string.find(sec, "medic", 1, true) ~= nil or
+    string.find(sec, "leader", 1, true) ~= nil or
+    string.find(sec, "unik", 1, true) ~= nil
+end
+
 -------------------------------------------------------------
 -- 									eva_turn_on_campfire
 -------------------------------------------------------------
@@ -76,21 +151,59 @@ end
 
 function eva_turn_on_campfire:find_valid_target()
   local npc = self.object
+  local npc_id = npc:id()
   local tg = time_global()
 
+  if type(npc.motivation_action_manager) == "function" then
+    local mgr = npc:motivation_action_manager()
+    if mgr and type(mgr.initialized) == "function" and mgr:initialized() and type(mgr.evaluator) == "function" then
+      local ev_ids = xr_evaluators_id
+      local gather_id = xr_gather_items and xr_gather_items.evaid
+      local blocked_ids = {
+        ev_ids and ev_ids.wounded_exist,
+        ev_ids and ev_ids.corpse_exist,
+        ev_ids and ev_ids.stohe_meet_base and (ev_ids.stohe_meet_base + 1),
+        gather_id,
+      }
+      for i = 1, 4 do
+        local eid = blocked_ids[i]
+        if eid then
+          local ok, ev = pcall(mgr.evaluator, mgr, eid)
+          if ok and ev and type(ev.evaluate) == "function" then
+            local eok, eres = pcall(ev.evaluate, ev)
+            if eok and eres then
+              release_selection(self.st, npc_id)
+              return false
+            end
+          end
+        end
+      end
+    end
+  end
+
+  local squad = type(get_object_squad) == "function" and get_object_squad(npc) or nil
+  if squad and squad.current_action == 0 then
+    release_selection(self.st, npc_id)
+    return false
+  end
+
+  if is_service_or_explorer(npc, nil) then
+    release_selection(self.st, npc_id)
+    return false
+  end
+
   if (self.st.selected_id) then
-    if (already_selected[self.st.selected_id] == npc:id()) then
+    if (already_selected[self.st.selected_id] == npc_id) then
       local camp = level.object_by_id(self.st.selected_id)
       local CFZone = camp and camp:get_campfire()
       if (CFZone and not CFZone:is_on()) then
         return true
       end
     end
-    --already_selected[self.st.selected_id] = nil
-    self.st.selected_id = nil
+    release_selection(self.st, npc_id)
   end
 
-  self.st.__dtimer = not self.st.__dtimer and tg + 5000 or self.st.__dtimer
+  self.st.__dtimer = not self.st.__dtimer and tg + 2000 or self.st.__dtimer
   if (tg < self.st.__dtimer) then
     return false
   end
@@ -108,7 +221,20 @@ function eva_turn_on_campfire:find_valid_target()
   end
 
   if (npc_info.job.exclusive and xr_logic.pick_section_from_condlist(db.actor, npc, self.st.allow) == "false") then
-    return false
+    if is_service_or_explorer(npc, npc_info.job.section) then
+      return false
+    end
+    -- Yield to any non-exclusive stalker at this smart if one exists; otherwise let a sole-squad guard light the fire.
+    local self_id = npc:id()
+    for oid, oinfo in pairs(smart.npc_info) do
+      if oid ~= self_id and oinfo and oinfo.job and not oinfo.job.exclusive then
+        local ost = db.storage[oid]
+        local onpc = ost and ost.object
+        if onpc and onpc:alive() and not IsWounded(onpc) and not onpc:best_enemy() then
+          return false
+        end
+      end
+    end
   end
 
   local campfires = db.campfire_table_by_smart_names[smart:name()]
@@ -118,23 +244,34 @@ function eva_turn_on_campfire:find_valid_target()
 
   local is_dx11 = render_get_dx_level() == 655361
 
-  local npc_id = npc:id()
   local npc_pos = npc:position()
-  local selected_id
+  local smart_pos = smart.position
+  local ref_pos = smart_pos or npc_pos
+  local is_base = smart.props and (tonumber(smart.props.base) or 0) > 0
+  local max_smart_d2 = is_base and (55 ^ 2) or (35 ^ 2)
+  local best_id, best_binder, best_d2
   for id, binder in pairs(campfires) do
     if (binder.object and binder.campfire) then
-      if (already_selected[id] == nil and not binder.campfire:is_on()) then
-        if (self.st.selected_id and already_selected[self.st.selected_id]) then
-          already_selected[self.st.selected_id] = nil
+      local cpos = binder.object:position()
+      local near_smart = (smart_pos == nil) or cpos:distance_to_sqr(smart_pos) <= max_smart_d2 or
+        cpos:distance_to_sqr(npc_pos) <= 400
+      if near_smart and not is_claim_active(id, npc_id, tg) and not binder.campfire:is_on() then
+        local d2 = cpos:distance_to_sqr(ref_pos)
+        if not best_d2 or d2 < best_d2 then
+          best_id, best_binder, best_d2 = id, binder, d2
         end
-        self.st.selected_id = id
-        already_selected[id] = npc:id()
-        self.st.vid = binder.object:level_vertex_id()
-        self.st.pos = binder.object:position()
-        self.st.state = binder.object:position():distance_to_sqr(npc_pos) > 900 and "rush" or "patrol"
-        return true
       end
     end
+  end
+  if best_id and best_binder then
+    release_selection(self.st, npc_id)
+    self.st.selected_id = best_id
+    self.st.__claimed_at = tg
+    already_selected[best_id] = npc_id
+    self.st.vid = best_binder.object:level_vertex_id()
+    self.st.pos = best_binder.object:position()
+    self.st.state = best_binder.object:position():distance_to_sqr(npc_pos) > 900 and "rush" or "patrol"
+    return true
   end
 
   return false
@@ -151,22 +288,36 @@ function eva_turn_on_campfire:evaluate()
   end
 
   if (npc:alive() ~= true or IsWounded(npc)) then
+    release_selection(self.st, npc:id())
+    self.st.eval_cache = {result = false, expire_time = tg + 100}
+    return false
+  end
+
+  if gw_squad_combat ~= nil and (
+      (type(gw_squad_combat.combat_active) == "function" and gw_squad_combat.combat_active(npc)) or
+      (type(gw_squad_combat.player_order_active) == "function" and gw_squad_combat.player_order_active(npc)) or
+      (type(gw_squad_combat.assault_march_active) == "function" and gw_squad_combat.assault_march_active(npc)) or
+      (type(gw_squad_combat.transit_march_active) == "function" and gw_squad_combat.transit_march_active(npc))) then
+    release_selection(self.st, npc:id())
     self.st.eval_cache = {result = false, expire_time = tg + 100}
     return false
   end
 
   if (xr_danger.has_danger(npc)) then
+    release_selection(self.st, npc:id())
     self.st.eval_cache = {result = false, expire_time = tg + 100}
     return false
   end
 
   if (npc:best_enemy() or xr_conditions.surge_started()) then
+    release_selection(self.st, npc:id())
     self.st.eval_cache = {result = false, expire_time = tg + 100}
     return false
   end
 
   local st = db.storage[npc:id()]
   if (st and st.active_scheme == "camper") then
+    release_selection(self.st, npc:id())
     self.st.eval_cache = {result = false, expire_time = tg + 100}
     return false
   end
@@ -187,6 +338,7 @@ function eva_turn_on_campfire:evaluate()
     return true
   end
 
+  release_selection(self.st, npc:id())
   self.st.eval_cache = {result = false, expire_time = tg + 100}
   return false
 end
@@ -201,9 +353,13 @@ function act_turn_on_campfire:__init(npc, name, storage)
 end
 function act_turn_on_campfire:initialize()
   local npc = self.object
+  local tg = time_global()
   npc:set_desired_position()
   npc:set_desired_direction()
   npc:set_path_type(game_object.level_path)
+  self.st.__walk_started = tg
+  self.st.__claimed_at = tg
+  self.st.__stimer = nil
   self.st.vid = utils.send_to_nearest_accessible_vertex(npc, self.st.vid, "turn_on_campfire")
   state_mgr.set_state(npc, self.st.state or "patrol")
   action_base.initialize(self)
@@ -213,9 +369,10 @@ function act_turn_on_campfire:execute()
   action_base.execute(self)
 
   local npc = self.object
+  local tg = time_global()
+  self.st.__claimed_at = tg
   if (state_mgr.get_state(npc) == "light_campfire") then
-    local tg = time_global()
-    self.st.__stimer = not self.st.__stimer and tg + 10000 or self.st.__stimer
+    self.st.__stimer = not self.st.__stimer and tg + 4500 or self.st.__stimer
     if (tg > self.st.__stimer) then
       light_campfire(npc)
     end
@@ -224,7 +381,8 @@ function act_turn_on_campfire:execute()
 
   local pos = self.st.pos
   local dist = pos:distance_to_sqr(npc:position())
-  if (npc:level_vertex_id() == self.st.vid or dist <= 1.5) then
+  local walk_stalled = (tg - (self.st.__walk_started or tg)) > 4500 and dist <= 36
+  if (npc:level_vertex_id() == self.st.vid or dist <= 5.29 or walk_stalled) then
     --[[ testing
 		state_mgr.set_state(npc, "roast_kolbasa",nil,nil,{look_position = pos})
 		local kamp = self.st.camp:get_campfire()
@@ -232,7 +390,11 @@ function act_turn_on_campfire:execute()
 			kamp:turn_on()
 		end
 		--]]
-    state_mgr.set_state(npc, "light_campfire", nil, nil, {look_position = pos})
+    if walk_stalled and dist > 9.0 then
+      light_campfire(npc)
+    else
+      state_mgr.set_state(npc, "light_campfire", nil, nil, {look_position = pos})
+    end
   else
     if (npc:path_type() ~= game_object.level_path) then
       npc:set_path_type(game_object.level_path)
@@ -333,9 +495,12 @@ function npc_add_precondition(action)
 end
 
 function is_under_turn_on_campfire(npc)
+  if not npc or type(npc.motivation_action_manager) ~= "function" then
+    return false
+  end
   local mgr = npc:motivation_action_manager()
 
-  if not mgr:initialized() then
+  if not mgr or not mgr:initialized() then
     return false
   end
 

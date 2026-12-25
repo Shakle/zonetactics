@@ -501,7 +501,7 @@ function action_beh:beh_move()
     self.st.assist_point = self.st.rally_lvid
   else
     if
-      (self.st.assist_point == nil or
+      (not isValidVertex(self.st.assist_point) or
         utils.level_vertex_position(self.st.assist_point):distance_to(self.st.desired_target.position) >
           self.st.desired_distance)
      then
@@ -517,12 +517,13 @@ function action_beh:beh_move()
     end
   end
 
-  if (self.st.assist_point) then
+  if isValidVertex(self.st.assist_point) then
     self.object:set_path_type(game_object.level_path)
     self.st.assist_point = utils.send_to_nearest_accessible_vertex(self.object, self.st.assist_point, "axr_beh")
   end
 
-  self.dist_to_assist_pt = utils.level_vertex_position(self.st.assist_point):distance_to(self.object:position())
+  self.dist_to_assist_pt = isValidVertex(self.st.assist_point) and
+    utils.level_vertex_position(self.st.assist_point):distance_to(self.object:position()) or 0
   self:set_state()
 end
 

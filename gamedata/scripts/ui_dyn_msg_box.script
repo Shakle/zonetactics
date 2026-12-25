@@ -217,15 +217,35 @@ function context_menu:__init(owner, pos_override, list, type)
   self:ShowDialog()
 
   SetCursorPosition(pos)
-  pos = pos_override and vector2():set(pos_override.x, pos_override.y) or GetCursorPosition()
-  pos.x = pos.x - self.form:GetWidth() / 2
-  pos.y = pos.y - 22
+  local cursor = pos_override and vector2():set(pos_override.x, pos_override.y) or GetCursorPosition()
+  local w = self.form:GetWidth()
+  local h = self.form:GetHeight()
+  local max_x = 1024
+  local max_y = 768
+  local limit_y = (cursor.y <= 716) and math.max(716, cursor.y + 4) or max_y
+  local x = cursor.x - w / 2
+  local y = cursor.y - 22
 
-  if (pos.x < 0) then
-    pos.x = 0
+  if x + w > max_x then
+    x = max_x - w
+  end
+  if x < 0 then
+    x = 0
+  end
+  if y + h > limit_y then
+    y = limit_y - h
+  end
+  if y < 0 then
+    y = 0
+  end
+  if y + h < cursor.y then
+    y = math.min(max_y - h, cursor.y - h + 12)
+    if y < 0 then
+      y = 0
+    end
   end
 
-  self.form:SetWndPos(pos)
+  self.form:SetWndPos(vector2():set(x, y))
 end
 
 function context_menu:__finalize()
@@ -269,6 +289,10 @@ function context_menu:Update()
   local pos = GetCursorPosition()
   local rect = Frect():set(0, 0, 0, 0)
   self.form:GetAbsoluteRect(rect)
+  rect.x1 = rect.x1 - 12
+  rect.y1 = rect.y1 - 12
+  rect.x2 = rect.x2 + 12
+  rect.y2 = rect.y2 + 12
 
   if not (utils.pos_in_rect(pos, rect)) then
     if (self:IsShown()) then
@@ -287,33 +311,28 @@ end
 function context_menu:FillList(list)
   self.list_box:RemoveAll()
 
-  local height = 22
+  local count = 0
   if type(list[1]) == "table" then
     for i = 1, #list do
       local item = list[i]
       self:AddItemToList(item.str_id, item.func)
-      if height < 400 then
-        height = height + 22
-      end
+      count = count + 1
     end
   else
     for str_id, func in pairs(list) do
       self:AddItemToList(str_id, func)
-      if height < 400 then
-        height = height + 22
-      end
+      count = count + 1
     end
   end
 
-  if #list == 1 then
-    height = height + 22
-  end
+  local item_h = 22
+  local pad = 20
+  local max_h = 400
+  local height = math.min(max_h, math.max(44, count * item_h + pad))
 
-  local size_form = vector2():set(self.form:GetWidth(), height)
-  local size_list_frame = vector2():set(self.list_frame:GetWidth(), height)
-
-  self.form:SetWndSize(size_form)
-  self.list_frame:SetWndSize(size_list_frame)
+  self.form:SetWndSize(vector2():set(self.form:GetWidth(), height))
+  self.list_frame:SetWndSize(vector2():set(self.list_frame:GetWidth(), height))
+  self.list_box:SetWndSize(vector2():set(self.list_box:GetWidth(), math.max(item_h, height - pad)))
 end
 
 function context_menu:OnListItemClicked()

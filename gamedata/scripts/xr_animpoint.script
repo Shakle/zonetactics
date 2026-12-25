@@ -99,6 +99,125 @@ local assoc_tbl = {
     }
   }
 }
+local function animpoint_blocked(npc, st)
+  if not npc or (type(npc.alive) == "function" and not npc:alive()) then
+    return true
+  end
+  if xr_logic and type(xr_logic.is_active) == "function" and st and not xr_logic.is_active(npc, st) then
+    return true
+  end
+  if (type(IsWounded) == "function" and IsWounded(npc)) or
+      (type(npc.wounded) == "function" and npc:wounded() == true) or
+      (xr_wounded and type(xr_wounded.is_wounded) == "function" and xr_wounded.is_wounded(npc)) then
+    return true
+  end
+  if type(npc.best_enemy) == "function" and npc:best_enemy() ~= nil then
+    return true
+  end
+  if gw_squad_combat and type(gw_squad_combat.combat_active) == "function" and gw_squad_combat.combat_active(npc) then
+    return true
+  end
+  if xr_danger and type(xr_danger.has_danger) == "function" and xr_danger.has_danger(npc) then
+    return true
+  end
+  return false
+end
+
+local function is_animpoint_goap_action(npc)
+  if not (npc and type(npc.motivation_action_manager) == "function" and xr_actions_id and xr_actions_id.animpoint_action) then
+    return true
+  end
+  local mgr = npc:motivation_action_manager()
+  if not (mgr and type(mgr.initialized) == "function" and mgr:initialized() and type(mgr.current_action_id) == "function") then
+    return true
+  end
+  local cur = mgr:current_action_id()
+  return cur == xr_actions_id.animpoint_action + 2 or cur == xr_actions_id.animpoint_action + 1
+end
+
+local function has_service_suffix(s)
+  if type(s) ~= "string" then
+    return false
+  end
+  return s:find("_explorer", 1, true) ~= nil or
+    s:find("_mechanic", 1, true) ~= nil or
+    s:find("_barmen", 1, true) ~= nil or
+    s:find("_medik", 1, true) ~= nil or
+    s:find("_medic", 1, true) ~= nil or
+    s:find("_doctor", 1, true) ~= nil or
+    s:match("_trader%d*$") ~= nil
+end
+
+local function is_service_or_explorer(npc)
+  if not npc then
+    return false
+  end
+  if xr_conditions and type(xr_conditions.is_npc_explorer) == "function" then
+    local ok, res = pcall(xr_conditions.is_npc_explorer, nil, npc)
+    if ok and res then
+      return true
+    end
+  end
+  local squad = type(get_object_squad) == "function" and get_object_squad(npc) or nil
+  if squad then
+    if type(IsSquad) == "function" and IsSquad(squad) and
+        type(IsUniqSquadExcludeLeader) == "function" and IsUniqSquadExcludeLeader(squad) then
+      return true
+    end
+    if type(squad.section_name) == "function" then
+      local ssec = squad:section_name()
+      if type(ssec) == "string" and (
+          ssec:find("_sim_squad_explorer", 1, true) ~= nil or
+          ssec:find("_sim_squad_trader", 1, true) ~= nil or
+          ssec:find("_sim_squad_mechanic", 1, true) ~= nil or
+          ssec:find("_sim_squad_barmen", 1, true) ~= nil or
+          ssec:find("_sim_squad_medik", 1, true) ~= nil or
+          ssec:find("_sim_squad_medic", 1, true) ~= nil or
+          ssec:find("_sim_squad_doctor", 1, true) ~= nil) then
+        return true
+      end
+    end
+  end
+  local sec = type(npc.section) == "function" and npc:section() or nil
+  if has_service_suffix(sec) then
+    return true
+  end
+  local nm = type(npc.name) == "function" and npc:name() or nil
+  if has_service_suffix(nm) then
+    return true
+  end
+  return false
+end
+
+local function is_sleeping_animpoint(npc, st)
+  local act = st and st.animpoint and st.animpoint.current_action
+  if type(act) == "string" and act:find("sleep", 1, true) ~= nil then
+    return true
+  end
+  local descr = st and st.description
+  if type(descr) == "string" and descr:find("sleep", 1, true) ~= nil then
+    return true
+  end
+  local cur_st = state_mgr and type(state_mgr.get_state) == "function" and npc and state_mgr.get_state(npc) or nil
+  if type(cur_st) == "string" and cur_st:find("sleep", 1, true) ~= nil then
+    return true
+  end
+  return false
+end
+
+local function active_animpoint_yield(npc, st, tg)
+  if not (npc and gw_squad_combat and type(gw_squad_combat.nav_check_yield) == "function") then
+    return nil
+  end
+  if type(npc.is_talking) == "function" and npc:is_talking() then
+    return nil
+  end
+  if is_service_or_explorer(npc) or is_sleeping_animpoint(npc, st) then
+    return nil
+  end
+  return gw_squad_combat.nav_check_yield(npc, tg or (type(time_global) == "function" and time_global() or 0))
+end
+
 --------------------------------------------------------------------------------
 -- Animated Point
 --------------------------------------------------------------------------------
@@ -118,7 +237,7 @@ function evaluator_reach_animpoint:__init(storage, name)
 end
 function evaluator_reach_animpoint:evaluate()
   --alun_utils.debug_write("eva_reach_animpoint")
-  if (xr_danger.has_danger(self.object)) then
+  if animpoint_blocked(self.object, self.st) then
     return false
   end
   return self.st.animpoint:position_riched() == true
@@ -140,14 +259,76 @@ function action_reach_animpoint:execute()
     return
   end
 
-  self.object:set_dest_level_vertex_id(self.st.animpoint.position_vertex)
+  local tg = time_global()
+  local dest_vid = self.st.animpoint.position_vertex
+  local urgent = gw_squad_combat and type(gw_squad_combat.is_urgent) == "function" and
+    gw_squad_combat.is_urgent(self.object, tg)
+  local reach_movement = xr_logic.pick_section_from_condlist(db.actor, nil, self.st.reach_movement)
+  if urgent and (reach_movement == "walk" or reach_movement == "patrol" or reach_movement == "walk_noweap") then
+    reach_movement = "assault"
+  elseif (not urgent) and (reach_movement == "walk" or reach_movement == "patrol" or reach_movement == "walk_noweap") and
+      (type(self.object.character_community) ~= "function" or self.object:character_community() ~= "zombied") and
+      self.st.animpoint and self.st.animpoint.vertex_position and
+      type(self.object.position) == "function" then
+    local ap_d2 = self.object:position():distance_to_sqr(self.st.animpoint.vertex_position)
+    if ap_d2 > 12 * 12 then
+      self.st.__ap_far_run = true
+    elseif ap_d2 <= 8 * 8 then
+      self.st.__ap_far_run = nil
+    end
+    if self.st.__ap_far_run then
+      reach_movement = "rush"
+    end
+  else
+    self.st.__ap_far_run = nil
+  end
+  local yield_vid = gw_squad_combat and type(gw_squad_combat.nav_check_yield) == "function" and
+    gw_squad_combat.nav_check_yield(self.object, tg) or nil
+  local wait_vid, lad_blocked
+  if (not yield_vid) and gw_squad_combat and type(gw_squad_combat.nav_ladder_pass) == "function" then
+    wait_vid, _, lad_blocked = gw_squad_combat.nav_ladder_pass(self.object, dest_vid, tg)
+    if not wait_vid and lad_blocked and type(self.object.level_vertex_id) == "function" then
+      wait_vid = self.object:level_vertex_id()
+    end
+  end
+  local hold_vid = yield_vid or wait_vid
+  if hold_vid then
+    self.object:set_dest_level_vertex_id(hold_vid)
+    self.object:set_path_type(game_object.level_path)
+    local p = self.object:position()
+    local vp = utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(hold_vid)
+    local arrived = (hold_vid == self.object:level_vertex_id()) or
+      (p and vp and ((p.x - vp.x) ^ 2 + (p.z - vp.z) ^ 2) <= 0.85 ^ 2 and
+        math.abs((p.y or 0) - (vp.y or 0)) <= 1.2)
+    state_mgr.set_state(self.object, arrived and (urgent and "threat_na" or "guard") or reach_movement)
+    return
+  end
+
+  local p = self.object:position()
+  if p then
+    if not self.st.__ap_pos or (p.x - self.st.__ap_pos.x) ^ 2 + (p.z - self.st.__ap_pos.z) ^ 2 >= 0.4 ^ 2 or
+        (self.st.__ap_seen and tg - self.st.__ap_seen > 1500) then
+      self.st.__ap_pos, self.st.__ap_at, self.st.__ap_seen = {x = p.x, z = p.z}, tg, tg
+    else
+      self.st.__ap_seen = tg
+      if tg - (self.st.__ap_at or tg) >= 1500 and tg >= (self.st.__ap_req_at or 0) and
+          gw_squad_combat and type(gw_squad_combat.nav_request_yield) == "function" then
+        self.st.__ap_req_at = tg + 2500
+        gw_squad_combat.nav_request_yield(self.object, dest_vid, tg)
+      end
+    end
+  end
+
+  local step_dest = gw_squad_combat and type(gw_squad_combat.nav_step_dest) == "function" and
+    gw_squad_combat.nav_step_dest(self.object, self.st, dest_vid, tg) or dest_vid
+  local nav_dest = gw_squad_combat and type(gw_squad_combat.nav_crowd_steer) == "function" and
+    gw_squad_combat.nav_crowd_steer(self.object, step_dest, tg) or step_dest
+  self.object:set_dest_level_vertex_id(nav_dest)
 
   --self.object:set_desired_direction(self.st.animpoint.smart_direction)
   self.object:set_path_type(game_object.level_path)
 
   --printf("%s animpoint position riched %s", npc:name(), npc:position():distance_to_sqr(self.vertex_position))
-
-  local reach_movement = xr_logic.pick_section_from_condlist(db.actor, nil, self.st.reach_movement)
 
   if (self.object:position():distance_to_sqr(self.st.animpoint.vertex_position) <= self.st.reach_distance) then
     state_mgr.set_state(self.object, reach_movement, nil, nil, {look_position = self.st.animpoint.look_position})
@@ -158,6 +339,8 @@ end
 function action_reach_animpoint:finalize()
   action_base.finalize(self)
   self.st.am_i_reached = false
+  self.st.nav_hop = nil
+  self.st.__ap_far_run = nil
 end
 --------------------------------------------------------------------------------
 class "action_animpoint"(action_base)
@@ -174,8 +357,47 @@ function action_animpoint:execute()
   action_base.execute(self)
   --alun_utils.debug_write("action_animpoint:execute")
 
+  local tg = type(time_global) == "function" and time_global() or 0
+  local yield_vid = active_animpoint_yield(self.object, self.st, tg)
+  if yield_vid then
+    if self.st.animpoint and self.st.animpoint.started then
+      self.st.animpoint:stop()
+    end
+    self.st.__ap_yielding = true
+    self.object:set_path_type(game_object.level_path)
+    local sent
+    if utils and type(utils.send_to_nearest_accessible_vertex) == "function" then
+      sent = utils.send_to_nearest_accessible_vertex(self.object, yield_vid)
+    else
+      sent = yield_vid
+      if type(self.object.set_dest_level_vertex_id) == "function" then
+        self.object:set_dest_level_vertex_id(yield_vid)
+      end
+    end
+    local p = type(self.object.position) == "function" and self.object:position()
+    local vp = sent and utils and type(utils.level_vertex_position) == "function" and utils.level_vertex_position(sent)
+    local here_lv = type(self.object.level_vertex_id) == "function" and self.object:level_vertex_id() or nil
+    local arrived = (sent == here_lv) or
+      (p and vp and ((p.x - vp.x) ^ 2 + (p.z - vp.z) ^ 2) <= 0.85 ^ 2 and
+        math.abs((p.y or 0) - (vp.y or 0)) <= 1.2)
+    local urgent = gw_squad_combat and type(gw_squad_combat.is_urgent) == "function" and
+      gw_squad_combat.is_urgent(self.object, tg)
+    local reach_mv = self.st.reach_movement and xr_logic and type(xr_logic.pick_section_from_condlist) == "function" and
+      xr_logic.pick_section_from_condlist(db.actor, nil, self.st.reach_movement) or "walk"
+    if urgent and (reach_mv == "walk" or reach_mv == "patrol" or reach_mv == "walk_noweap") then
+      reach_mv = "assault"
+    end
+    state_mgr.set_state(self.object, arrived and (urgent and "threat_na" or "guard") or reach_mv, nil, nil, nil, {fast_set = true})
+    return
+  elseif self.st.__ap_yielding then
+    self.st.__ap_yielding = nil
+  end
+
   if not (self.st.animpoint.started) then
     self.st.animpoint:start() -- zatychka
+  end
+  if self.st.animpoint.camp and sr_camp.tick_camp_if_virtual then
+    sr_camp.tick_camp_if_virtual(self.st.animpoint.camp)
   end
 
   --	printf("%s animpoint action %s", self.object:name(), tostring(self.st.animpoint:get_action()))
@@ -191,9 +413,11 @@ function action_animpoint:execute()
   )
 end
 function action_animpoint:net_destroy(npc)
+  self.st.__ap_yielding = nil
   self.st.animpoint:stop()
 end
 function action_animpoint:finalize()
+  self.st.__ap_yielding = nil
   self.st.animpoint:stop()
   action_base.finalize(self)
 end
@@ -315,6 +539,14 @@ function animpoint:position_riched()
   if not (npc) then
     return false
   end
+  if animpoint_blocked(npc, self.st) then
+    self.st.am_i_reached = false
+    return false
+  end
+  if active_animpoint_yield(npc, self.st) ~= nil then
+    self.st.am_i_reached = false
+    return false
+  end
   if not (self.position) then
     return false
   end
@@ -323,6 +555,9 @@ function animpoint:position_riched()
     return true
   end
   if (dist <= self.st.reach_distance) then
+    if not is_animpoint_goap_action(npc) then
+      return false
+    end
     local dir1 = vector():set(self.smart_direction)
     --local dir2 = vector():set(npc:direction())
     --npc:set_desired_direction()
@@ -387,7 +622,8 @@ function animpoint:start()
     return
   end
   local state = state_mgr.get_state(npc)
-  local camp = sr_camp.get_current_camp(self.vertex_position)
+  local camp = sr_camp.get_or_create_smart_camp and sr_camp.get_or_create_smart_camp(npc, self.vertex_position) or
+    sr_camp.get_current_camp(self.vertex_position)
   if (camp) then
     if (self.st.use_camp == true and not string.find(state, "sleep")) then
       self.camp = camp
@@ -432,6 +668,7 @@ function animpoint:stop()
   end
   self.started = false
   self.current_action = nil
+  self.st.am_i_reached = false
 end
 -- Возвращает, что надо делать
 function animpoint:get_action()
@@ -445,6 +682,10 @@ function animpoint:update()
   end
   if (self.npc_id == nil) then
     utils.debug_stack("Trying to use destroyed object!")
+    return
+  end
+  local npc = db.storage[self.npc_id] and db.storage[self.npc_id].object
+  if npc and (animpoint_blocked(npc, self.st) or not is_animpoint_goap_action(npc) or active_animpoint_yield(npc, self.st) ~= nil) then
     return
   end
   local tmp_actions = {}
@@ -536,8 +777,8 @@ function animpoint:update()
     end
   end
   self.current_action = action
-  local npc = db.storage[self.npc_id] and db.storage[self.npc_id].object
-  if (npc) then
+  npc = db.storage[self.npc_id] and db.storage[self.npc_id].object
+  if npc and not animpoint_blocked(npc, self.st) and is_animpoint_goap_action(npc) then
     state_mgr.set_state(
       npc,
       action,

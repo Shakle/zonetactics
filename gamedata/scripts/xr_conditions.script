@@ -15,8 +15,9 @@ function sameFaction(first_speaker, second_speaker)
     return false
   end
 
-  local actor_faction = first_speaker:character_community():sub(7)
-  local npc_faction = second_speaker:character_community()
+  local actor_comm = character_community(first_speaker)
+  local actor_faction = actor_comm and actor_comm:sub(7) or nil
+  local npc_faction = character_community(second_speaker)
 
   if actor_faction and npc_faction and actor_faction == npc_faction then
     return true
@@ -439,7 +440,8 @@ function pure_enemy_dist_le(actor, npc, p)
     st and st.enemy_id and
     (db.storage[st.enemy_id] and db.storage[st.enemy_id].object or level.object_by_id(st.enemy_id))
 
-  if npc:character_community() == sim_brain.actor_faction or npc:character_community() == alife():actor():community() then
+  local npc_comm = character_community(npc)
+  if npc_comm == sim_brain.actor_faction or npc_comm == alife():actor():community() then
     return true
   end
 
@@ -535,7 +537,7 @@ function is_npc_explorer(actor, npc, p)
   end
 
   -- Engine exports only character_community(), npc:community() does not exist
-  local faction = npc:character_community()
+  local faction = character_community(npc)
   local npc_name = strformat("sim_default_%s_explorer", faction)
 
   if string.find(npc:name(), npc_name) then
@@ -589,7 +591,7 @@ end
 
 function see_npc(actor, npc, p)
   local npc1 = get_story_object(p[1])
-  if npc and npc1 then
+  if npc and npc:alive() and npc1 then
     --printf("cond <see_npc>: [%s]->[%s]", npc:name(), npc1:name())
     return npc:see(npc1)
   else
@@ -598,7 +600,7 @@ function see_npc(actor, npc, p)
 end
 
 function actor_see_npc(actor, npc)
-  return db.actor and db.actor:see(npc)
+  return db.actor and db.actor:alive() and db.actor:see(npc)
 end
 
 function npc_in_actor_frustum(actor, npc)
@@ -1094,14 +1096,14 @@ end
 function see_enemy(actor, npc)
   local enemy = npc:best_enemy()
 
-  if enemy ~= nil then
+  if npc:alive() and enemy ~= nil then
     return npc:see(enemy)
   end
   return false
 end
 
 function has_enemy_in_current_loopholes_fov(actor, npc)
-  return npc:in_smart_cover() and npc:best_enemy() ~= nil and npc:in_current_loophole_fov(npc:best_enemy():position()) or
+  return npc ~= nil and npc:id() ~= 0 and IsStalker(npc) and npc:in_smart_cover() and npc:best_enemy() ~= nil and npc:in_current_loophole_fov(npc:best_enemy():position()) or
     false
 end
 
@@ -1119,7 +1121,7 @@ end
 
 function actor_enemy(actor, npc)
   local t = db.storage[npc:id()].death
-  local relation = game_relations.get_factions_community(npc:character_community(), sim_brain.actor_faction)
+  local relation = game_relations.get_factions_community(character_community(npc), sim_brain.actor_faction)
   if relation > -500 then
     return false
   end
@@ -1136,7 +1138,7 @@ function npc_same_community_as_actor(actor, npc)
     return false
   end
   actor = actor or db.actor
-  local nc = npc:character_community()
+  local nc = character_community(npc)
   local function strip_actor_prefix(comm)
     if comm and string.len(comm) > 6 and string.sub(comm, 1, 6) == "actor_" then
       return string.sub(comm, 7)
@@ -1153,7 +1155,7 @@ function npc_same_community_as_actor(actor, npc)
       return true
     end
   end
-  local ac = strip_actor_prefix(actor:character_community())
+  local ac = strip_actor_prefix(character_community(actor))
   return nc == ac
 end
 
@@ -1165,11 +1167,12 @@ function is_factions_enemies(actor, npc, p)
   if (p and p[1] and p[2]) then
     return game_relations.is_factions_enemies(p[1], p[2])
   else
-    local relation = game_relations.get_factions_community(npc:character_community(), sim_brain.actor_faction)
+    local nc = character_community(npc)
+    local relation = game_relations.get_factions_community(nc, sim_brain.actor_faction)
     if relation > -500 then
       return false
     end
-    return game_relations.is_factions_enemies(actor:character_community(), npc:character_community())
+    return game_relations.is_factions_enemies(character_community(actor), nc)
   end
 end
 
@@ -1714,7 +1717,7 @@ function distance_to_obj_le(actor, npc, p)
 end
 
 function in_dest_smart_cover(actor, npc, p)
-  return npc:in_smart_cover()
+  return npc ~= nil and npc:id() ~= 0 and IsStalker(npc) and npc:in_smart_cover() or false
 end
 
 function active_item(actor, npc, p)
@@ -2697,7 +2700,7 @@ function is_only_community_on_jobs(actor, npc, p)
   for id, npc_info in pairs(smart.npc_info) do
     if
       (npc_info.se_obj and (npc_info.stype == 0 or npc_info.stype == 1) and
-        npc_info.se_obj:character_community() ~= p[2])
+        alife_character_community(npc_info.se_obj) ~= p[2])
      then
       return false
     end
@@ -2887,7 +2890,7 @@ function is_community_on_jobs(actor, npc, p)
   for id, npc_info in pairs(smart.npc_info) do
     if
       (npc_info.se_obj and (npc_info.stype == 0 or npc_info.stype == 1) and
-        npc_info.se_obj:character_community() == p[2])
+        alife_character_community(npc_info.se_obj) == p[2])
      then
       return true
     end
@@ -2904,7 +2907,7 @@ function is_community_arriving(actor, npc, p)
   end
 
   for id, se_obj in pairs(smart.arriving_npc) do
-    if (se_obj and IsStalker(se_obj) and se_obj:character_community() == p[2]) then
+    if (se_obj and IsStalker(se_obj) and alife_character_community(se_obj) == p[2]) then
       return true
     end
   end
@@ -2921,7 +2924,7 @@ function community_arriving_dist_ge(actor, npc, p)
 
   local exist
   for id, se_obj in pairs(smart.arriving_npc) do
-    if (se_obj and IsStalker(se_obj) and se_obj:character_community() == p[2]) then
+    if (se_obj and IsStalker(se_obj) and alife_character_community(se_obj) == p[2]) then
       exist = true
       if (se_obj.position:distance_to_sqr(smart.position) >= tonumber(p[3] or 10000)) then
         return true

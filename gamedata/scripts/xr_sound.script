@@ -7,6 +7,8 @@
 --end
 
 local sound_object_by_path = {}
+local retained_sounds = {}
+local RETAINED_SOUND_LIMIT = 64
 sound_table = {}
 
 function set_sound_play(npc_id, sound, faction, point)
@@ -638,13 +640,53 @@ function get_safe_sound_object(path)
   return sound_object_by_path[path]
 end
 
+function retain_sound(snd)
+  if not snd then
+    return nil
+  end
+  local write = 1
+  for i = 1, #retained_sounds do
+    local s = retained_sounds[i]
+    if s and type(s.playing) == "function" and s:playing() then
+      retained_sounds[write] = s
+      write = write + 1
+    end
+  end
+  for i = write, #retained_sounds do
+    retained_sounds[i] = nil
+  end
+  while #retained_sounds >= RETAINED_SOUND_LIMIT do
+    local evicted = table.remove(retained_sounds, 1)
+    if evicted and type(evicted.playing) == "function" and evicted:playing() and
+        type(evicted.stop) == "function" then
+      evicted:stop()
+    end
+  end
+  retained_sounds[#retained_sounds + 1] = snd
+  return snd
+end
+
 function stop_all_sound_object()
   for k, v in pairs(sound_object_by_path) do
     if v:playing() then
       v:stop()
     end
   end
+  for i = 1, #retained_sounds do
+    local s = retained_sounds[i]
+    if s and type(s.playing) == "function" and s:playing() and type(s.stop) == "function" then
+      s:stop()
+    end
+    retained_sounds[i] = nil
+  end
 end
 function clear_all_sound_object()
   sound_object_by_theme = {}
+  for i = 1, #retained_sounds do
+    local s = retained_sounds[i]
+    if s and type(s.playing) == "function" and s:playing() and type(s.stop) == "function" then
+      s:stop()
+    end
+    retained_sounds[i] = nil
+  end
 end

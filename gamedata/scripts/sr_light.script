@@ -57,6 +57,37 @@ function set_scheme(npc, ini, scheme, section, gulag_name)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
+function disable_torch(stalker, release_obj)
+  if not stalker then
+    return
+  end
+  local torch = type(stalker.object) == "function" and stalker:object("device_torch") or nil
+  if not torch then
+    return
+  end
+  if type(torch.enable_attachable_item) == "function" and (type(torch.attachable_item_enabled) ~= "function" or torch:attachable_item_enabled()) then
+    torch:enable_attachable_item(false)
+  end
+  if type(torch.enable_torch) == "function" and (type(torch.torch_enabled) ~= "function" or torch:torch_enabled()) then
+    torch:enable_torch(false)
+  end
+  if release_obj then
+    local tid = type(torch.id) == "function" and torch:id() or nil
+    if tid then
+      local obj = nil
+      if type(alife_object) == "function" then
+        obj = alife_object(tid)
+      elseif type(alife) == "function" then
+        local sim = alife()
+        obj = sim and sim:object(tid) or nil
+      end
+      if obj and type(alife_release) == "function" then
+        alife_release(obj, true)
+      end
+    end
+  end
+end
+
 function check_light(stalker)
   local st = db.storage[stalker:id()]
   local tg = time_global()
@@ -68,70 +99,47 @@ function check_light(stalker)
 
   local torch = stalker:object("device_torch")
 
-  -- Stalker dead or sleep animstate; release torch
+  -- Stalker dead, zombied, or sleep animstate; disable torch (release when dead or zombied)
   local anm = state_mgr.get_state(stalker)
+  local alive = stalker:alive()
+  local is_zombied = (type(IsStalker) ~= "function" or IsStalker(stalker)) and type(stalker.character_community) == "function" and stalker:character_community() == "zombied"
   if
-    (not stalker:alive() or anm == "zat_b106_wounded_idle" or anm == "sleep" or anm == "play_guitar" or
+    (not alive or is_zombied or anm == "zat_b106_wounded_idle" or anm == "sleep" or anm == "play_guitar" or
       (anm and string.find(anm, "animpoint")) or
       (anm and string.find(anm, "sneak")))
    then
-    if (torch) then
-      if (torch:attachable_item_enabled()) then
-        torch:enable_attachable_item(false)
-      end
-      local sim = alife()
-      local obj = alife_object(torch:id())
-      if obj then
-        alife_release(obj, true)
-      end
-    end
+    disable_torch(stalker, not alive or is_zombied)
     return
   end
 
-  -- Stalker in danger mode; release torch
+  -- Stalker in danger mode; turn torch off without alife_release thrash
   if (st.danger_flag) then
-    if (torch) then
-      if (torch:attachable_item_enabled()) then
-        torch:enable_attachable_item(false)
-      end
-      local sim = alife()
-      local obj = alife_object(torch:id())
-      if obj then
-        alife_release(obj, true)
-      end
+    if (torch and torch:attachable_item_enabled()) then
+      torch:enable_attachable_item(false)
     end
     return
   end
 
-  -- Non-headlamp scheme in use; release torch
+  -- Non-headlamp scheme in use; turn torch off
   local scheme = st.active_scheme
   if (scheme == "kamp" or scheme == "camper" or scheme == "sleeper") then
-    if (torch) then
-      if (torch:attachable_item_enabled()) then
-        torch:enable_attachable_item(false)
-      end
-      local sim = alife()
-      local obj = alife_object(torch:id())
-      if obj then
-        alife_release(obj, true)
-      end
+    if (torch and torch:attachable_item_enabled()) then
+      torch:enable_attachable_item(false)
     end
     return
   end
 
-  -- Stalker has enemy and is not underground; release torch
+  -- Stalker has enemy outdoors: disable during daytime or stealth, allow every other fighter at night for visibility
+  local htime = level.get_time_hours()
+  local is_night = htime <= 4 or htime >= 20
+  local stealth_anm = anm and (string.find(anm, "hide") or string.find(anm, "sneak"))
   if (stalker:best_enemy() and not indoor_levels[level.name()]) then
-    if (torch) then
-      if (torch:attachable_item_enabled()) then
+    if not (is_night and not stealth_anm and (stalker:id() % 2 == 0)) then
+      if (torch and torch:attachable_item_enabled()) then
         torch:enable_attachable_item(false)
       end
-      local sim = alife()
-      local obj = alife_object(torch:id())
-      if obj then
-        alife_release(obj, true)
-      end
+      return
     end
-    return
   end
 
   local forced, light = false, false
@@ -144,8 +152,7 @@ function check_light(stalker)
   end
 
   if not forced then
-    local htime = level.get_time_hours()
-    if htime <= 4 or htime >= 20 then
+    if is_night then
       light = true
     end
 

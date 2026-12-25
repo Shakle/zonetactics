@@ -117,7 +117,179 @@ function on_game_start()
   RegisterScriptCallback("actor_on_item_take", actor_on_item_take)
 end
 
+local function has_service_suffix(s)
+  if type(s) ~= "string" then
+    return false
+  end
+  return s:find("_explorer", 1, true) ~= nil or
+    s:find("_mechanic", 1, true) ~= nil or
+    s:find("_barmen", 1, true) ~= nil or
+    s:find("_medik", 1, true) ~= nil or
+    s:find("_medic", 1, true) ~= nil or
+    s:find("_doctor", 1, true) ~= nil or
+    s:match("_trader%d*$") ~= nil
+end
+
+local function is_service_or_explorer(npc)
+  if not npc then
+    return false
+  end
+  if xr_conditions and type(xr_conditions.is_npc_explorer) == "function" then
+    local ok, res = pcall(xr_conditions.is_npc_explorer, nil, npc)
+    if ok and res then
+      return true
+    end
+  end
+  local squad = type(get_object_squad) == "function" and get_object_squad(npc) or nil
+  if squad and type(squad.section_name) == "function" then
+    local ssec = squad:section_name()
+    if type(ssec) == "string" and (
+        ssec:find("_sim_squad_explorer", 1, true) ~= nil or
+        ssec:find("_sim_squad_trader", 1, true) ~= nil or
+        ssec:find("_sim_squad_mechanic", 1, true) ~= nil or
+        ssec:find("_sim_squad_barmen", 1, true) ~= nil or
+        ssec:find("_sim_squad_medik", 1, true) ~= nil or
+        ssec:find("_sim_squad_medic", 1, true) ~= nil or
+        ssec:find("_sim_squad_doctor", 1, true) ~= nil) then
+      return true
+    end
+  end
+  local sec = type(npc.section) == "function" and npc:section() or nil
+  if has_service_suffix(sec) then
+    return true
+  end
+  local nm = type(npc.name) == "function" and npc:name() or nil
+  if has_service_suffix(nm) then
+    return true
+  end
+  return false
+end
+
+local function sqr_dist(a, b)
+  if not (a and b) then
+    return math.huge
+  end
+  if type(a.distance_to_sqr) == "function" then
+    return a:distance_to_sqr(b)
+  end
+  local dx = (a.x or 0) - (b.x or 0)
+  local dy = (a.y or 0) - (b.y or 0)
+  local dz = (a.z or 0) - (b.z or 0)
+  return dx * dx + dy * dy + dz * dz
+end
+
+local function resolve_smart_obj(home_id)
+  if not home_id or home_id == (MAX_COUNT_ID_SIZE or 65535) then
+    return nil
+  end
+  if type(alife_object) == "function" then
+    local obj = alife_object(home_id)
+    if obj then
+      return obj
+    end
+  end
+  if type(alife) == "function" then
+    local sim = alife()
+    if sim and type(sim.object) == "function" then
+      local obj = sim:object(home_id)
+      if obj then
+        return obj
+      end
+    end
+  end
+  if SIMBOARD and SIMBOARD.smarts and SIMBOARD.smarts[home_id] then
+    return SIMBOARD.smarts[home_id].smrt or SIMBOARD.smarts[home_id]
+  end
+  return nil
+end
+
+local function get_defense_leash(npc)
+  if not npc then
+    return nil, nil
+  end
+  if gw_squad_combat and type(gw_squad_combat.defense_leash_info) == "function" then
+    local pos, l2 = gw_squad_combat.defense_leash_info(npc)
+    if pos and l2 then
+      return pos, l2
+    end
+  end
+  local squad = type(get_object_squad) == "function" and get_object_squad(npc) or nil
+  if not squad and type(npc.id) == "function" then
+    local nid = npc:id()
+    local se_obj = (type(alife_object) == "function" and alife_object(nid)) or
+      (type(alife) == "function" and alife() and alife():object(nid)) or nil
+    local gid = se_obj and se_obj.group_id
+    if gid and gid ~= (MAX_COUNT_ID_SIZE or 65535) then
+      squad = (SIMBOARD and SIMBOARD.squads and SIMBOARD.squads[gid]) or resolve_smart_obj(gid)
+    end
+  end
+  if not squad then
+    return nil, nil
+  end
+  local home_id
+  if squad.current_action == 1 then
+    home_id = squad.smart_id or squad.assigned_target_id
+  elseif squad.current_action == 0 and squad.assigned_target_id then
+    local cand = resolve_smart_obj(squad.assigned_target_id)
+    if cand and cand.position and cand.owning_faction ~= nil then
+      local sq_comm = squad.player_id or
+        (type(squad.get_squad_community) == "function" and squad:get_squad_community()) or nil
+      local friendly = sq_comm ~= nil and (cand.owning_faction == sq_comm or
+        (game_relations and type(game_relations.is_factions_friends) == "function" and
+          game_relations.is_factions_friends(cand.owning_faction, sq_comm)))
+      if friendly then
+        local is_base = cand.props and tonumber(cand.props.base) and tonumber(cand.props.base) > 0
+        local l2 = (gw_squad_combat and type(gw_squad_combat.defense_leash_sqr) == "function" and
+            gw_squad_combat.defense_leash_sqr(cand)) or
+          (gw_squad_combat and gw_squad_combat.FIGHT and gw_squad_combat.FIGHT.defense and
+            type(gw_squad_combat.FIGHT.defense.leash_sqr) == "function" and
+            gw_squad_combat.FIGHT.defense.leash_sqr(cand)) or
+          (is_base and 3025 or 900)
+        local ref_pos = squad.position or (type(npc.position) == "function" and npc:position())
+        if ref_pos and sqr_dist(ref_pos, cand.position) <= l2 then
+          return cand.position, l2
+        end
+      end
+    end
+  end
+  local home = resolve_smart_obj(home_id)
+  if not (home and home.position) then
+    return nil, nil
+  end
+  local is_base = home.props and tonumber(home.props.base) and tonumber(home.props.base) > 0
+  local leash_sqr = (gw_squad_combat and type(gw_squad_combat.defense_leash_sqr) == "function" and
+      gw_squad_combat.defense_leash_sqr(home)) or
+    (gw_squad_combat and gw_squad_combat.FIGHT and gw_squad_combat.FIGHT.defense and
+      type(gw_squad_combat.FIGHT.defense.leash_sqr) == "function" and
+      gw_squad_combat.FIGHT.defense.leash_sqr(home)) or
+    (is_base and 3025 or 900)
+  return home.position, leash_sqr
+end
+
+-- Проверяется до TTL: бой не должен ждать старого положительного решения о сборе.
+local function combat_blocks_loot(npc)
+  if not gw_squad_combat then
+    return false
+  end
+  return (gw_squad_combat.combat_active and gw_squad_combat.combat_active(npc)) or
+    (gw_squad_combat.player_order_active and gw_squad_combat.player_order_active(npc)) or
+    (gw_squad_combat.assault_march_active and gw_squad_combat.assault_march_active(npc)) or
+    (gw_squad_combat.transit_march_active and gw_squad_combat.transit_march_active(npc)) or false
+end
+
+function cancel_for_combat(npc, st)
+  if not st then return end
+  if Items and st.selected_id and Items[st.selected_id] == npc:id() then Items[st.selected_id] = nil end
+  st.selected_id, st.nearest_id, st.nearest_dist, st.nearest_vid, st.nearest_pos = nil, nil, nil, nil, nil
+  st.vid, st.vid_pos, st.__stimer, st.timer, st.artifact_timer = nil, nil, nil, nil, nil
+  st.index, st.stage = 1, 0
+end
+
 function gather_item(npc)
+  if combat_blocks_loot(npc) or is_service_or_explorer(npc) then
+    cancel_for_combat(npc, db.storage[npc:id()] and db.storage[npc:id()].gather_items)
+    return
+  end
   if not (db.actor) then
     return
   end
@@ -218,10 +390,16 @@ function eva_gather_itm:find_valid_item()
     if (se_itm and se_itm.parent_id == MAX_COUNT_ID_SIZE) then
       local itm = level.object_by_id(se_itm.id)
       if (itm) then
-        return true
+        local home_pos, leash_sqr = get_defense_leash(self.object)
+        local tpos = self.st.vid_pos or (type(itm.position) == "function" and itm:position())
+        if not home_pos or not tpos or sqr_dist(tpos, home_pos) <= leash_sqr then
+          return true
+        end
       end
     end
-    Items[self.st.selected_id] = nil
+    if Items then
+      Items[self.st.selected_id] = nil
+    end
     self.st.selected_id = nil
     return false
   end
@@ -353,6 +531,10 @@ function eva_gather_itm:find_valid_item()
   end
 
   local itm_pos = itm:position()
+  local home_pos, leash_sqr = get_defense_leash(npc)
+  if home_pos and sqr_dist(itm_pos, home_pos) > leash_sqr then
+    return false
+  end
   local dist = npc:position():distance_to_sqr(itm_pos)
 
   if (self.st.nearest_dist == nil or dist < self.st.nearest_dist) and (dist < MaxDetectDistance) then
@@ -370,7 +552,9 @@ function eva_gather_itm:find_valid_item()
       vid = itm:level_vertex_id()
     end
 
-    if alun_utils.valid_vertex(npc, vid) and (level.vertex_position(vid):distance_to_sqr(itm_pos) <= 15) then
+    local vpos = level.vertex_position(vid)
+    if alun_utils.valid_vertex(npc, vid) and vpos and (vpos:distance_to_sqr(itm_pos) <= 15) and
+        (not home_pos or sqr_dist(vpos, home_pos) <= leash_sqr) then
       self.st.nearest_dist = dist
       self.st.nearest_vid = vid
       self.st.nearest_pos = itm_pos
@@ -384,6 +568,11 @@ end
 -- TTL кэш (мс): npc_perf_gather_items_eval_ttl_ms (user.ltx)
 function eva_gather_itm:evaluate()
   --alun_utils.debug_write("eva_gather_itm")
+  if combat_blocks_loot(self.object) or is_service_or_explorer(self.object) then
+    cancel_for_combat(self.object, self.st)
+    self._gather_ttl = nil
+    return false
+  end
   local tg = time_global()
   local ttl = self._gather_ttl
   if ttl and ttl.expire and tg < ttl.expire then
@@ -447,6 +636,7 @@ function act_gather_itm:initialize()
 end
 
 local function execute_gather_item(npc, self)
+  if combat_blocks_loot(npc) or is_service_or_explorer(npc) then cancel_for_combat(npc, self.st); return end
   if (state_mgr.get_state(npc) == "pickup_crouch") then
     self.st.__stimer = not self.st.__stimer and time_global() + 15000 or self.st.__stimer
     if (time_global() > self.st.__stimer) then
@@ -591,7 +781,7 @@ function add_to_binder(npc, ini, scheme, section, st, temp)
   manager:add_evaluator(stalker_ids.property_items, evaluator_gather_items("gather_items", st, npc))
   --manager:add_evaluator(stalker_ids.property_items, property_evaluator_const(false))
 
-  if (npc:character_community() == "zombied" or npc:section() == "actor_visual_stalker") then
+  if (npc:character_community() == "zombied" or npc:section() == "actor_visual_stalker" or is_service_or_explorer(npc)) then
     --temp.needs_configured = false
     manager:add_evaluator(evaid, property_evaluator_const(false))
   else

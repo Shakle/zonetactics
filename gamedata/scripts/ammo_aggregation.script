@@ -44,11 +44,11 @@ local function actor_on_item_take(obj)
         item:ammo_set_count(box_size)
         fill = fill - 1
       else
-        db.actor:drop_item(item)
         local se_obj = sim:object(ammos[i])
         if (se_obj) then
-          --printf("release %s",se_obj:name())
           alife_release(se_obj)
+        else
+          db.actor:drop_item(item)
         end
       end
     end

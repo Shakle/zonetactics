@@ -175,7 +175,184 @@ local function corpse_detection_clear_evaluator_caches(st)
   st.__memory_refresh_time = nil
 end
 
+local function has_service_suffix(s)
+  if type(s) ~= "string" then
+    return false
+  end
+  return s:find("_explorer", 1, true) ~= nil or
+    s:find("_mechanic", 1, true) ~= nil or
+    s:find("_barmen", 1, true) ~= nil or
+    s:find("_medik", 1, true) ~= nil or
+    s:find("_medic", 1, true) ~= nil or
+    s:find("_doctor", 1, true) ~= nil or
+    s:match("_trader%d*$") ~= nil
+end
+
+local function is_service_or_explorer(npc)
+  if not npc then
+    return false
+  end
+  if xr_conditions and type(xr_conditions.is_npc_explorer) == "function" then
+    local ok, res = pcall(xr_conditions.is_npc_explorer, nil, npc)
+    if ok and res then
+      return true
+    end
+  end
+  local squad = type(get_object_squad) == "function" and get_object_squad(npc) or nil
+  if squad and type(squad.section_name) == "function" then
+    local ssec = squad:section_name()
+    if type(ssec) == "string" and (
+        ssec:find("_sim_squad_explorer", 1, true) ~= nil or
+        ssec:find("_sim_squad_trader", 1, true) ~= nil or
+        ssec:find("_sim_squad_mechanic", 1, true) ~= nil or
+        ssec:find("_sim_squad_barmen", 1, true) ~= nil or
+        ssec:find("_sim_squad_medik", 1, true) ~= nil or
+        ssec:find("_sim_squad_medic", 1, true) ~= nil or
+        ssec:find("_sim_squad_doctor", 1, true) ~= nil) then
+      return true
+    end
+  end
+  local sec = type(npc.section) == "function" and npc:section() or nil
+  if has_service_suffix(sec) then
+    return true
+  end
+  local nm = type(npc.name) == "function" and npc:name() or nil
+  if has_service_suffix(nm) then
+    return true
+  end
+  return false
+end
+
+local function sqr_dist(a, b)
+  if not (a and b) then
+    return math.huge
+  end
+  if type(a.distance_to_sqr) == "function" then
+    return a:distance_to_sqr(b)
+  end
+  local dx = (a.x or 0) - (b.x or 0)
+  local dy = (a.y or 0) - (b.y or 0)
+  local dz = (a.z or 0) - (b.z or 0)
+  return dx * dx + dy * dy + dz * dz
+end
+
+local function resolve_smart_obj(home_id)
+  if not home_id or home_id == (MAX_COUNT_ID_SIZE or 65535) then
+    return nil
+  end
+  if type(alife_object) == "function" then
+    local obj = alife_object(home_id)
+    if obj then
+      return obj
+    end
+  end
+  if type(alife) == "function" then
+    local sim = alife()
+    if sim and type(sim.object) == "function" then
+      local obj = sim:object(home_id)
+      if obj then
+        return obj
+      end
+    end
+  end
+  if SIMBOARD and SIMBOARD.smarts and SIMBOARD.smarts[home_id] then
+    return SIMBOARD.smarts[home_id].smrt or SIMBOARD.smarts[home_id]
+  end
+  return nil
+end
+
+local function get_defense_leash(npc)
+  if not npc then
+    return nil, nil
+  end
+  if gw_squad_combat and type(gw_squad_combat.defense_leash_info) == "function" then
+    local pos, l2 = gw_squad_combat.defense_leash_info(npc)
+    if pos and l2 then
+      return pos, l2
+    end
+  end
+  local squad = type(get_object_squad) == "function" and get_object_squad(npc) or nil
+  if not squad and type(npc.id) == "function" then
+    local nid = npc:id()
+    local se_obj = (type(alife_object) == "function" and alife_object(nid)) or
+      (type(alife) == "function" and alife() and alife():object(nid)) or nil
+    local gid = se_obj and se_obj.group_id
+    if gid and gid ~= (MAX_COUNT_ID_SIZE or 65535) then
+      squad = (SIMBOARD and SIMBOARD.squads and SIMBOARD.squads[gid]) or resolve_smart_obj(gid)
+    end
+  end
+  if not squad then
+    return nil, nil
+  end
+  local home_id
+  if squad.current_action == 1 then
+    home_id = squad.smart_id or squad.assigned_target_id
+  elseif squad.current_action == 0 and squad.assigned_target_id then
+    local cand = resolve_smart_obj(squad.assigned_target_id)
+    if cand and cand.position and cand.owning_faction ~= nil then
+      local sq_comm = squad.player_id or
+        (type(squad.get_squad_community) == "function" and squad:get_squad_community()) or nil
+      local friendly = sq_comm ~= nil and (cand.owning_faction == sq_comm or
+        (game_relations and type(game_relations.is_factions_friends) == "function" and
+          game_relations.is_factions_friends(cand.owning_faction, sq_comm)))
+      if friendly then
+        local is_base = cand.props and tonumber(cand.props.base) and tonumber(cand.props.base) > 0
+        local l2 = (gw_squad_combat and type(gw_squad_combat.defense_leash_sqr) == "function" and
+            gw_squad_combat.defense_leash_sqr(cand)) or
+          (gw_squad_combat and gw_squad_combat.FIGHT and gw_squad_combat.FIGHT.defense and
+            type(gw_squad_combat.FIGHT.defense.leash_sqr) == "function" and
+            gw_squad_combat.FIGHT.defense.leash_sqr(cand)) or
+          (is_base and 3025 or 900)
+        local ref_pos = squad.position or (type(npc.position) == "function" and npc:position())
+        if ref_pos and sqr_dist(ref_pos, cand.position) <= l2 then
+          return cand.position, l2
+        end
+      end
+    end
+  end
+  local home = resolve_smart_obj(home_id)
+  if not (home and home.position) then
+    return nil, nil
+  end
+  local is_base = home.props and tonumber(home.props.base) and tonumber(home.props.base) > 0
+  local leash_sqr = (gw_squad_combat and type(gw_squad_combat.defense_leash_sqr) == "function" and
+      gw_squad_combat.defense_leash_sqr(home)) or
+    (gw_squad_combat and gw_squad_combat.FIGHT and gw_squad_combat.FIGHT.defense and
+      type(gw_squad_combat.FIGHT.defense.leash_sqr) == "function" and
+      gw_squad_combat.FIGHT.defense.leash_sqr(home)) or
+    (is_base and 3025 or 900)
+  return home.position, leash_sqr
+end
+
+-- Бой товарищей важнее трофеев, даже если личный best_enemy ещё не появился.
+local function combat_blocks_loot(npc)
+  if not gw_squad_combat then
+    return false
+  end
+  return (gw_squad_combat.combat_active and gw_squad_combat.combat_active(npc)) or
+    (gw_squad_combat.player_order_active and gw_squad_combat.player_order_active(npc)) or
+    (gw_squad_combat.assault_march_active and gw_squad_combat.assault_march_active(npc)) or
+    (gw_squad_combat.transit_march_active and gw_squad_combat.transit_march_active(npc)) or false
+end
+
+function cancel_for_combat(npc, st)
+  if not st then return end
+  local corpse_id = st.selected_corpse_id
+  local corpse = corpse_id and db.storage[corpse_id]
+  if corpse and corpse.corpse_already_selected == npc:id() then corpse.corpse_already_selected = nil end
+  st.selected_corpse_id, st.vertex_id, st.vertex_position = nil, nil, nil
+  st.__stimer, st.mutant_analysed, st.state = nil, nil, nil
+  st.nearest_id, st.nearest_corpse_dist, st.nearest_corpse_vertex, st.nearest_corpse_position = nil, nil, nil, nil
+  st.index = 1
+  if st.memory then empty_table(st.memory) end
+  corpse_detection_clear_evaluator_caches(st)
+end
+
 function get_all_from_corpse(npc)
+  if combat_blocks_loot(npc) or is_service_or_explorer(npc) then
+    cancel_for_combat(npc, db.storage[npc:id()] and db.storage[npc:id()].corpse_detection)
+    return
+  end
   if not (db.actor) then
     return
   end
@@ -301,7 +478,10 @@ function evaluator_corpse:find_valid_target()
     local corpse =
       db.storage[self.a.selected_corpse_id] and db.storage[self.a.selected_corpse_id].object or
       level.object_by_id(self.a.selected_corpse_id)
-    if (corpse and HasValuableLoot[self.a.selected_corpse_id]) then
+    local home_pos, leash_sqr = get_defense_leash(self.object)
+    local cpos = self.a.vertex_position or (corpse and type(corpse.position) == "function" and corpse:position())
+    if (corpse and HasValuableLoot[self.a.selected_corpse_id] and
+        (not home_pos or not cpos or sqr_dist(cpos, home_pos) <= leash_sqr)) then
       return true
     end
     if (db.storage[self.a.selected_corpse_id]) then
@@ -388,6 +568,7 @@ function evaluator_corpse:find_valid_target()
 
   local scan_t0 = time_global()
   local budget = CORPSE_SCAN_BUDGET_PER_CALL
+  local home_pos, leash_sqr = get_defense_leash(npc)
 
   while budget > 0 and (time_global() - scan_t0) < CORPSE_SCAN_WINDOW_MS do
     size = #self.a.memory
@@ -412,7 +593,8 @@ function evaluator_corpse:find_valid_target()
 
     if
       (corpse_npc and corpse_npc:alive() ~= true and HasValuableLoot[id] and db.storage[id] and
-        db.storage[id].corpse_already_selected == nil)
+        db.storage[id].corpse_already_selected == nil and
+        not (self.a.__unreachable and self.a.__unreachable[id] and tg < self.a.__unreachable[id]))
      then
       local is_stalker = IsStalker(corpse_npc)
       local can_loot_mutants =
@@ -423,7 +605,8 @@ function evaluator_corpse:find_valid_target()
         local corpse_pos = alun_utils.safe_bone_pos(corpse_npc, "bip01_spine")
         local dist = npc_pos:distance_to_sqr(corpse_pos)
 
-        if (dist < AlwaysDetectDistance) and (self.a.nearest_corpse_dist == nil or dist <= self.a.nearest_corpse_dist) then
+        if (dist < AlwaysDetectDistance) and (self.a.nearest_corpse_dist == nil or dist <= self.a.nearest_corpse_dist) and
+            (not home_pos or sqr_dist(corpse_pos, home_pos) <= leash_sqr) then
           local corpse_vertex = level.vertex_id(corpse_pos)
           local vpos
           if utils.valid_vertex(corpse_vertex) then
@@ -441,7 +624,8 @@ function evaluator_corpse:find_valid_target()
           end
 
           if
-            vpos and alun_utils.valid_vertex(npc, corpse_vertex) and vpos:distance_to_sqr(corpse_pos) <= 15
+            vpos and alun_utils.valid_vertex(npc, corpse_vertex) and vpos:distance_to_sqr(corpse_pos) <= 15 and
+            (not home_pos or sqr_dist(vpos, home_pos) <= leash_sqr)
            then
             self.a.nearest_corpse_dist = dist
             self.a.nearest_corpse_vertex = corpse_vertex
@@ -464,6 +648,7 @@ function evaluator_corpse:evaluate()
   --alun_utils.debug_write("eva_corpse")
 
   local npc = self.object
+  if combat_blocks_loot(npc) or is_service_or_explorer(npc) then cancel_for_combat(npc, self.a); return false end
   if not (npc:alive()) then
     return false
   end
@@ -515,6 +700,7 @@ function action_search_corpse:__init(npc_name, action_name, storage)
 end
 function action_search_corpse:initialize()
   action_base.initialize(self)
+  self.a.__move_x, self.a.__move_y, self.a.__move_z, self.a.__move_since = nil, nil, nil, nil
   local npc = self.object
   state_mgr.set_state(npc, self.a.state)
   npc:set_desired_position()
@@ -526,6 +712,7 @@ end
 function action_search_corpse:execute()
   action_base.execute(self)
   local npc = self.object
+  if combat_blocks_loot(npc) or is_service_or_explorer(npc) then cancel_for_combat(npc, self.a); return end
   local current_state = state_mgr.get_state(npc)
   if (current_state == "search_corpse" or current_state == "field_dress") then
     local tg = time_global()
@@ -550,7 +737,12 @@ function action_search_corpse:execute()
   end
 
   local tg = time_global()
-  if (npc:level_vertex_id() == self.a.vertex_id) then
+  local npc_pos = npc:position()
+  local close_enough = self.a.vertex_position and
+    npc_pos:distance_to_sqr(self.a.vertex_position) <= 1.8 * 1.8 and
+    math.abs(npc_pos.y - self.a.vertex_position.y) <= 1.2
+  if (npc:level_vertex_id() == self.a.vertex_id or close_enough) then
+    self.a.__move_x, self.a.__move_y, self.a.__move_z, self.a.__move_since = nil, nil, nil, nil
     if not self.sound then
       if (math.random(1, 100) / 100) < 0.60 then
         xr_sound.set_sound_play(npc:id(), "corpse_loot_begin")
@@ -581,6 +773,30 @@ function action_search_corpse:execute()
       end
     end
 
+    if not self.a.__move_since then
+      self.a.__move_x, self.a.__move_y, self.a.__move_z, self.a.__move_since = npc_pos.x, npc_pos.y, npc_pos.z, tg
+    else
+      local dx = npc_pos.x - self.a.__move_x
+      local dy = npc_pos.y - self.a.__move_y
+      local dz = npc_pos.z - self.a.__move_z
+      if dx * dx + dy * dy + dz * dz >= 0.25 then
+        self.a.__move_x, self.a.__move_y, self.a.__move_z, self.a.__move_since = npc_pos.x, npc_pos.y, npc_pos.z, tg
+      elseif tg - self.a.__move_since >= 3000 then
+        -- Если путь к трупу заблокирован >3 с, прерываем обыск и не бежим на месте
+        self.a.__unreachable = self.a.__unreachable or {}
+        if self.a.selected_corpse_id then
+          self.a.__unreachable[self.a.selected_corpse_id] = tg + 30000
+          if db.storage[self.a.selected_corpse_id] then
+            db.storage[self.a.selected_corpse_id].corpse_already_selected = nil
+          end
+        end
+        self.a.selected_corpse_id = nil
+        self.a.__move_x, self.a.__move_y, self.a.__move_z, self.a.__move_since = nil, nil, nil, nil
+        state_mgr.set_state(npc, "idle")
+        return
+      end
+    end
+
     if (npc:path_type() ~= game_object.level_path) then
       npc:set_path_type(game_object.level_path)
     end
@@ -592,6 +808,7 @@ end
 function action_search_corpse:finalize()
   --state_mgr.set_state(self.object, "idle")
   local st = self.a
+  st.__move_x, st.__move_y, st.__move_z, st.__move_since = nil, nil, nil, nil
   if (st.selected_corpse_id and db.storage[st.selected_corpse_id]) then
     db.storage[st.selected_corpse_id].corpse_already_selected = nil
   end
@@ -624,7 +841,7 @@ end
 function add_to_binder(npc, char_ini, scheme, section, st, temp)
   local manager = npc:motivation_action_manager()
 
-  if (npc:character_community() == "zombied" or npc:section() == "actor_visual_stalker") then
+  if (npc:character_community() == "zombied" or npc:section() == "actor_visual_stalker" or is_service_or_explorer(npc)) then
     --temp.needs_configured = false
     manager:add_evaluator(xr_evaluators_id.corpse_exist, property_evaluator_const(false))
   else
