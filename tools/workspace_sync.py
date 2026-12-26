@@ -63,15 +63,17 @@ def git_run(
     args: list[str],
     *,
     capture_bytes: bool = False,
+    input_bytes: bytes | None = None,
     check: bool = True,
 ) -> subprocess.CompletedProcess:
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     return subprocess.run(
         ["git", "-C", str(cwd), *args],
         env=env,
+        input=input_bytes,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=not capture_bytes,
+        text=not capture_bytes and input_bytes is None,
         check=check,
     )
 
@@ -269,12 +271,21 @@ def restore_patched_repo(
 
     git_run(target_dir, ["init"])
     git_run(target_dir, ["config", "core.autocrlf", "input"])
+    git_run(target_dir, ["config", "core.eol", "lf"])
     git_run(target_dir, ["remote", "add", "origin", repository])
     git_run(target_dir, ["fetch", "--depth", "1", "origin", base_commit])
     git_run(target_dir, ["checkout", "--detach", base_commit])
 
     if patch_path.is_file() and patch_path.stat().st_size > 0:
-        git_run(target_dir, ["apply", "--whitespace=nowarn", str(patch_path)])
+        # Normalize CRLF -> LF when feeding the patch to `git apply` so Windows
+        # checkouts with `core.autocrlf=true` or ZIP downloads still apply cleanly
+        # onto the LF working tree checked out with `core.autocrlf=input`.
+        patch_bytes = patch_path.read_bytes().replace(b"\r\n", b"\n")
+        git_run(
+            target_dir,
+            ["apply", "--whitespace=nowarn", "-"],
+            input_bytes=patch_bytes,
+        )
 
     overlay_count = 0
     if overlay_dir.is_dir():

@@ -1,0 +1,5 @@
+# Preserve exact LF line endings for patches and Unix/macOS shell scripts
+# so Windows clones with default core.autocrlf=true do not break git apply.
+*.patch text eol=lf
+*.sh text eol=lf
+*.command text eol=lf
