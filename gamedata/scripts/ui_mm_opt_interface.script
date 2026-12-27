@@ -318,6 +318,7 @@ function opt_interface:InitControls(x, y, xml, handler)
     {
       id = "hud_draw",
       typ = "check",
+      not_option = true,
       geometry = g_check_1,
       tag = "check_hud_draw"
     },

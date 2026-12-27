@@ -32,7 +32,7 @@ end
 -------------------
 function actor_on_net_spawn(binder)
   local con = get_console()
-  if (axr_main.config:r_value("mm_options", "hardcore_ai_aim", 1, false)) then
+  if (axr_main.config:r_value("mm_options", "enable_hardcore_ai_aim", 1, false)) then
     con:execute("ai_aim_max_angle 1.0")
     con:execute("ai_aim_min_angle 0.25")
     con:execute("ai_aim_min_speed 0.36")

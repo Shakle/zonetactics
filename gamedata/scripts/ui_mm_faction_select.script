@@ -1264,6 +1264,28 @@ function faction_ui:LoadLoadout(rand)
   -- end
 end
 
+local function get_current_difficulty(table_difficulty)
+  local con = get_console and get_console() or nil
+  local token = nil
+  if con then
+    if type(con.get_string) == "function" then
+      token = con:get_string("g_game_difficulty")
+    end
+    if (not token or token == "") and type(con.get_token) == "function" then
+      token = con:get_token("g_game_difficulty")
+    end
+  end
+  if type(token) == "string" and token ~= "" then
+    local name = token:gsub("^gd_", "")
+    for i = 1, #table_difficulty do
+      if table_difficulty[i] == name then
+        return name
+      end
+    end
+  end
+  return table_difficulty[2]
+end
+
 function faction_ui:SetDifficulty(diff)
   if diff and diff ~= "" then
     get_console():execute("g_game_difficulty gd_" .. diff)
@@ -1276,10 +1298,13 @@ function faction_ui:LoadDifficulty(rand)
     self.list_difficulty:AddItem(gs("gd_" .. self.table_difficulty[i]), i)
   end
 
-  local pick = rand and self.table_difficulty[math.random(#self.table_difficulty)] or self.table_difficulty[2]
+  local pick = rand and self.table_difficulty[math.random(#self.table_difficulty)] or get_current_difficulty(self.table_difficulty)
   self.list_difficulty:SetText(gs("gd_" .. pick))
   self.selected_difficulty = pick
-  self:SetDifficulty(pick)
+  self.selected_money = self.table_difficulty_money[pick]
+  if self.text_money then
+    self:UpdateMoney()
+  end
 end
 
 function faction_ui:LoadRelations(rand)
@@ -1478,7 +1503,6 @@ function faction_ui:OnSelectDifficulty()
   self.selected_difficulty = self.table_difficulty[self.list_difficulty:CurrentID()]
   self.selected_money = self.table_difficulty_money[self.selected_difficulty]
 
-  self:SetDifficulty(self.selected_difficulty)
   self:UpdateMoney()
 end
 
@@ -1806,6 +1830,7 @@ function faction_ui:OnStartGame()
 
   -- start game anyway if no config or axr_main script
   if not axr_main or not axr_main.config then
+    self:SetDifficulty(self.selected_difficulty)
     self.owner:StartGame()
     return
   end
@@ -1886,5 +1911,6 @@ function faction_ui:OnStartGame()
   util_relations.firstUpdate = true
 
   axr_main.config:save() -- Store info in temp file
+  self:SetDifficulty(self.selected_difficulty)
   self.owner:StartGame() -- Start the game
 end

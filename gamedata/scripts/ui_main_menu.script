@@ -30,10 +30,6 @@ function main_menu:__init()
     faction_editor_ui = ui_mm_faction_editor and ui_mm_faction_editor.faction_editor_ui(self)
   end
 
-  if not faction_ui then
-    faction_ui = ui_mm_faction_select and ui_mm_faction_select.faction_ui(self)
-  end
-
   faction_editor_ui:RenameFactionsStrings()
 
   if not (level.present()) then
@@ -180,8 +176,6 @@ end
 
 function main_menu:OnButton_credits_clicked()
   --game.start_tutorial("credits_seq")
-  local console = get_console()
-  console:execute("g_game_difficulty gd_stalker")
   self:ShowFactionUI()
 end
 
