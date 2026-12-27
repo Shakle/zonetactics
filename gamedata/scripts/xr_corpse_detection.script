@@ -648,7 +648,11 @@ function evaluator_corpse:evaluate()
   --alun_utils.debug_write("eva_corpse")
 
   local npc = self.object
-  if combat_blocks_loot(npc) or is_service_or_explorer(npc) then cancel_for_combat(npc, self.a); return false end
+  if combat_blocks_loot(npc) or is_service_or_explorer(npc) or
+      (type(npc.is_talking) == "function" and npc:is_talking()) then
+    cancel_for_combat(npc, self.a)
+    return false
+  end
   if not (npc:alive()) then
     return false
   end
@@ -712,7 +716,11 @@ end
 function action_search_corpse:execute()
   action_base.execute(self)
   local npc = self.object
-  if combat_blocks_loot(npc) or is_service_or_explorer(npc) then cancel_for_combat(npc, self.a); return end
+  if combat_blocks_loot(npc) or is_service_or_explorer(npc) or
+      (type(npc.is_talking) == "function" and npc:is_talking()) then
+    cancel_for_combat(npc, self.a)
+    return
+  end
   local current_state = state_mgr.get_state(npc)
   if (current_state == "search_corpse" or current_state == "field_dress") then
     local tg = time_global()

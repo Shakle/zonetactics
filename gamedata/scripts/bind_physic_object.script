@@ -89,6 +89,9 @@ function generic_physics_binder:net_destroy()
   if self.particle and self.particle:playing() then
     self.particle:stop()
   end
+  if ph_door and ph_door.on_net_destroy then
+    ph_door.on_net_destroy(self.object)
+  end
   db.del_obj(self.object)
 
   self.object:set_callback(callback.hit, nil)

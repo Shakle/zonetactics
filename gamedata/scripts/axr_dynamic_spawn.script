@@ -38,10 +38,10 @@ function actor_on_update()
     tmr = 0
   end
 
-  if (tg > tmr) then
-    tmr = tg + 5000
+  if (tg < tmr) then
     return
   end
+  tmr = tg + 5000
 
   interpret_spawn_data(on_info_sections)
 end
