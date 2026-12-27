@@ -104,6 +104,19 @@ bool hasNonWhitespace(const wchar_t* s)
     return false;
 }
 
+bool hasEnvironmentValue(const wchar_t* name)
+{
+    wchar_t value[2]{};
+    // Returns 0 for a missing or empty variable, otherwise the length copied or the size needed.
+    return GetEnvironmentVariableW(name, value, 2) != 0;
+}
+
+// Steam sets these for the program in the game's launch options.
+bool launchedBySteam()
+{
+    return hasEnvironmentValue(L"SteamAppId") || hasEnvironmentValue(L"SteamGameId");
+}
+
 class SubstGuard
 {
 public:
@@ -303,7 +316,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR lpCmdLine, int)
         return 1;
     }
 
-    if (subst.active())
+    // Under Steam stay alive until the game exits: Steam may treat the exit of the program it started
+    // as the end of the game and drop the "in game" status.
+    if (subst.active() || launchedBySteam())
         WaitForSingleObject(pi.hProcess, INFINITE);
 
     CloseHandle(pi.hThread);

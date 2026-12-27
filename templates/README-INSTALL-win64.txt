@@ -21,6 +21,12 @@ RU — Установка (офлайн, без перезаписи ванил�
    игры (database, gamedata, appdata с сейвами).
    В главном меню над версией игры появится янтарная строка «Тактика Зоны 1.0.5».
    Для игры в чистый Global War запускайте официальный Global War Launcher.
+   Запуск через Steam (статус «в игре», оверлей и скриншоты Steam): оригинальный Зов Припяти
+   должен быть установлен в Steam, его файлы менять не нужно. В свойствах игры в Steam
+   впишите в «Параметры запуска» свой путь, кавычки и %command% обязательны:
+     "D:\Games\Global War\addons\zonetactics\Start-ZT.exe" %command%
+   Со спавнером:
+     "D:\Games\Global War\addons\zonetactics\Start-ZT.exe" -dbg %command%
    Для полного удаления аддона достаточно удалить папку addons\zonetactics\.
 
 Сохранения и кастомное вооружение:
@@ -66,6 +72,12 @@ Install (2 steps — fully isolated folder, zero root files):
    are always written automatically even in normal Start-ZT.exe mode. It uses all Global
    War files (database, gamedata, appdata/saves).
    Use the official Global War Launcher for vanilla Global War and updates.
+   Launching through Steam (in-game status, Steam overlay and screenshots): the original
+   Call of Pripyat must be installed in Steam; leave its files as they are. In the game's
+   Steam properties, set Launch Options to your own path, keeping the quotes and %command%:
+     "D:\Games\Global War\addons\zonetactics\Start-ZT.exe" %command%
+   With the spawner:
+     "D:\Games\Global War\addons\zonetactics\Start-ZT.exe" -dbg %command%
    To uninstall completely, just delete addons\zonetactics\.
 
 Official launcher settings, textures, and weapon packs:

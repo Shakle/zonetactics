@@ -47,6 +47,10 @@ if not exist "%ADDON_DIR%gamedata" (
     exit /b 1
 )
 
+rem Under Steam wait for the game, otherwise Steam may think that it has already closed.
+set "WAIT="
+if defined SteamAppId set "WAIT=/wait"
+if defined SteamGameId set "WAIT=/wait"
 set "PATH=%ADDON_DIR%bin;%GW_ROOT%bin;%PATH%"
-start "" /D "%GW_ROOT%" "%ADDON_DIR%bin\xrEngine.exe" -addon_gamedata "%ADDON_REL%\gamedata" %*
+start "" %WAIT% /D "%GW_ROOT%" "%ADDON_DIR%bin\xrEngine.exe" -addon_gamedata "%ADDON_REL%\gamedata" %*
 endlocal

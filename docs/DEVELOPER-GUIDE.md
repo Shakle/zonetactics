@@ -141,6 +141,7 @@ addons/zonetactics/             # Единственная папка аддон
   - сам находит `fsgame.ltx` в родительской папке Global War (на 1–2 уровня выше), проверяет `bin\xrEngine.exe` и `gamedata` внутри папки аддона и задаёт рабочую директорию процесса на корень Global War;
   - проверяет установленный оригинальный **S.T.A.L.K.E.R.: Call of Pripyat** в реестре Windows (Steam `41700` / Enhanced `2427430`, Retail GSC, GOG `1207660583` / Enhanced `1525093053`, 64- и 32-битные ветки);
   - для путей с кириллицей монтирует временный виртуальный диск через `DefineDosDeviceW` и размонтирует его после выхода из игры;
+  - при запуске из Steam (в окружении есть `SteamAppId` или `SteamGameId`) ждёт закрытия игры, чтобы Steam не посчитал её завершённой; так же ведут себя `Start-ZT.bat` и `Start-ZT-Debug.bat` (`start /wait`);
   - добавляет `addons\zonetactics\bin` перед ванильным `bin` в `PATH` (наши DLL в приоритете, недостающие системные — из ванилы) и передаёт `-addon_gamedata "addons\zonetactics\gamedata"`.
 - **`misc/windows/build_zt_local.ps1` (`tools/build_win64_local.ps1`)** — локальная сборка на Windows через Git + VS 2022 Build Tools (`Release | x64`, shared DLL, `UseSentry=false`, `GwBuildPlugins=false`, `BugTrap.dll`).
 - **`.github/workflows/build-zt.yml`** — CI-сборка под Windows x64 (`Release | x64`, shared DLL как в официальном Global War — сохраняет все Lua-экспорты и `XRAY_EXCEPTIONS=1`) и macOS ARM64 (`ReleaseMasterGold`).

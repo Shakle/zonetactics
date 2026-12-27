@@ -1,8 +1,12 @@
 @echo off
 setlocal
 set "ADDON_DIR=%~dp0"
+rem Under Steam wait for the game, otherwise Steam may think that it has already closed.
+set "WAIT="
+if defined SteamAppId set "WAIT=/wait"
+if defined SteamGameId set "WAIT=/wait"
 if exist "%ADDON_DIR%Start-ZT.exe" (
-    start "" "%ADDON_DIR%Start-ZT.exe" -dbg %*
+    start "" %WAIT% "%ADDON_DIR%Start-ZT.exe" -dbg %*
     exit /b 0
 )
 if exist "%ADDON_DIR%Start-ZT.bat" (

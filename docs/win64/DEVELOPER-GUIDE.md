@@ -138,6 +138,7 @@ addons/zonetactics/             # Единственная папка аддон
 - **`misc/windows/Start-ZT.cpp` + `Start-ZT.rc`:** нативный Win32 GUI-пускач (`/SUBSYSTEM:WINDOWS`, иконка `stalker_cop.ico`, 0 окон консоли):
   - сам находит `fsgame.ltx` в родительской папке Global War (на 1–2 уровня выше), проверяет `bin\xrEngine.exe` и `gamedata` внутри папки аддона и задаёт рабочую директорию процесса на корень Global War;
   - для путей с кириллицей монтирует временный виртуальный диск через `DefineDosDeviceW` и размонтирует его после выхода из игры;
+  - при запуске из Steam (в окружении есть `SteamAppId` или `SteamGameId`) ждёт закрытия игры, чтобы Steam не посчитал её завершённой; так же ведут себя `Start-ZT.bat` и `Start-ZT-Debug.bat` (`start /wait`);
   - добавляет `addons\zonetactics\bin` перед ванильным `bin` в `PATH` (наши DLL в приоритете, недостающие системные — из ванилы) и передаёт `-addon_gamedata "addons\zonetactics\gamedata"`.
 - **`Start-ZT.bat` / `Start-ZT-Debug.bat`:** резервный batch-пускач и отдельный пускач со спавнером (`-dbg`, клавиша `S` в главном меню).
 - **`misc/windows/build_zt_local.ps1` (`tools/build_win64_local.ps1`)** — локальная сборка на Windows через Git + VS 2022 Build Tools (`Release | x64`, shared DLL, `UseSentry=false`, `GwBuildPlugins=false`, `BugTrap.dll`).
