@@ -1169,7 +1169,7 @@ function is_factions_enemies(actor, npc, p)
   else
     local nc = character_community(npc)
     local relation = game_relations.get_factions_community(nc, sim_brain.actor_faction)
-    if relation > -500 then
+    if relation and relation > -500 then
       return false
     end
     return game_relations.is_factions_enemies(character_community(actor), nc)

@@ -1,0 +1,264 @@
+local M = {}
+
+local function get_custom_relations_path()
+  -- '/' and not '\': io.open takes the path as is, and on macOS '\' is part of the file name.
+  return getFS():update_path("$game_config$", "") .. "creatures/game_relations_custom.ltx"
+end
+
+function M.apply(class, deps)
+  function class:LoadCustomRelations()
+    self.relations_custom = {}
+    local path = get_custom_relations_path()
+    local f = io.open(path, "r")
+    if not f then
+      return
+    end
+    f:close()
+    local ini = ini_file("creatures\\game_relations_custom.ltx")
+
+    for i = 1, #sim_tables.factions do
+      local fa = sim_tables.factions[i]
+      if fa ~= "monster" and ini:section_exist(fa) then
+        local count = ini:line_count(fa)
+        for j = 0, count - 1 do
+          local _, key, val = ini:r_line(fa, j, "", "")
+          if key and key ~= "" then
+            local n = tonumber(val)
+            if n then
+              self.relations_custom[fa] = self.relations_custom[fa] or {}
+              self.relations_custom[fa][key] = n
+            end
+          end
+        end
+      end
+    end
+  end
+
+  function class:GetEffectiveRelation(fa, fb)
+    local p = self.relations_pending
+    if p and p[fa] and p[fa][fb] ~= nil then
+      return p[fa][fb]
+    end
+    local c = self.relations_custom
+    if c and c[fa] and c[fa][fb] ~= nil then
+      return c[fa][fb]
+    end
+    if c and c[fb] and c[fb][fa] ~= nil then
+      return c[fb][fa]
+    end
+    if relation_registry and relation_registry.community_default_relation then
+      return relation_registry.community_default_relation(fa, fb) or 0
+    end
+    return 0
+  end
+
+  function class:InitRelationsTab()
+    local xml = self.xml
+    local main = self.main_components
+
+    self.relations_pending = {}
+    self.relations_custom = {}
+    self:LoadCustomRelations()
+
+    self.rel_rows = self.ui_groups.tabs.relations
+
+    local row_h = 40
+    local row_y = 45
+
+    for i = 1, #sim_tables.factions do
+      local fb = sim_tables.factions[i]
+      if fb ~= "monster" then
+        local row = {}
+
+        local icon_name = strformat("rel_icon_%s", fb)
+        main[icon_name] = xml:InitStatic("main_dialog:rel_row_icon", main.scroll_view)
+        main[icon_name]:SetWndPos(vector2():set(17, row_y + 4))
+        main[icon_name]:InitTexture(self.edit_values[fb].icon)
+        main[icon_name]:SetStretchTexture(true)
+        row.icon = main[icon_name]
+
+        local lbl_name = strformat("rel_lbl_%s", fb)
+        main[lbl_name] = xml:InitStatic("main_dialog:rel_row_label", main.scroll_view)
+        main[lbl_name]:SetWndPos(vector2():set(57, row_y + 10))
+        main[lbl_name]:TextControl():SetText(self:GetFactionName(fb))
+        row.lbl = main[lbl_name]
+
+        local tb_name = strformat("rel_tb_%s", fb)
+        main[tb_name] = xml:InitTrackBar("main_dialog:rel_row_trackbar", main.scroll_view)
+        main[tb_name]:SetWndPos(vector2():set(195, row_y + 12))
+        main[tb_name]:SetOptIBounds(-4000, 4000)
+        row.tb = main[tb_name]
+        self:Register(main[tb_name], tb_name)
+
+        local val_name = strformat("rel_val_%s", fb)
+        main[val_name] = xml:InitStatic("main_dialog:rel_row_value", main.scroll_view)
+        main[val_name]:SetWndPos(vector2():set(492, row_y + 10))
+        row.val = main[val_name]
+
+        self[tb_name] = function(handler)
+          local fa = handler.selected_faction
+          if not fa or fa == fb then
+            return
+          end
+          local val = row.tb:GetIValue()
+          handler.relations_pending[fa] = handler.relations_pending[fa] or {}
+          handler.relations_pending[fa][fb] = val
+          row.val:TextControl():SetText(tostring(val))
+          handler.any_data_was_edited = true
+        end
+        self:AddCallback(tb_name, ui_events.BUTTON_CLICKED, self[tb_name], self)
+
+        self.rel_rows[fb] = row
+
+        row_y = row_y + row_h
+      end
+    end
+  end
+
+  function class:RefreshRelationsTab()
+    if self.active_main_tab ~= "relations" then
+      return
+    end
+    local fa = self.selected_faction
+    if not fa then
+      return
+    end
+    if not self.rel_rows then
+      return
+    end
+
+    local main = self.main_components
+    local row_h = 40
+    local row_y = 45
+
+    for i = 1, #sim_tables.factions do
+      local fb = sim_tables.factions[i]
+      if fb ~= "monster" then
+        local row = self.rel_rows[fb]
+        if row then
+          local is_uncreated_slot = fb:match("^faction_%d+$") and not (self.edit_values[fb] and self.edit_values[fb].isCreated)
+          if fb == fa or is_uncreated_slot then
+            local off = -9999
+            row.icon:SetWndPos(vector2():set(17, off))
+            row.lbl:SetWndPos(vector2():set(57, off))
+            row.tb:SetWndPos(vector2():set(195, off))
+            row.val:SetWndPos(vector2():set(492, off))
+          else
+            row.icon:Show(true)
+            row.icon:SetWndPos(vector2():set(17, row_y + 4))
+            row.lbl:Show(true)
+            row.lbl:SetWndPos(vector2():set(57, row_y + 10))
+            row.tb:Show(true)
+            row.tb:SetWndPos(vector2():set(195, row_y + 12))
+            row.val:Show(true)
+            row.val:SetWndPos(vector2():set(492, row_y + 10))
+
+            local val = self:GetEffectiveRelation(fa, fb)
+            row.tb:SetIValue(val)
+            row.val:TextControl():SetText(tostring(val))
+
+            row_y = row_y + row_h
+          end
+        end
+      end
+    end
+
+    main.scroll_view:SetHeight(row_y + 10)
+  end
+
+  function class:WriteCustomRelationsToFile()
+    local path = get_custom_relations_path()
+    local f = io.open(path, "w")
+    if not f then
+      return
+    end
+    f:write("; Custom faction relations (managed by faction editor)\n")
+    for fa, targets in pairs(self.relations_custom) do
+      local has_any = false
+      for _ in pairs(targets) do
+        has_any = true
+        break
+      end
+      if has_any then
+        f:write("[" .. fa .. "]\n")
+        for fb, val in pairs(targets) do
+          f:write(fb .. " = " .. tostring(val) .. "\n")
+        end
+        f:write("\n")
+      end
+    end
+    f:close()
+  end
+
+  function class:SaveRelations()
+    if not self.relations_pending then
+      return
+    end
+    if relation_registry and relation_registry.set_community_relation then
+      for fa, targets in pairs(self.relations_pending) do
+        for fb, val in pairs(targets) do
+          game_relations.set_factions_community_num(fa, fb, val)
+          game_relations.set_factions_community_num(fb, fa, val)
+        end
+      end
+    end
+    for fa, targets in pairs(self.relations_pending) do
+      self.relations_custom[fa] = self.relations_custom[fa] or {}
+      for fb, val in pairs(targets) do
+        local def = 0
+        if relation_registry and relation_registry.community_default_relation then
+          def = relation_registry.community_default_relation(fa, fb) or 0
+        end
+        -- Relations are symmetric: store/remove the entry on both sides so the
+        -- resulting game_relations_custom.ltx is consistent in both directions.
+        self.relations_custom[fb] = self.relations_custom[fb] or {}
+        if val == def then
+          self.relations_custom[fa][fb] = nil
+          self.relations_custom[fb][fa] = nil
+        else
+          self.relations_custom[fa][fb] = val
+          self.relations_custom[fb][fa] = val
+        end
+      end
+    end
+    self.relations_pending = {}
+    self:WriteCustomRelationsToFile()
+  end
+
+  function class:ResetAllRelations()
+    self.relations_custom = {}
+    self.relations_pending = {}
+    if relation_registry and relation_registry.reset_relations_to_default then
+      relation_registry.reset_relations_to_default()
+    end
+    self:WriteCustomRelationsToFile()
+    self:RefreshRelationsTab()
+  end
+
+  function class:ResetFactionRelations(faction)
+    if not faction then
+      return
+    end
+    self.relations_custom[faction] = nil
+    if self.relations_pending then
+      self.relations_pending[faction] = nil
+    end
+    if relation_registry and relation_registry.set_community_relation then
+      for i = 1, #sim_tables.factions do
+        local fb = sim_tables.factions[i]
+        if fb ~= "monster" and fb ~= faction then
+          local def = 0
+          if relation_registry.community_default_relation then
+            def = relation_registry.community_default_relation(faction, fb) or 0
+          end
+          game_relations.set_factions_community_num(faction, fb, def)
+          game_relations.set_factions_community_num(fb, faction, def)
+        end
+      end
+    end
+    self:WriteCustomRelationsToFile()
+    self:RefreshRelationsTab()
+  end
+end
+
+return M

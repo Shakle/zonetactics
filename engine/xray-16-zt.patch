@@ -2216,8 +2216,54 @@ index d451600..85f769e 100644
      if (CPU::HasSSE)
      {
          // SSE
+diff --git a/src/xrCore/FS_internal.h b/src/xrCore/FS_internal.h
+index 927328b..4b6018f 100644
+--- a/src/xrCore/FS_internal.h
++++ b/src/xrCore/FS_internal.h
+@@ -7,6 +7,9 @@
+ #include <io.h>
+ #endif
+ #include <fcntl.h>
++#if defined(XR_PLATFORM_POSIX)
++#include <sys/stat.h>
++#endif
+ #if defined(XR_PLATFORM_WINDOWS)
+ #include <sys\stat.h>
+ #include <share.h>
+@@ -84,7 +87,21 @@ public:
+ #else
+         if (exclusive)
+         {
+-            const int handle = _sopen(conv_fn, _O_WRONLY | _O_TRUNC | _O_CREAT | _O_BINARY, SH_DENYWR);
++            // The third argument of open() is the mode of a created file, not a share flag as in _sopen():
++            // SH_DENYWR (0) there made files nobody can open again, the next write failed with EACCES.
++            constexpr int flags = O_WRONLY | O_TRUNC | O_CREAT;
++            constexpr mode_t mode = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
++            int handle = ::open(conv_fn, flags, mode);
++            if (handle == -1 && errno == EACCES)
++            {
++                // Repair the empty files without any permissions left by the builds that had this bug.
++                struct stat info{};
++                if (::stat(conv_fn, &info) == 0 && S_ISREG(info.st_mode) && info.st_size == 0 &&
++                    (info.st_mode & 0777) == 0 && ::chmod(conv_fn, mode) == 0)
++                    handle = ::open(conv_fn, flags, mode);
++                else
++                    errno = EACCES;
++            }
+             if (handle != -1)
+             {
+                 hf = _fdopen(handle, "wb");
+@@ -93,7 +110,7 @@ public:
+                     _close(handle);
+                     string1024 error;
+                     xr_strerror(errno, error, sizeof(error));
+-                    Msg("! _fdopen failed after _sopen: '%s'. Error: '%s'.", conv_fn, error);
++                    Msg("! _fdopen failed after open: '%s'. Error: '%s'.", conv_fn, error);
+                 }
+             }
+             else
 diff --git a/src/xrCore/LocatorAPI.cpp b/src/xrCore/LocatorAPI.cpp
-index f991b58..8a68e34 100644
+index f991b58..6316bbf 100644
 --- a/src/xrCore/LocatorAPI.cpp
 +++ b/src/xrCore/LocatorAPI.cpp
 @@ -12,6 +12,7 @@
@@ -2637,7 +2683,20 @@ index f991b58..8a68e34 100644
  #else
  #   error Select or add implementation for your platform
  #endif
-@@ -2340,6 +2676,16 @@ void CLocatorAPI::rescan_path(pcstr full_path, bool bRecurse)
+@@ -2201,7 +2537,11 @@ void CLocatorAPI::file_rename(pcstr src, pcstr dest, bool overwrite)
+ #if defined(XR_PLATFORM_WINDOWS)
+         _wrename(XRay::Utf8::ToWide(src).c_str(), XRay::Utf8::ToWide(conv_dest).c_str());
+ #elif defined(XR_PLATFORM_POSIX)
+-        rename(src, conv_dest);
++        pstr conv_src = xr_strdup(src);
++        convert_path_separators(conv_src);
++        if (::rename(conv_src, conv_dest) != 0)
++            Msg("! file_rename: cannot rename [%s] to [%s] (errno=%d)", conv_src, conv_dest, errno);
++        xr_free(conv_src);
+ #else
+ #   error Select or add implementation for your platform
+ #endif
+@@ -2340,6 +2680,16 @@ void CLocatorAPI::rescan_path(pcstr full_path, bool bRecurse)
      }
      bNoRecurse = !bRecurse;
      Recurse(full_path);
@@ -4731,7 +4790,7 @@ index b0be1b6..a515e7c 100644
      }
      fp->vis *= vis;
 diff --git a/src/xrEngine/xr_ioc_cmd.cpp b/src/xrEngine/xr_ioc_cmd.cpp
-index 4d695d8..3636655 100644
+index 4d695d8..a7ec48a 100644
 --- a/src/xrEngine/xr_ioc_cmd.cpp
 +++ b/src/xrEngine/xr_ioc_cmd.cpp
 @@ -17,6 +17,12 @@
@@ -4794,7 +4853,7 @@ index 4d695d8..3636655 100644
  
          bool b_allow = true;
  #if defined(XR_PLATFORM_WINDOWS)
-@@ -198,12 +225,43 @@ public:
+@@ -198,12 +225,46 @@ public:
  #endif
          if (b_allow)
          {
@@ -4828,6 +4887,9 @@ index 4d695d8..3636655 100644
 +                DeleteFileA(tmp_name);
 +            }
 +#else
++            // FS paths use '\\', the C library needs the separators of the OS.
++            convert_path_separators(tmp_name);
++            convert_path_separators(cfg_full_name);
 +            replaced = (::rename(tmp_name, cfg_full_name) == 0);
 +            if (!replaced)
 +            {
@@ -4840,7 +4902,7 @@ index 4d695d8..3636655 100644
          }
          else
              Msg("! Cannot store config file [%s]", cfg_full_name);
-@@ -217,9 +275,7 @@ void CCC_LoadCFG::Execute(pcstr args)
+@@ -217,9 +278,7 @@ void CCC_LoadCFG::Execute(pcstr args)
      string_path cfg_name;
  
      xr_strcpy(cfg_name, args);
@@ -4851,7 +4913,7 @@ index 4d695d8..3636655 100644
  
      string_path cfg_full_name;
  
-@@ -798,6 +854,9 @@ ENGINE_API shared_str current_player_hud_sect{};
+@@ -798,6 +857,9 @@ ENGINE_API shared_str current_player_hud_sect{};
  
  extern int ps_fps_limit;
  extern int ps_fps_limit_in_menu;
@@ -4861,7 +4923,7 @@ index 4d695d8..3636655 100644
  
  void CCC_Register()
  {
-@@ -868,6 +927,7 @@ void CCC_Register()
+@@ -868,6 +930,7 @@ void CCC_Register()
      CMD3(CCC_Mask, "rs_render_dynamics", &psDeviceFlags, rsDrawDynamic);
      CMD3(CCC_Mask, "rs_render_particles", &psDeviceFlags, rsDrawParticles);
      CMD3(CCC_Mask, "rs_wireframe", &psDeviceFlags, rsWireframe);
