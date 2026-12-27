@@ -950,6 +950,62 @@ index b8e44a2..2f5cb5f 100644
 +    assert!(!sync_run_params_from_ltx(&path, &mut rp).unwrap());
 +  }
  }
+diff --git a/src-tauri/src/handlers/window.rs b/src-tauri/src/handlers/window.rs
+index 3d5174b..01cae25 100644
+--- a/src-tauri/src/handlers/window.rs
++++ b/src-tauri/src/handlers/window.rs
+@@ -1,4 +1,5 @@
+ use tauri::Manager;
++#[cfg(not(target_os = "macos"))]
+ use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+ 
+ use crate::configs::AppConfig::AppConfig;
+@@ -13,6 +14,7 @@ use crate::handlers::upload_v2::UploadCancelMap;
+ pub fn app_exit(app: tauri::AppHandle) {
+   log::info!("app_exit: starting graceful shutdown");
+ 
++  #[cfg(not(target_os = "macos"))]
+   app.save_window_state(StateFlags::all()).unwrap_or_else(|e| {
+     log::error!("app_exit: failed to save window state: {:?}", e);
+   });
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index 977cadb..5d31912 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -13,6 +13,24 @@ use tauri::{Builder, Manager, Wry};
+ 
+ use crate::logger::TauriLogger;
+ 
++fn build_window_state_plugin() -> tauri::plugin::TauriPlugin<Wry> {
++  #[cfg(target_os = "macos")]
++  {
++    // On macOS Retina displays, backing-property changes (e.g. launching xr_3da)
++    // can cause tauri-plugin-window-state to persist/restore a double-scaled
++    // PhysicalSize (e.g. 4800x1928 on a 1728pt display), pushing the window
++    // off-screen and triggering a windowDidResize loop when dragging.
++    tauri_plugin_window_state::Builder::new()
++      .with_state_flags(tauri_plugin_window_state::StateFlags::empty())
++      .with_filter(|_| false)
++      .build()
++  }
++  #[cfg(not(target_os = "macos"))]
++  {
++    tauri_plugin_window_state::Builder::new().build()
++  }
++}
++
+ fn create_tauri_app() -> Builder<Wry> {
+   let mut app = tauri::Builder::default()
+     // Registered FIRST on purpose: this plugin's setup hook is what terminates
+@@ -26,7 +44,7 @@ fn create_tauri_app() -> Builder<Wry> {
+       }
+     }))
+     .plugin(tauri_plugin_clipboard_manager::init())
+-    .plugin(tauri_plugin_window_state::Builder::new().build())
++    .plugin(build_window_state_plugin())
+     .plugin(tauri_plugin_shell::init())
+     .plugin(tauri_plugin_dialog::init());
+ 
 diff --git a/src-tauri/src/logger.rs b/src-tauri/src/logger.rs
 index c396ace..5031873 100644
 --- a/src-tauri/src/logger.rs
@@ -1951,15 +2007,17 @@ index 266eca5..96a12a3 100644
  
    /* Показываем кружок, когда чекбокс checked */
 diff --git a/src/Components/Header.svelte b/src/Components/Header.svelte
-index 0b5b9c0..aad1219 100644
+index 0b5b9c0..830f8c6 100644
 --- a/src/Components/Header.svelte
 +++ b/src/Components/Header.svelte
-@@ -4,14 +4,14 @@
+@@ -3,15 +3,15 @@
+   import { invoke } from "@tauri-apps/api/core";
    import { getVersion } from "@tauri-apps/api/app";
    import { getCurrentWindow } from "@tauri-apps/api/window";
-   import { saveWindowState, StateFlags } from "@tauri-apps/plugin-window-state";
+-  import { saveWindowState, StateFlags } from "@tauri-apps/plugin-window-state";
 -  import { _ } from "svelte-i18n";
 -  import { locale } from "svelte-i18n";
++  import { saveWindowState } from "@tauri-apps/plugin-window-state";
 +  import { _, locale } from "svelte-i18n";
  
 -  import { X, Minus, Minimize2, Maximize2, RefreshCw } from "lucide-svelte";
@@ -1988,16 +2046,18 @@ index 0b5b9c0..aad1219 100644
    const window = getCurrentWindow();
  
    const windowMoveHandler = async () => {
-@@ -43,9 +42,7 @@
+@@ -43,10 +42,8 @@
    const minimizeWindowHandler = () => window.minimize();
    const toggleMaximizeHandler = async () => {
      await window.toggleMaximize();
 -
      isMaximized = await window.isMaximized();
 -
-     await saveWindowState(StateFlags.ALL);
+-    await saveWindowState(StateFlags.ALL);
++    await saveWindowState();
    };
    const toggleLang = async () => {
+     currentLangIndex++;
 @@ -60,9 +57,9 @@
  
    async function loadLang() {
