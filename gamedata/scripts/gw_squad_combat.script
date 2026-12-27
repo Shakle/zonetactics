@@ -786,6 +786,10 @@ local function is_companion(npc)
   return npc:has_info("npcx_is_companion")
 end
 
+function FIGHT.hired(id)
+  return axr_companions and axr_companions.non_task_companions and axr_companions.non_task_companions[id]
+end
+
 local function is_service_squad(squad)
   local sec = squad:section_name()
   if not sec then return false end
@@ -7930,6 +7934,7 @@ local function alert_group(reporter, enemy, tg)
     return
   end
   next_alert[id] = tg + FIGHT.alert_cooldown
+  if FIGHT.hired(id) then gw_companion_alert.report(reporter, enemy, tg, false, FIGHT) end
 
   if not ((IsStalker(enemy) or IsMonster(enemy)) and enemy:alive()) then
     return
@@ -22410,6 +22415,9 @@ local function npc_on_hear_callback(npc, who_id, kind, dist_sqr, power, pos)
   local who, impact, aimed, direct, hear_wall_blocked = tactics.on_hear(npc, who_id, kind, dist_sqr, power, pos)
   if not (ENABLED and who) then return end
   local tg = time_global()
+  if FIGHT.alert_enabled and (impact or aimed) and not hear_wall_blocked and FIGHT.hired(npc:id()) then
+    gw_companion_alert.hear(npc, who, tg, pos, impact)
+  end
   local npos = npc:position()
   local area = IsSquad(squad) and duty_area(squad, tg) or nil
   if IsSquad(squad) and FIGHT.origin_departing(npc, squad, tg, area, false) and
@@ -22553,7 +22561,10 @@ local function npc_on_hit_callback(npc, amount, local_direction, who, bone_index
       local sq = get_object_squad(npc)
       record_incoming_fire(npc, who, tg, sq, nil, false, true)
       FIGHT.note_march_evade(sq, tg, true)
-      if FIGHT.alert_enabled then alert_about_shooter(npc, who, tg) end
+      if FIGHT.alert_enabled then
+        alert_about_shooter(npc, who, tg)
+        if FIGHT.reveal_on_hit and FIGHT.hired(npc:id()) then gw_companion_alert.report(npc, who, tg, true, FIGHT) end
+      end
     else
       local sq = get_object_squad(npc)
       note_squad_combat(sq, tg)
@@ -22798,6 +22809,10 @@ function FIGHT.actor_on_hit(obj, amount, local_direction, who, bone_index)
   local tg = time_global()
   if FIGHT.alert_enabled then
     alert_about_shooter(victim, who, tg)
+    local hires = axr_companions and axr_companions.non_task_companions
+    if FIGHT.reveal_on_hit and hires and next(hires) then
+      gw_companion_alert.report(victim, who, tg, true, FIGHT)
+    end
   end
 end
 

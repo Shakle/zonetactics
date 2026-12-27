@@ -342,10 +342,17 @@ function check_enemy_name(enemy, npc, p)
 end
 
 function is_enemy_fighting_actor(enemy, npc)
-  if (enemy:alive() and xr_combat_ignore.fighting_with_actor_npcs[enemy:id()]) then
-    return true
+  if not enemy:alive() then return false end
+  local id = enemy:id()
+  if xr_combat_ignore.fighting_with_actor_npcs[id] then return true end
+  -- Damage can reach the player before the shooter's enemy callback.
+  -- Keep this evidence local to hired escorts, never change global relations.
+  local at = db.storage[id] and db.storage[id].__escort_actor_alert
+  if not at or not (npc and axr_companions.non_task_companions[npc:id()] and npc:has_info("npcx_is_companion")) then
+    return false
   end
-  return false
+  local age = time_global() - at
+  return age >= 0 and age < 5000
 end
 
 function is_enemy_actor(enemy, npc)
