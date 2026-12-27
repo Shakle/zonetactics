@@ -45,4 +45,7 @@
     <string id="st_gw_addon_menu_badge">
         <text>Тактика Зоны %s</text>
     </string>
+    <string id="st_gw_addon_menu_badge_patch">
+        <text>Тактика Зоны %s (Патч %s)</text>
+    </string>
 </string_table>

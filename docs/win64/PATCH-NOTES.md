@@ -17,6 +17,16 @@
 - **Неразрушающая установка и совместимость сохранений:** аддон ставится в одну изолированную папку `addons/zonetactics/` (0 файлов в корне игры; удаление аддона = удаление этой папки) поверх чистого Global War `0.5.5 + patch1..5`, не перезаписывает ванильные файлы и не ломает кастом из Редактора фракций. Временные укрытия `gw_tactical_smart_cover` не пишутся в `.scop` — сохранения совместимы в обе стороны между аддоном и ванилой.
 - **Запуск без второго лаунчера:** распаковка в папку игры и запуск `addons\zonetactics\Start-ZT.exe` (без окна консоли) или `Start-ZT-Debug.bat` для режима со спавнером (`-dbg`).
 
+## Исправления в 1.0.5-patch1 (2026-12-27)
+
+*Хотфикс-патч (бейдж меню: `Тактика Зоны 1.0.5 (Патч 1)` / `Zone Tactics 1.0.5 (Patch 1)`). Включает **пересобранные бинарники Windows x64** (`xrUICore.dll`, `xrEngine.dll`, `xrGame.dll`, `xrRender_R4.dll`, `xrRender_GL.dll`, `xrEngine.exe`, `Start-ZT.exe`).*
+
+- **Сброс сложности на «Опытный» (`gd_stalker`):** убрана преждевременная сборка `faction_ui` из `main_menu:__init()`, удалён `g_game_difficulty gd_stalker` из `OnButton_credits_clicked()`, а `LoadDifficulty()`/`OnSelectDifficulty()` больше не вызывают `SetDifficulty` (применяется только в `OnStartGame()`).
+- **Кэш меню настроек, `axr_options.ltx` и `check_hud_draw`:** 18 движковых строк помечены `not_option = true`, `check_hud_draw` перенесён в `group="mm_opt_interface"` (`ui_mm_opt.xml`, `ui_mm_opt_16.xml`), добавлено обновление `TAB_OPTION_GROUPS` и `SaveBackupValues` при открытии/применении.
+- **`hardcore_ai_aim`:** исправлен ключ на `"enable_hardcore_ai_aim"`, пресет в радианах `1.0 / 0.25 / 0.36 / 0.34` (выкл.: `0.7854 / 0.19635 / 0.24 / 0.40`).
+- **Движок (`UIListBox.cpp`, `UIComboBox.cpp`, `UISpinText.cpp`, `xr_ioc_cmd.{h,cpp}`, `xrRender_console.cpp`, `console_commands.cpp`):** `GetIdxByTAG()` (`-1` при промахе), `CUIComboBox` (`SetTAG`, без фоллбека `m_itoken_id = 1`, null-проверки), `CUISpinText` (очистка/зажим), атомарный `cfg_save` (`MoveFileExA`/`rename`) и безопасная обрезка `.ltx`, строгий парсинг int/float, `CCC_Token::IsValidArg()`.
+- **Лаунчер:** сохранение `zt_enabled`/`original_cop_path`, согласованный `vid_window_mode` + `rs_fullscreen` (borderless сохраняется), обратная синхронизация `user.ltx` при выходе/запуске, `bind_sec`-only бинды, `.ltx`-ключи профилей, подбор max-Hz в `reconcile_vid_modes`, произвольный `rs_fps_limit` (`[30, 501]`), защита путей локальных версий в `Settings.svelte`.
+
 ## Исправления в 1.0.5 (2026-12-27)
 
 *Релиз включает **пересобранные бинарники Windows x64** (`xrCore.dll`, `xrEngine.dll`, `xrSound.dll`, `xrGame.dll`), устраняющие 100%-воспроизводимое зависание/тихий вылет на Янтаре, лаги/спам лога, пограничные ошибки дверей/диалогов, баги боевого ИИ и 25 сломанных конфигов торговли, тайников, оружия и прицелов.*

@@ -68,7 +68,7 @@ index a8d6fc7..3fe9d14 100644
  
  [lib]
 diff --git a/src-tauri/src/configs/AppConfig.rs b/src-tauri/src/configs/AppConfig.rs
-index 404b002..3cf081b 100644
+index 404b002..05ae3e5 100644
 --- a/src-tauri/src/configs/AppConfig.rs
 +++ b/src-tauri/src/configs/AppConfig.rs
 @@ -254,6 +254,12 @@ pub struct RunParams {
@@ -123,11 +123,98 @@ index 404b002..3cf081b 100644
      std::env::current_exe()
        .map(|exe| exe.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from(".")))
        .unwrap_or_else(|_| PathBuf::from("."))
+@@ -761,17 +774,49 @@ where
+ /// that is no longer offered by the hardware is replaced with the first
+ /// available mode. `modes` is expected to be non-empty; an empty list leaves
+ /// both values untouched (better a stale value than an empty one).
++fn parse_resolution(mode: &str) -> Option<(&str, u32)> {
++  let trimmed = mode.trim();
++  if let Some((wxh, rest)) = trimmed.split_once('(') {
++    let hz = rest.trim_end_matches(')').trim_end_matches("Hz").trim_end_matches("hz").trim().parse::<u32>().ok()?;
++    Some((wxh.trim(), hz))
++  } else if !trimmed.is_empty() {
++    Some((trimmed, 0))
++  } else {
++    None
++  }
++}
++
++fn best_matching_mode(modes: &[String], saved: &str) -> String {
++  if modes.iter().any(|m| m == saved) {
++    return saved.to_string();
++  }
++  if let Some((saved_wxh, _)) = parse_resolution(saved) {
++    if let Some((matched, _)) = modes
++      .iter()
++      .filter_map(|m| parse_resolution(m).filter(|(wxh, _)| *wxh == saved_wxh).map(|(_, hz)| (m, hz)))
++      .max_by_key(|(_, hz)| *hz)
++    {
++      return matched.clone();
++    }
++  }
++  modes[0].clone()
++}
++
+ fn reconcile_vid_modes(modes: &[String], vid_mode_latest: &mut String, vid_mode: &mut String) {
+-  let Some(first) = modes.first() else { return };
++  if modes.is_empty() {
++    return;
++  }
+ 
+   if !modes.iter().any(|m| m == vid_mode_latest) {
+-    log::warn!("vid_mode_latest '{}' is not available anymore, falling back to '{}'", vid_mode_latest, first);
+-    *vid_mode_latest = first.clone();
++    let fallback = best_matching_mode(modes, vid_mode_latest);
++    log::warn!("vid_mode_latest '{}' is not available anymore, falling back to '{}'", vid_mode_latest, fallback);
++    *vid_mode_latest = fallback;
+   }
+ 
+   if !modes.iter().any(|m| m == vid_mode) {
+-    log::warn!("run_params.vid_mode '{}' is not available anymore, falling back to '{}'", vid_mode, first);
+-    *vid_mode = first.clone();
++    let fallback = best_matching_mode(modes, vid_mode);
++    log::warn!("run_params.vid_mode '{}' is not available anymore, falling back to '{}'", vid_mode, fallback);
++    *vid_mode = fallback;
+   }
+ }
+ 
+@@ -914,4 +959,21 @@ mod tests {
+     assert_eq!(latest, "2560x1440 (144Hz)");
+     assert_eq!(current, "1920x1080 (60Hz)");
+   }
++
++  #[test]
++  fn reconcile_vid_modes_prefers_same_wxh_highest_hz() {
++    let modes = vec![
++      "3456x2234 (120Hz)".to_string(),
++      "1920x1200 (60Hz)".to_string(),
++      "1920x1200 (120Hz)".to_string(),
++      "1280x800 (60Hz)".to_string(),
++    ];
++    let mut latest = "1920x1200 (59Hz)".to_string();
++    let mut current = "1920x1200 (144Hz)".to_string();
++
++    reconcile_vid_modes(&modes, &mut latest, &mut current);
++
++    assert_eq!(latest, "1920x1200 (120Hz)");
++    assert_eq!(current, "1920x1200 (120Hz)");
++  }
+ }
 diff --git a/src-tauri/src/handlers/configs.rs b/src-tauri/src/handlers/configs.rs
-index ec31a8a..a8b9085 100644
+index ec31a8a..c7e8907 100644
 --- a/src-tauri/src/handlers/configs.rs
 +++ b/src-tauri/src/handlers/configs.rs
-@@ -66,6 +66,15 @@ pub async fn update_run_params(app: tauri::AppHandle, mut run_params: RunParams)
+@@ -46,6 +46,9 @@ pub async fn update_run_params(app: tauri::AppHandle, mut run_params: RunParams)
+     // from now on the user's alife values are written into alife.ltx on top
+     // of the preset (configs saved before this feature keep preset-only writes).
+     run_params.alife_overrides_initialized = true;
++    // Preserve addon state managed by dedicated addon commands so saving
++    // RunParams from the UI can never wipe zt_enabled / original_cop_path.
++    preserve_addon_fields(&mut run_params, &config_guard.run_params);
+     config_guard.run_params = run_params;
+     config_guard.save().map_err(|e| e.to_string())?;
+     config_guard.clone()
+@@ -66,6 +69,15 @@ pub async fn update_run_params(app: tauri::AppHandle, mut run_params: RunParams)
    Ok(RunParamsApplyStatus { user_ltx, alife_ltx })
  }
  
@@ -143,6 +230,37 @@ index ec31a8a..a8b9085 100644
  #[tauri::command]
  pub async fn get_presets(service: tauri::State<'_, Arc<Mutex<Service>>>) -> Result<Vec<IndexPreset>, String> {
    let provider_id = {
+@@ -242,3 +254,30 @@ pub async fn get_api_providers_stats(stats: tauri::State<'_, ProviderStats>) ->
+   let guard = stats.lock().await;
+   Ok(guard.clone())
+ }
++
++fn preserve_addon_fields(next: &mut RunParams, current: &RunParams) {
++  next.zt_enabled = current.zt_enabled;
++  next.original_cop_path = current.original_cop_path.clone();
++}
++
++#[cfg(test)]
++mod tests {
++  use super::*;
++
++  #[test]
++  fn update_run_params_preserves_zt_enabled_and_original_cop_path() {
++    let mut current = RunParams::default();
++    current.zt_enabled = true;
++    current.original_cop_path = Some("/Applications/CallOfPripyat".to_string());
++
++    let mut incoming: RunParams = serde_json::from_str(r#"{"fov":95.0,"windowed_mode":false}"#).unwrap();
++    assert!(!incoming.zt_enabled);
++    assert!(incoming.original_cop_path.is_none());
++
++    preserve_addon_fields(&mut incoming, &current);
++    assert!(incoming.zt_enabled);
++    assert_eq!(incoming.original_cop_path.as_deref(), Some("/Applications/CallOfPripyat"));
++    assert_eq!(incoming.fov, 95.0);
++    assert!(!incoming.windowed_mode);
++  }
++}
 diff --git a/src-tauri/src/handlers/mod.rs b/src-tauri/src/handlers/mod.rs
 index fa7ed03..9c2f614 100644
 --- a/src-tauri/src/handlers/mod.rs
@@ -155,7 +273,7 @@ index fa7ed03..9c2f614 100644
  pub mod configs;
  pub mod continue_download_version;
 diff --git a/src-tauri/src/handlers/process.rs b/src-tauri/src/handlers/process.rs
-index 3df12c8..d91b516 100644
+index 3df12c8..f828e7d 100644
 --- a/src-tauri/src/handlers/process.rs
 +++ b/src-tauri/src/handlers/process.rs
 @@ -56,6 +56,7 @@ pub enum LaunchError {
@@ -234,7 +352,7 @@ index 3df12c8..d91b516 100644
    if use_main || version_name.is_none() {
      return crate::service::get_release::get_main_version_from_config(config)
        .await
-@@ -267,11 +270,65 @@ async fn run_game_claimed(
+@@ -267,11 +270,69 @@ async fn run_game_claimed(
    let target_path = version.installed_path.clone();
  
    let installed_path = PathBuf::from(&target_path);
@@ -279,7 +397,11 @@ index 3df12c8..d91b516 100644
 +      runtime.join("bin/xr_3da")
 +    };
 +
-+    (engine_exe, runtime.clone(), runtime.join("appdata/user.ltx"), runtime.join("appdata/tmp.ltx"), extra_args)
++    let user_ltx_path = match &version.userltx_path {
++      Some(value) if !value.trim().is_empty() => PathBuf::from(value),
++      _ => runtime.join("appdata/user.ltx"),
++    };
++    (engine_exe, runtime.clone(), user_ltx_path, runtime.join("appdata/tmp.ltx"), extra_args)
 +  };
 +  #[cfg(not(all(target_os = "macos", feature = "native-macos")))]
 +  let (exe, cwd, addon_args) = {
@@ -301,7 +423,7 @@ index 3df12c8..d91b516 100644
    let tmp_ltx_path = Path::new(&target_path).join(APPDATA_DIR).join(TMP_LTX);
    let alife_ltx_path = crate::handlers::user_ltx::alife_ltx_path_in(&cwd);
  
-@@ -299,6 +356,7 @@ async fn run_game_claimed(
+@@ -299,6 +360,7 @@ async fn run_game_claimed(
    // sscanf("%[^ ] ") (truncated at the first space) from an ANSI command line
    // and then decoded as UTF-8 — both break non-ASCII/spaced paths.
    let mut run_params: Vec<String> = Vec::new();
@@ -309,7 +431,7 @@ index 3df12c8..d91b516 100644
  
    if run_params_snapshot.check_no_staging {
      run_params.push("-no_staging".to_string());
-@@ -373,12 +431,21 @@ async fn run_game_claimed(
+@@ -373,12 +435,21 @@ async fn run_game_claimed(
      subst_drive.is_some()
    );
  
@@ -334,7 +456,7 @@ index 3df12c8..d91b516 100644
    {
      Ok(child) => child,
 diff --git a/src-tauri/src/handlers/register.rs b/src-tauri/src/handlers/register.rs
-index 87451c5..4dd9047 100644
+index 87451c5..dd6282e 100644
 --- a/src-tauri/src/handlers/register.rs
 +++ b/src-tauri/src/handlers/register.rs
 @@ -10,12 +10,19 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
@@ -357,6 +479,14 @@ index 87451c5..4dd9047 100644
      handlers::configs::get_presets,
      handlers::configs::get_lang,
      handlers::configs::set_lang,
+@@ -33,6 +40,7 @@ pub fn register_handlers(app: Builder<Wry>) -> Builder<Wry> {
+     handlers::configs::get_api_providers_stats,
+     // user.ltx
+     handlers::user_ltx::userltx_set_path,
++    handlers::user_ltx::resolve_user_ltx_path,
+     // service
+     handlers::service::ping_all_providers,
+     handlers::service::ping_current_provider,
 diff --git a/src-tauri/src/handlers/release.rs b/src-tauri/src/handlers/release.rs
 index e935581..c7f63db 100644
 --- a/src-tauri/src/handlers/release.rs
@@ -397,10 +527,56 @@ index 11a924b..d53a54a 100644
  
  /// Collect release index JSON from live API data for preview.
 diff --git a/src-tauri/src/handlers/user_ltx.rs b/src-tauri/src/handlers/user_ltx.rs
-index b8e44a2..cc9996e 100644
+index b8e44a2..2f5cb5f 100644
 --- a/src-tauri/src/handlers/user_ltx.rs
 +++ b/src-tauri/src/handlers/user_ltx.rs
-@@ -69,7 +69,7 @@ pub async fn userltx_set_path(app: tauri::AppHandle, path: String) -> Result<(),
+@@ -46,10 +46,9 @@ pub async fn userltx_set_path(app: tauri::AppHandle, path: String) -> Result<(),
+     .await
+     .map_err(|e| e.to_string())?;
+ 
+-  let installed_path = releases
++  let version = releases
+     .iter()
+     .find(|r| r.path == path)
+-    .map(|r| r.installed_path.clone())
+     .ok_or_else(|| format!("Local version not found ! By path: {}", path))?;
+ 
+   let state_userltx = app.try_state::<Arc<Mutex<UserLtx>>>().ok_or("UserLtx config not initialized")?;
+@@ -58,18 +57,38 @@ pub async fn userltx_set_path(app: tauri::AppHandle, path: String) -> Result<(),
+   let state_tmpltx = app.try_state::<Arc<Mutex<TmpLtx>>>().ok_or("TmpLtx config not initialized")?;
+   let mut tmpltx_guard = state_tmpltx.lock().await;
+ 
+-  let version_path = Path::new(&installed_path);
++  let game_root = resolve_game_root(version);
++  let user_path = match &version.userltx_path {
++    Some(p) if !p.trim().is_empty() => PathBuf::from(p),
++    _ => game_root.join(APPDATA_DIR).join(USER_LTX),
++  };
+ 
+-  userltx_guard.0.set_file_path(&version_path.join(APPDATA_DIR).join(USER_LTX));
+-  tmpltx_guard.0.set_file_path(version_path.join(APPDATA_DIR).join(TMP_LTX));
++  userltx_guard.0.set_file_path(&user_path);
++  tmpltx_guard.0.set_file_path(game_root.join(APPDATA_DIR).join(TMP_LTX));
+ 
+   Ok(())
+ }
+ 
++/// Resolve the effective `appdata/user.ltx` path for a chosen game directory.
++/// On macOS native builds, prefers the runtime root copy when present so
++/// keybind profile application targets the file the engine actually reads.
++#[tauri::command]
++pub fn resolve_user_ltx_path(dir: String) -> Result<String, String> {
++  let base = Path::new(&dir);
++  #[cfg(all(target_os = "macos", feature = "native-macos"))]
++  if let Ok(runtime) = crate::utils::native_macos::runtime_root(base) {
++    let runtime_ltx = runtime.join(APPDATA_DIR).join(USER_LTX);
++    if runtime_ltx.exists() {
++      return Ok(runtime_ltx.to_string_lossy().into_owned());
++    }
++  }
++  Ok(base.join(APPDATA_DIR).join(USER_LTX).to_string_lossy().into_owned())
++}
++
  /// Resolve user.ltx / tmp.ltx for the version that Launch would prefer.
  pub fn resolve_ltx_paths(config: &AppConfig) -> Option<(PathBuf, PathBuf)> {
    let version = resolve_active_version(config)?;
@@ -409,7 +585,7 @@ index b8e44a2..cc9996e 100644
    let user = match &version.userltx_path {
      Some(p) => PathBuf::from(p),
      None => installed.join(APPDATA_DIR).join(USER_LTX),
-@@ -82,6 +82,10 @@ pub fn resolve_ltx_paths(config: &AppConfig) -> Option<(PathBuf, PathBuf)> {
+@@ -82,6 +101,10 @@ pub fn resolve_ltx_paths(config: &AppConfig) -> Option<(PathBuf, PathBuf)> {
  /// manually, otherwise the install directory. Matches the CWD picked by
  /// `resolve_launch_target` (handlers/process.rs).
  pub fn resolve_game_root(version: &Version) -> PathBuf {
@@ -420,7 +596,243 @@ index b8e44a2..cc9996e 100644
    if let Some(fsgame) = version.fsgame_path.as_ref() {
      if let Some(parent) = Path::new(fsgame).parent().filter(|p| !p.as_os_str().is_empty()) {
        return parent.to_path_buf();
-@@ -463,6 +467,9 @@ fn lang_to_ltx(lng: crate::configs::AppConfig::LangType) -> String {
+@@ -254,6 +277,11 @@ pub async fn apply_run_params_to_ltx(ltx_path: &Path, run_params: &RunParams, pr
+   );
+   ltx.set("rs_v_sync".to_string(), if run_params.check_vsync { "1" } else { "0" }.to_string());
+   ltx.set("rs_fps_limit".to_string(), run_params.rs_fps_limit.to_string());
++  let existing_window_mode = flat_ltx_value(&ltx, "vid_window_mode");
++  ltx.set(
++    "vid_window_mode".to_string(),
++    resolve_vid_window_mode(existing_window_mode, run_params.windowed_mode).to_string(),
++  );
+   ltx.set("rs_fullscreen".to_string(), if run_params.windowed_mode { "0" } else { "1" }.to_string());
+   ltx.set("g_god".to_string(), if run_params.god_mode { "on" } else { "off" }.to_string());
+   ltx.set(
+@@ -280,6 +308,223 @@ pub async fn apply_run_params_to_version_ltx(config: &AppConfig) -> Result<Apply
+   Ok(ApplyOutcome::Applied)
+ }
+ 
++fn flat_ltx_value<'a>(ltx: &'a GameConfig, key: &str) -> Option<&'a str> {
++  ltx.get(key).and_then(|inner| inner.get(key)).map(String::as_str).map(str::trim)
++}
++
++fn resolve_vid_window_mode(existing: Option<&str>, windowed_mode: bool) -> &'static str {
++  if windowed_mode {
++    match existing.map(|s| s.to_ascii_lowercase()).as_deref() {
++      Some("st_opt_windowed_borderless") => "st_opt_windowed_borderless",
++      _ => "st_opt_windowed",
++    }
++  } else {
++    match existing.map(|s| s.to_ascii_lowercase()).as_deref() {
++      Some("st_opt_fullscreen_borderless") => "st_opt_fullscreen_borderless",
++      _ => "st_opt_fullscreen",
++    }
++  }
++}
++
++fn parse_ltx_bool(value: &str) -> Option<bool> {
++  match value.trim().to_ascii_lowercase().as_str() {
++    "1" | "on" | "true" => Some(true),
++    "0" | "off" | "false" => Some(false),
++    _ => None,
++  }
++}
++
++fn parse_ltx_lang(value: &str) -> Option<crate::configs::AppConfig::LangType> {
++  match value.trim().to_ascii_lowercase().as_str() {
++    "rus" => Some(crate::configs::AppConfig::LangType::Rus),
++    "eng" => Some(crate::configs::AppConfig::LangType::Eng),
++    _ => None,
++  }
++}
++
++fn parse_ltx_scope_type(value: &str) -> Option<crate::configs::AppConfig::ScopeType> {
++  match value.trim() {
++    "0" => Some(crate::configs::AppConfig::ScopeType::Scopes2dStatic),
++    "1" => Some(crate::configs::AppConfig::ScopeType::Scopes3d),
++    "2" => Some(crate::configs::AppConfig::ScopeType::Scopes2dRenderTarget),
++    _ => None,
++  }
++}
++
++#[cfg(not(target_os = "macos"))]
++fn parse_ltx_render(value: &str) -> Option<crate::configs::AppConfig::RenderType> {
++  match value.trim().to_ascii_lowercase().as_str() {
++    "renderer_r2" => Some(crate::configs::AppConfig::RenderType::RendererR2),
++    "renderer_r2.5" => Some(crate::configs::AppConfig::RenderType::RendererR25),
++    "renderer_r3" => Some(crate::configs::AppConfig::RenderType::RendererR3),
++    "renderer_r4" => Some(crate::configs::AppConfig::RenderType::RendererR4),
++    "renderer_rgl" => Some(crate::configs::AppConfig::RenderType::RendererRgl),
++    _ => None,
++  }
++}
++
++/// Sync launcher-managed `RunParams` fields back from an existing `user.ltx`
++/// so in-game changes survive the next launch through the launcher.
++/// Missing or unparseable keys are left untouched. Returns `Ok(true)` when at
++/// least one field changed.
++pub fn sync_run_params_from_ltx(ltx_path: &Path, run_params: &mut RunParams) -> Result<bool, String> {
++  if !ltx_path.is_file() {
++    return Ok(false);
++  }
++  let mut ltx = GameConfig::new(ltx_path);
++  ltx.load().map_err(|e| e.to_string())?;
++
++  let mut changed = false;
++
++  if let Some(vid_mode) = flat_ltx_value(&ltx, "vid_mode").filter(|s| !s.is_empty()) {
++    if run_params.vid_mode != vid_mode {
++      run_params.vid_mode = vid_mode.to_string();
++      changed = true;
++    }
++  }
++
++  #[cfg(not(target_os = "macos"))]
++  if let Some(render) = flat_ltx_value(&ltx, "renderer").and_then(parse_ltx_render) {
++    if run_params.render != render {
++      run_params.render = render;
++      changed = true;
++    }
++  }
++  #[cfg(target_os = "macos")]
++  if run_params.render != crate::configs::AppConfig::RenderType::RendererRgl {
++    run_params.render = crate::configs::AppConfig::RenderType::RendererRgl;
++    changed = true;
++  }
++
++  if let Some(lang) = flat_ltx_value(&ltx, "g_language").and_then(parse_ltx_lang) {
++    if run_params.lang != lang {
++      run_params.lang = lang;
++      changed = true;
++    }
++  }
++
++  if let Some(fov) = flat_ltx_value(&ltx, "fov")
++    .and_then(|s| s.parse::<f64>().ok())
++    .filter(|v| v.is_finite() && (50.0..=200.0).contains(v))
++  {
++    if (run_params.fov - fov).abs() > f64::EPSILON {
++      run_params.fov = fov;
++      changed = true;
++    }
++  }
++
++  if let Some(hud_fov) = flat_ltx_value(&ltx, "hud_fov")
++    .and_then(|s| s.parse::<f64>().ok())
++    .filter(|v| v.is_finite() && (0.1..=1.0).contains(v))
++  {
++    if (run_params.hud_fov - hud_fov).abs() > f64::EPSILON {
++      run_params.hud_fov = hud_fov;
++      changed = true;
++    }
++  }
++
++  if let Some(val) = flat_ltx_value(&ltx, "keypress_on_start").and_then(parse_ltx_bool) {
++    if run_params.check_wait_press_any_key != val {
++      run_params.check_wait_press_any_key = val;
++      changed = true;
++    }
++  }
++
++  if let Some(val) = flat_ltx_value(&ltx, "rs_v_sync").and_then(parse_ltx_bool) {
++    if run_params.check_vsync != val {
++      run_params.check_vsync = val;
++      changed = true;
++    }
++  }
++
++  if let Some(limit) = flat_ltx_value(&ltx, "rs_fps_limit")
++    .and_then(|s| s.parse::<u32>().ok())
++    .filter(|v| (30..=501).contains(v))
++  {
++    if run_params.rs_fps_limit != limit {
++      run_params.rs_fps_limit = limit;
++      changed = true;
++    }
++  }
++
++  // Prefer vid_window_mode over legacy rs_fullscreen (engine loads vid_window_mode after rs_fullscreen).
++  let windowed = match flat_ltx_value(&ltx, "vid_window_mode").map(|s| s.to_ascii_lowercase()).as_deref() {
++    Some("st_opt_windowed") | Some("st_opt_windowed_borderless") => Some(true),
++    Some("st_opt_fullscreen") | Some("st_opt_fullscreen_borderless") => Some(false),
++    _ => flat_ltx_value(&ltx, "rs_fullscreen").and_then(parse_ltx_bool).map(|fs| !fs),
++  };
++  if let Some(val) = windowed {
++    if run_params.windowed_mode != val {
++      run_params.windowed_mode = val;
++      changed = true;
++    }
++  }
++
++  if let Some(val) = flat_ltx_value(&ltx, "g_god").and_then(parse_ltx_bool) {
++    if run_params.god_mode != val {
++      run_params.god_mode = val;
++      changed = true;
++    }
++  }
++
++  if let Some(val) = flat_ltx_value(&ltx, "g_unlimitedammo").and_then(parse_ltx_bool) {
++    if run_params.unlimited_ammo != val {
++      run_params.unlimited_ammo = val;
++      changed = true;
++    }
++  }
++
++  if let Some(val) = flat_ltx_value(&ltx, "rs_fps").and_then(parse_ltx_bool) {
++    if run_params.show_fps != val {
++      run_params.show_fps = val;
++      changed = true;
++    }
++  }
++
++  if let Some(val) = flat_ltx_value(&ltx, "rs_ids").and_then(parse_ltx_bool) {
++    if run_params.show_ids != val {
++      run_params.show_ids = val;
++      changed = true;
++    }
++  }
++
++  if let Some(val) = flat_ltx_value(&ltx, "r_font_legacy").and_then(parse_ltx_bool) {
++    if run_params.font_legacy != val {
++      run_params.font_legacy = val;
++      changed = true;
++    }
++  }
++
++  if let Some(scope) = flat_ltx_value(&ltx, "g_3d_scopes").and_then(parse_ltx_scope_type) {
++    if run_params.scope_type != scope {
++      run_params.scope_type = scope;
++      changed = true;
++    }
++  }
++
++  Ok(changed)
++}
++
++/// Best-effort sync of `config.run_params` from the active version's `user.ltx`.
++/// Returns `true` when any field was updated.
++pub fn sync_run_params_from_version_ltx(config: &mut AppConfig) -> bool {
++  let Some((user_path, _)) = resolve_ltx_paths(config) else {
++    return false;
++  };
++  match sync_run_params_from_ltx(&user_path, &mut config.run_params) {
++    Ok(changed) => {
++      if changed {
++        log::info!("Synced in-game settings into run_params from {:?}", user_path);
++      }
++      changed
++    }
++    Err(e) => {
++      log::warn!("sync_run_params_from_version_ltx: failed to read {:?}: {}", user_path, e);
++      false
++    }
++  }
++}
++
+ /// Write the selected preset's alife settings and the user's alife overrides
+ /// into gamedata/configs/alife.ltx. The overrides are written after the preset,
+ /// so on key collisions they win — but only after the user has saved the
+@@ -463,6 +708,9 @@ fn lang_to_ltx(lng: crate::configs::AppConfig::LangType) -> String {
  }
  
  fn render_to_ltx(renderer: crate::configs::AppConfig::RenderType) -> String {
@@ -430,6 +842,114 @@ index b8e44a2..cc9996e 100644
    match renderer {
      crate::configs::AppConfig::RenderType::RendererR2 => "renderer_r2".to_string(),
      crate::configs::AppConfig::RenderType::RendererR25 => "renderer_r2.5".to_string(),
+@@ -634,4 +882,107 @@ mod tests {
+     assert!(!text.contains("rs_fps_limit 120"), "the old cap must be replaced: {}", text);
+     std::fs::remove_file(&path).ok();
+   }
++
++  #[tokio::test]
++  async fn apply_writes_coherent_vid_window_mode_and_preserves_borderless() {
++    let path = std::env::temp_dir().join(format!("vid_window_mode_test_{}.ltx", std::process::id()));
++    std::fs::write(&path, "vid_window_mode st_opt_windowed_borderless\r\nrs_fullscreen 0\r\n").unwrap();
++
++    // Keeping windowed_mode=true preserves st_opt_windowed_borderless.
++    let mut rp = RunParams::default();
++    rp.windowed_mode = true;
++    apply_run_params_to_ltx(&path, &rp, None).await.unwrap();
++    let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).to_string();
++    assert!(text.contains("vid_window_mode st_opt_windowed_borderless"), "{}", text);
++    assert!(text.contains("rs_fullscreen 0"), "{}", text);
++
++    // Switching to fullscreen sets st_opt_fullscreen and rs_fullscreen 1.
++    rp.windowed_mode = false;
++    apply_run_params_to_ltx(&path, &rp, None).await.unwrap();
++    let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).to_string();
++    assert!(text.contains("vid_window_mode st_opt_fullscreen"), "{}", text);
++    assert!(text.contains("rs_fullscreen 1"), "{}", text);
++
++    // Keeping fullscreen preserves st_opt_fullscreen_borderless.
++    std::fs::write(&path, "vid_window_mode st_opt_fullscreen_borderless\r\nrs_fullscreen 1\r\n").unwrap();
++    apply_run_params_to_ltx(&path, &rp, None).await.unwrap();
++    let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).to_string();
++    assert!(text.contains("vid_window_mode st_opt_fullscreen_borderless"), "{}", text);
++    assert!(text.contains("rs_fullscreen 1"), "{}", text);
++
++    // Switching back to windowed sets st_opt_windowed and rs_fullscreen 0.
++    rp.windowed_mode = true;
++    apply_run_params_to_ltx(&path, &rp, None).await.unwrap();
++    let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).to_string();
++    assert!(text.contains("vid_window_mode st_opt_windowed"), "{}", text);
++    assert!(text.contains("rs_fullscreen 0"), "{}", text);
++    std::fs::remove_file(&path).ok();
++  }
++
++  #[test]
++  fn sync_run_params_from_ltx_round_trips_and_skips_invalid_values() {
++    let path = std::env::temp_dir().join(format!("sync_run_params_test_{}.ltx", std::process::id()));
++    let content = "\
++vid_mode 1920x1200 (120Hz)\r\n\
++vid_window_mode st_opt_fullscreen_borderless\r\n\
++rs_fullscreen off\r\n\
++g_language eng\r\n\
++fov 90.\r\n\
++hud_fov 0.75\r\n\
++keypress_on_start 0\r\n\
++rs_v_sync off\r\n\
++rs_fps_limit 144\r\n\
++g_god on\r\n\
++g_unlimitedammo on\r\n\
++rs_fps on\r\n\
++rs_ids on\r\n\
++r_font_legacy 1\r\n\
++g_3d_scopes 1\r\n\
++";
++    std::fs::write(&path, content).unwrap();
++
++    let mut rp = RunParams::default();
++    let changed = sync_run_params_from_ltx(&path, &mut rp).unwrap();
++    assert!(changed);
++    assert_eq!(rp.vid_mode, "1920x1200 (120Hz)");
++    // vid_window_mode wins over contradictory legacy rs_fullscreen off.
++    assert!(!rp.windowed_mode);
++    assert_eq!(rp.lang, crate::configs::AppConfig::LangType::Eng);
++    assert_eq!(rp.fov, 90.0);
++    assert_eq!(rp.hud_fov, 0.75);
++    assert!(!rp.check_wait_press_any_key);
++    assert!(!rp.check_vsync);
++    assert_eq!(rp.rs_fps_limit, 144);
++    assert!(rp.god_mode);
++    assert!(rp.unlimited_ammo);
++    assert!(rp.show_fps);
++    assert!(rp.show_ids);
++    assert!(rp.font_legacy);
++    assert_eq!(rp.scope_type, crate::configs::AppConfig::ScopeType::Scopes3d);
++
++    // Second sync with no changes reports false.
++    assert!(!sync_run_params_from_ltx(&path, &mut rp).unwrap());
++
++    // Invalid/out-of-range values must leave previous settings untouched.
++    let bad = "\
++fov 999.\r\n\
++hud_fov 5.0\r\n\
++rs_fps_limit 10\r\n\
++g_language klingon\r\n\
++g_3d_scopes 9\r\n\
++rs_v_sync maybe\r\n\
++";
++    std::fs::write(&path, bad).unwrap();
++    assert!(!sync_run_params_from_ltx(&path, &mut rp).unwrap());
++    assert_eq!(rp.fov, 90.0);
++    assert_eq!(rp.hud_fov, 0.75);
++    assert_eq!(rp.rs_fps_limit, 144);
++    assert_eq!(rp.lang, crate::configs::AppConfig::LangType::Eng);
++    assert_eq!(rp.scope_type, crate::configs::AppConfig::ScopeType::Scopes3d);
++    assert!(!rp.check_vsync);
++    std::fs::remove_file(&path).ok();
++
++    // Missing file returns Ok(false).
++    assert!(!sync_run_params_from_ltx(&path, &mut rp).unwrap());
++  }
+ }
 diff --git a/src-tauri/src/logger.rs b/src-tauri/src/logger.rs
 index c396ace..5031873 100644
 --- a/src-tauri/src/logger.rs
@@ -451,6 +971,24 @@ index c396ace..5031873 100644
  
      let mut chosen: Option<PathBuf> = None;
      for dir in candidates {
+diff --git a/src-tauri/src/service/game_tracker.rs b/src-tauri/src/service/game_tracker.rs
+index 9540f19..ee45f83 100644
+--- a/src-tauri/src/service/game_tracker.rs
++++ b/src-tauri/src/service/game_tracker.rs
+@@ -254,9 +254,13 @@ pub fn start_watcher(app: tauri::AppHandle, tracker: Arc<GameTracker>, config: A
+       {
+         let mut config_guard = config.lock().await;
+         config_guard.tracked_game = None;
++        let synced = crate::handlers::user_ltx::sync_run_params_from_version_ltx(&mut config_guard);
+         if let Err(e) = config_guard.save() {
+           log::error!("game_tracker: failed to persist config after game exit: {}", e);
+         }
++        if synced {
++          let _ = app.emit("config-synced", ());
++        }
+       }
+       last_emitted_running = Some(false);
+       let _ = app.emit("game-status", GameStatus::idle());
 diff --git a/src-tauri/src/service/get_release.rs b/src-tauri/src/service/get_release.rs
 index c6ef2ee..23dbc56 100644
 --- a/src-tauri/src/service/get_release.rs
@@ -482,6 +1020,191 @@ index c6ef2ee..23dbc56 100644
      return None;
    }
  
+diff --git a/src-tauri/src/service/keybind_manager.rs b/src-tauri/src/service/keybind_manager.rs
+index 0b36125..360c356 100644
+--- a/src-tauri/src/service/keybind_manager.rs
++++ b/src-tauri/src/service/keybind_manager.rs
+@@ -93,9 +93,11 @@ impl KeybindManager {
+       }
+       for map in profile.get("bind_sec").iter() {
+         for (action, keys) in map.iter() {
+-          if let Some(found) = item.keybinds.get_mut(action) {
+-            found.altkey = Some(keys.to_string());
+-          }
++          item
++            .keybinds
++            .entry(action.clone())
++            .or_insert(KeybindingMap { key: None, altkey: None })
++            .altkey = Some(keys.to_string());
+         }
+       }
+ 
+@@ -107,10 +109,9 @@ impl KeybindManager {
+ 
+   pub async fn rename_profile(&self, old_name: &str, new_name: &str) -> Result<()> {
+     let validated = Self::validate_profile_name(new_name)?;
+-    // Build the file name with .ltx extension (create_profile_from does this,
+-    // but rename_profile historically did not — leading to extensionless files
+-    // that the loader silently ignores).
+-    let mut file_name = validated.clone();
++    // Normalize to the `.ltx` filename everywhere (disk and map key) so
++    // `rename_profile` matches `load_profiles`.
++    let mut file_name = validated;
+     if !file_name.ends_with(".ltx") {
+       file_name.push_str(".ltx");
+     }
+@@ -122,9 +123,9 @@ impl KeybindManager {
+       return Err(anyhow::anyhow!("Profile '{}' does not exist", old_name));
+     }
+ 
+-    // Проверяем, не занято ли новое имя (use validated name without extension)
+-    if profiles.contains_key(validated.as_str()) {
+-      return Err(anyhow::anyhow!("Profile '{}' already exists", validated));
++    // Проверяем, не занято ли новое имя
++    if profiles.contains_key(file_name.as_str()) {
++      return Err(anyhow::anyhow!("Profile '{}' already exists", file_name));
+     }
+ 
+     // Получаем старый конфиг и его путь (но НЕ удаляем из карты пока rename не пройдет)
+@@ -137,7 +138,7 @@ impl KeybindManager {
+     // Только после успешного rename обновляем карту
+     let mut config = profiles.remove(old_name).unwrap();
+     config.set_file_path(new_path);
+-    profiles.insert(validated, config);
++    profiles.insert(file_name, config);
+ 
+     Ok(())
+   }
+@@ -145,6 +146,10 @@ impl KeybindManager {
+   pub async fn create_profile_from(&self, new_name: &str, source_name: &str) -> Result<()> {
+     // 1. Валидация имени нового профиля
+     let validated = Self::validate_profile_name(new_name)?;
++    let mut file_name = validated;
++    if !file_name.ends_with(".ltx") {
++      file_name.push_str(".ltx");
++    }
+ 
+     let mut profiles = self.map.lock().await;
+ 
+@@ -154,28 +159,24 @@ impl KeybindManager {
+       .ok_or_else(|| anyhow::anyhow!("Source profile '{}' does not exist", source_name))?;
+ 
+     // 3. Проверяем, не занято ли новое имя
+-    if profiles.contains_key(validated.as_str()) {
+-      return Err(anyhow::anyhow!("Profile '{}' already exists", validated));
++    if profiles.contains_key(file_name.as_str()) {
++      return Err(anyhow::anyhow!("Profile '{}' already exists", file_name));
+     }
+ 
+     // 4. Клонируем конфигурацию
+     let mut new_config = source_config.clone();
+ 
+     // 5. Формируем новый путь к файлу
+-    let mut file_name = validated.clone();
+-    if !file_name.ends_with(".ltx") {
+-      file_name.push_str(".ltx");
+-    }
+-    let new_path = self.path.join(file_name);
++    let new_path = self.path.join(&file_name);
+ 
+     // 6. Обновляем путь в новом конфиге и сохраняем на диск
+     new_config.set_file_path(new_path);
+     new_config
+       .save()
+-      .with_context(|| format!("Failed to save new profile '{}' to disk", validated))?;
++      .with_context(|| format!("Failed to save new profile '{}' to disk", file_name))?;
+ 
+     // 7. Добавляем в карту памяти
+-    profiles.insert(validated, new_config);
++    profiles.insert(file_name, new_config);
+ 
+     Ok(())
+   }
+@@ -501,9 +502,11 @@ impl KeybindManager {
+     }
+     if let Some(map) = config.get("bind_sec") {
+       for (action, keys) in map.iter() {
+-        if let Some(found) = item.keybinds.get_mut(action) {
+-          found.altkey = Some(keys.to_string());
+-        }
++        item
++          .keybinds
++          .entry(action.clone())
++          .or_insert(KeybindingMap { key: None, altkey: None })
++          .altkey = Some(keys.to_string());
+       }
+     }
+ 
+@@ -528,3 +531,69 @@ impl KeybindManager {
+     Ok(profiles_dir)
+   }
+ }
++
++#[cfg(test)]
++mod tests {
++  use super::*;
++
++  fn temp_manager(tag: &str) -> (PathBuf, KeybindManager) {
++    let dir = std::env::temp_dir().join(format!("gw_kb_test_{}_{}", tag, std::process::id()));
++    let _ = fs::remove_dir_all(&dir);
++    fs::create_dir_all(&dir).unwrap();
++    let mgr = KeybindManager {
++      path: dir.clone(),
++      map: Arc::new(Mutex::new(HashMap::new())),
++    };
++    (dir, mgr)
++  }
++
++  #[tokio::test]
++  async fn get_profiles_str_and_import_preserve_bind_sec_only_actions() {
++    let (dir, mgr) = temp_manager("bind_sec_only");
++    mgr.create_and_load_default_profile().await.unwrap();
++
++    let profiles = mgr.get_profiles_str().await;
++    let default = profiles.iter().find(|p| p.name == DEFAULT_BIND_LTX).unwrap();
++    let ui_action_1 = default.keybinds.get("ui_action_1").expect("bind_sec-only action must survive");
++    assert!(ui_action_1.key.is_none());
++    assert_eq!(ui_action_1.altkey.as_deref(), Some("kY"));
++
++    let import_src = dir.join("imported_sec.ltx");
++    fs::write(&import_src, "bind jump kSPACE\r\nbind_sec pda_map_move_left kLEFT\r\n").unwrap();
++    let imported = mgr.import_profile(import_src.clone()).await;
++    // import_profile rejects colliding filenames inside `mgr.path`, so use an external file.
++    assert!(imported.is_err());
++    let ext_dir = std::env::temp_dir().join(format!("gw_kb_ext_{}", std::process::id()));
++    let _ = fs::remove_dir_all(&ext_dir);
++    fs::create_dir_all(&ext_dir).unwrap();
++    let ext_file = ext_dir.join("ext_sec.ltx");
++    fs::write(&ext_file, "bind jump kSPACE\r\nbind_sec pda_map_move_left kLEFT\r\n").unwrap();
++    let imported = mgr.import_profile(ext_file).await.unwrap();
++    let pan_left = imported.keybinds.get("pda_map_move_left").expect("imported bind_sec-only action");
++    assert!(pan_left.key.is_none());
++    assert_eq!(pan_left.altkey.as_deref(), Some("kLEFT"));
++
++    let _ = fs::remove_dir_all(&ext_dir);
++    let _ = fs::remove_dir_all(&dir);
++  }
++
++  #[tokio::test]
++  async fn create_and_rename_profile_normalize_ltx_map_key() {
++    let (dir, mgr) = temp_manager("ltx_key");
++    mgr.create_and_load_default_profile().await.unwrap();
++
++    mgr.create_profile_from("alpha", DEFAULT_BIND_LTX).await.unwrap();
++    assert!(mgr.get_profile("alpha.ltx").await.is_some());
++    assert!(mgr.get_profile("alpha").await.is_none());
++    assert!(dir.join("alpha.ltx").is_file());
++    assert!(mgr.create_profile_from("alpha.ltx", DEFAULT_BIND_LTX).await.is_err());
++
++    mgr.rename_profile("alpha.ltx", "beta").await.unwrap();
++    assert!(mgr.get_profile("beta.ltx").await.is_some());
++    assert!(mgr.get_profile("beta").await.is_none());
++    assert!(mgr.get_profile("alpha.ltx").await.is_none());
++    assert!(dir.join("beta.ltx").is_file());
++
++    let _ = fs::remove_dir_all(&dir);
++  }
++}
 diff --git a/src-tauri/src/service/updater.rs b/src-tauri/src/service/updater.rs
 index dc75562..374f545 100644
 --- a/src-tauri/src/service/updater.rs
@@ -571,7 +1294,7 @@ index dc75562..374f545 100644
    }
  
 diff --git a/src-tauri/src/setup.rs b/src-tauri/src/setup.rs
-index fae500b..67198cc 100644
+index fae500b..a891af7 100644
 --- a/src-tauri/src/setup.rs
 +++ b/src-tauri/src/setup.rs
 @@ -68,7 +68,7 @@ pub fn setup_panic_logger(logger: Arc<std::sync::Mutex<Logger>>) {
@@ -583,15 +1306,28 @@ index fae500b..67198cc 100644
      Ok(cfg) => (cfg, None),
      Err(e) => {
        log::error!("AppConfig::load_or_create failed, falling back to in-memory defaults: {}", e);
-@@ -102,6 +102,8 @@ pub fn tauri_setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+@@ -102,6 +102,13 @@ pub fn tauri_setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
      let _ = app.handle().emit("config-load-error", &err_msg);
    }
  
 +  #[cfg(all(target_os = "macos", feature = "native-macos"))]
 +  crate::utils::native_macos::import_game_from_environment(&mut config);
++  if crate::handlers::user_ltx::sync_run_params_from_version_ltx(&mut config) {
++    if let Err(e) = config.save() {
++      log::warn!("setup: failed to persist synced run_params: {}", e);
++    }
++  }
    let config_arc = Arc::new(Mutex::new(config));
    let config_arc_clone = config_arc.clone();
  
+@@ -230,6 +237,7 @@ pub fn tauri_setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+         }
+         let mut config_guard = config_restore.lock().await;
+         config_guard.tracked_game = None;
++        crate::handlers::user_ltx::sync_run_params_from_version_ltx(&mut config_guard);
+         if let Err(e) = config_guard.save() {
+           log::error!("game_tracker: failed to persist cleared tracked_game: {}", e);
+         }
 diff --git a/src-tauri/src/utils/mod.rs b/src-tauri/src/utils/mod.rs
 index 7effa9c..995e885 100644
 --- a/src-tauri/src/utils/mod.rs
@@ -2723,9 +3459,23 @@ index 0a9d365..e9bf7c1 100644
    .version-select:disabled {
      opacity: 0.6;
 diff --git a/src/Views/Keybindings.svelte b/src/Views/Keybindings.svelte
-index 5bba132..6204518 100644
+index 5bba132..b3973d4 100644
 --- a/src/Views/Keybindings.svelte
 +++ b/src/Views/Keybindings.svelte
+@@ -209,11 +209,11 @@
+ 
+     if (!path || Array.isArray(path)) return;
+ 
+-    const userltxPath = await join(path, "appdata", "user.ltx");
+-
+     // Both invokes can reject (missing permissions, a broken user.ltx); without
+     // a catch the failure was an unhandled rejection and the user saw nothing.
+     try {
++      const userltxPath = await invoke<string>("resolve_user_ltx_path", { dir: path });
++
+       // Проверяем существование
+       const fileExists = await invoke("check_file_exists", { path: userltxPath });
+       if (!fileExists) {
 @@ -528,7 +528,11 @@
  
  <style>
@@ -2900,7 +3650,7 @@ index a8efb09..c939a0c 100644
    }
  </style>
 diff --git a/src/Views/RunParams.svelte b/src/Views/RunParams.svelte
-index 9c38887..623e059 100644
+index 9c38887..1d937e0 100644
 --- a/src/Views/RunParams.svelte
 +++ b/src/Views/RunParams.svelte
 @@ -14,11 +14,13 @@
@@ -2922,7 +3672,89 @@ index 9c38887..623e059 100644
    ]);
    const scopesMap = new BiMap<ScopeType, string>([
      [ScopeType.Scopes2dStatic, "g_3d_scopes_0"],
-@@ -601,7 +603,11 @@
+@@ -68,8 +70,18 @@
+   let vsyncEnabled = $state(true);
+   let selectedFpsLimit = $state<number>(FPS_LIMIT_DEFAULT);
+   let selectedLang = $state(langMap.getValue(LangType.Rus) || "");
+-  let selectedRenderer = $state(renderersMap.getValue(RenderType.RendererR4) || "");
++  let selectedRenderer = $state(
++    renderersMap.getValue(__GW_MACOS__ ? RenderType.RendererRgl : RenderType.RendererR4) ||
++      (__GW_MACOS__ ? "renderer_rgl_apple" : "renderer_r4")
++  );
+   let selectedScope = $state(scopesMap.getValue(ScopeType.Scopes2dStatic) || "");
++  let fpsLimitOptions = $derived(
++    FPS_LIMIT_OPTIONS.includes(selectedFpsLimit)
++      ? FPS_LIMIT_OPTIONS
++      : [...FPS_LIMIT_OPTIONS, selectedFpsLimit].sort((a, b) => b - a)
++  );
++  let ztEnabled = $state(false);
++  let originalCopPath = $state<string | null>(null);
+   let presets = $state<IndexPreset[]>([]);
+   let selectedPresetId = $state("");
+   let applyPresetOnLaunch = $state(true);
+@@ -147,7 +159,7 @@
+       debug_spawn: debugSpawn,
+       vid_mode: selectedResolution,
+       lang: langMap.getKey(selectedLang) || LangType.Rus,
+-      render: renderersMap.getKey(selectedRenderer) || RenderType.RendererR4,
++      render: renderersMap.getKey(selectedRenderer) || (__GW_MACOS__ ? RenderType.RendererRgl : RenderType.RendererR4),
+       fov,
+       hud_fov: Number(Number(hudFov / 100).toFixed(2)),
+       god_mode: godMode,
+@@ -163,6 +175,8 @@
+       alife_process_time: processTime,
+       alife_switch_distance: switchDistance,
+       alife_overrides_initialized: true,
++      zt_enabled: ztEnabled,
++      original_cop_path: originalCopPath,
+     };
+     try {
+       const status = await invoke<RunParamsApplyStatus>("update_run_params", { runParams });
+@@ -190,9 +204,11 @@
+         waitForKeypress = config.run_params.check_wait_press_any_key;
+         noPrefetch = config.run_params.check_without_cache;
+         vsyncEnabled = config.run_params.check_vsync;
+-        // An unknown saved value (hand-edited config) would leave the select
+-        // blank — fall back to the default so the next save writes a valid one.
+-        selectedFpsLimit = FPS_LIMIT_OPTIONS.includes(config.run_params.rs_fps_limit) ? config.run_params.rs_fps_limit : FPS_LIMIT_DEFAULT;
++        // Keep valid custom integer limits in [30, 501] instead of resetting to 120.
++        const savedLimit = config.run_params.rs_fps_limit;
++        selectedFpsLimit = Number.isInteger(savedLimit) && savedLimit >= 30 && savedLimit <= FPS_LIMIT_UNLIMITED
++          ? savedLimit
++          : FPS_LIMIT_DEFAULT;
+         noStaging = config.run_params.check_no_staging;
+         windowedMode = config.run_params.windowed_mode;
+         uiDebug = config.run_params.ui_debug;
+@@ -204,7 +220,9 @@
+           ? config.run_params.vid_mode
+           : (config.vid_modes[0] ?? config.run_params.vid_mode);
+         selectedLang = langMap.getValue(config.run_params.lang as LangType)!;
+-        selectedRenderer = renderersMap.getValue(config.run_params.render as RenderType)!;
++        selectedRenderer =
++          renderersMap.getValue(config.run_params.render as RenderType) ??
++          (__GW_MACOS__ ? "renderer_rgl_apple" : "renderer_r4");
+         fov = config.run_params.fov;
+         hudFov = Math.round(config.run_params.hud_fov * 100);
+         godMode = config.run_params.god_mode;
+@@ -215,6 +233,8 @@
+         selectedScope = scopesMap.getValue(config.run_params.scope_type as ScopeType)!;
+         selectedPresetId = config.run_params.selected_preset_id || "";
+         applyPresetOnLaunch = config.run_params.apply_preset_on_launch;
++        ztEnabled = config.run_params.zt_enabled ?? false;
++        originalCopPath = config.run_params.original_cop_path ?? null;
+         objectsPerUpdate = num(config.run_params.alife_objects_per_update, "objects_per_update");
+         positionUpdateIntervalMs = num(config.run_params.alife_position_update_interval_ms, "position_update_interval_ms");
+         processTime = num(config.run_params.alife_process_time, "process_time");
+@@ -309,7 +329,7 @@
+             <div class="options-row">
+               <label class="checkbox-label">
+                 <select bind:value={selectedFpsLimit}>
+-                  {#each FPS_LIMIT_OPTIONS as limit}
++                  {#each fpsLimitOptions as limit}
+                     <option value={limit}>
+                       {limit === FPS_LIMIT_UNLIMITED ? $_("app.params.fpsLimitUnlimited") : limit}
+                     </option>
+@@ -601,7 +621,11 @@
  
  <style>
    h2 {
@@ -2935,7 +3767,7 @@ index 9c38887..623e059 100644
    }
  
    .optview {
-@@ -648,9 +654,10 @@
+@@ -648,9 +672,10 @@
    }
  
    .launch-params-view {
@@ -2948,7 +3780,7 @@ index 9c38887..623e059 100644
    }
  
    .input-row {
-@@ -662,28 +669,36 @@
+@@ -662,28 +687,36 @@
    .launch-args-input {
      -webkit-app-region: no-drag;
      flex: 1;
@@ -2997,7 +3829,7 @@ index 9c38887..623e059 100644
    }
  
    .warntext {
-@@ -719,14 +734,22 @@
+@@ -719,14 +752,22 @@
  
    .options-row select {
      -webkit-app-region: no-drag;
@@ -3026,7 +3858,7 @@ index 9c38887..623e059 100644
    }
  
    .tracks-row {
-@@ -750,36 +773,38 @@
+@@ -750,36 +791,38 @@
      margin-bottom: 14px;
    }
  
@@ -3077,7 +3909,7 @@ index 9c38887..623e059 100644
    }
  
    /* Показываем кружок, когда чекбокс checked */
-@@ -801,32 +826,42 @@
+@@ -801,32 +844,42 @@
       so the line never pushes the layout or lands under the button. */
    .apply-status {
      position: absolute;
@@ -3134,10 +3966,26 @@ index 9c38887..623e059 100644
    .long_t {
      transition: background-color 1s ease;
 diff --git a/src/Views/Settings.svelte b/src/Views/Settings.svelte
-index 684bd62..c55aa96 100644
+index 684bd62..c60c4af 100644
 --- a/src/Views/Settings.svelte
 +++ b/src/Views/Settings.svelte
-@@ -235,13 +235,18 @@
+@@ -31,6 +31,7 @@
+     const s = await sep();
+ 
+     updateEachVersion((version) => {
++      if (hasLocalVersion(version)) return version;
+       return {
+         ...version,
+         installed_path: `${$appConfig?.default_installed_path}${s}${version.path}`,
+@@ -44,6 +45,7 @@
+     const s = await sep();
+ 
+     updateEachVersion((version) => {
++      if (hasLocalVersion(version)) return version;
+       return {
+         ...version,
+         download_path: `${$appConfig?.default_download_path}${s}${version.path}_data`,
+@@ -235,13 +237,18 @@
  
  <style>
    h2 {
@@ -3159,7 +4007,7 @@ index 684bd62..c55aa96 100644
    }
  
    .input-row {
-@@ -286,32 +291,42 @@
+@@ -286,32 +293,42 @@
    .uuid-input {
      -webkit-app-region: no-drag;
      flex: 1;
@@ -3685,7 +4533,7 @@ index c881dac..e13a869 100644
      "save": {
        "1": "Сохранить",
 diff --git a/src/typing.d.ts b/src/typing.d.ts
-index dcebde2..ec3fbec 100644
+index dcebde2..83e641f 100644
 --- a/src/typing.d.ts
 +++ b/src/typing.d.ts
 @@ -1,3 +1,5 @@
@@ -3715,11 +4563,12 @@ index dcebde2..ec3fbec 100644
  declare interface IndexPreset {
    id: string;
    options: Dict<string>;
-@@ -150,6 +166,7 @@ declare interface RunParams {
+@@ -150,6 +166,8 @@ declare interface RunParams {
    // Backend sets it to true on the first explicit save; false keeps
    // preset-only writes into alife.ltx.
    alife_overrides_initialized: boolean;
 +  zt_enabled?: boolean;
++  original_cop_path?: string | null;
    [index: string]: unknown;
  }
  // Game process tracking (backend GameTracker).

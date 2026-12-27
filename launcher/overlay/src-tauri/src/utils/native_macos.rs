@@ -103,7 +103,20 @@ pub fn import_game_from_environment(config: &mut crate::configs::AppConfig::AppC
   config.run_params.apply_preset_on_launch = false;
   config.run_params.vid_mode = "1280x800 (60Hz)".to_string();
   config.run_params.windowed_mode = true;
-  config.run_params.show_fps = true;
-  config.run_params.check_spawner = true;
+  config.run_params.show_fps = false;
+  config.run_params.check_spawner = false;
+  let existing_ltx = runtime_root(&path)
+    .ok()
+    .map(|r| r.join("appdata/user.ltx"))
+    .filter(|p| p.is_file())
+    .or_else(|| {
+      let local = path.join("appdata/user.ltx");
+      local.is_file().then_some(local)
+    });
+  if let Some(ltx_path) = existing_ltx {
+    if let Err(e) = crate::handlers::user_ltx::sync_run_params_from_ltx(&ltx_path, &mut config.run_params) {
+      log::warn!("Cannot sync existing user.ltx {:?} during local import: {e}", ltx_path);
+    }
+  }
   if let Err(e) = config.save() { log::warn!("Cannot save local native game import: {e}"); }
 }

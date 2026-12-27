@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-27T01:02:12",
+  "generated_at": "2026-12-27T14:36:32",
   "official_patch_files_indexed": 1074,
   "counts": {
-    "INCLUDE_ADDON": 206,
+    "INCLUDE_ADDON": 211,
     "MACOS_ONLY": 12,
     "EXCLUDE_LOCAL_USER": 7,
     "EXCLUDE_ARMAMENT": 28,
@@ -654,9 +654,9 @@
       },
       {
         "path": "configs/text/eng/st_gw_squad_reports.xml",
-        "size": 1765,
-        "mtime": "2026-12-23T01:54:23",
-        "sha256": "aa0700506da062a550d225c4f734540d2a35ee01525fd56f6d52640fc98d9a32",
+        "size": 1877,
+        "mtime": "2026-12-27T14:34:12",
+        "sha256": "842534564eebad03823d943513b1b977a5084048c8e986641ed860277fa2700a",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],
@@ -684,9 +684,9 @@
       },
       {
         "path": "configs/text/rus/st_gw_squad_reports.xml",
-        "size": 2109,
-        "mtime": "2026-12-23T01:54:23",
-        "sha256": "8c89a879d527a229163c78885dc867e1f0f2280dcb1099c97890ddc20453bf75",
+        "size": 2235,
+        "mtime": "2026-12-27T14:34:12",
+        "sha256": "52feb3bedb25ac5565dfcbb4ee675e85131a18816a85fac6e57e7664637e7fc3",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],
@@ -711,6 +711,26 @@
           "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
+      },
+      {
+        "path": "configs/ui/ui_mm_opt.xml",
+        "size": 42170,
+        "mtime": "2026-12-27T14:03:27",
+        "sha256": "911bb5b90470f4eedb65b8cb8fee8f2fd990f16094bf012c525b2657bde5c1d9",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "configs/ui/ui_mm_opt_16.xml",
+        "size": 42170,
+        "mtime": "2026-12-27T14:03:27",
+        "sha256": "911bb5b90470f4eedb65b8cb8fee8f2fd990f16094bf012c525b2657bde5c1d9",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
       },
       {
         "path": "configs/weapons/AR/w_rpk.ltx",
@@ -964,9 +984,9 @@
       },
       {
         "path": "scripts/bind_stalker_ext.script",
-        "size": 13236,
-        "mtime": "2026-11-01T20:05:31",
-        "sha256": "a1a422d32aa29bd9798ced4e8bae125cfcdda5c391b9f681a7358e20ca7384c4",
+        "size": 13243,
+        "mtime": "2026-12-27T14:18:50",
+        "sha256": "d67050d1ad0b438b418cb33a93c41a5710faf12bf79e81aeb7a39d7aef28e378",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],
@@ -1204,9 +1224,9 @@
       },
       {
         "path": "scripts/gw_zt_version.script",
-        "size": 629,
-        "mtime": "2026-12-27T00:54:56",
-        "sha256": "f83607ba584b1a8e563f8f36103e8efb9a116a601d4c376ad32168f958f92fdf",
+        "size": 964,
+        "mtime": "2026-12-27T14:34:12",
+        "sha256": "7c9144fcd231ab53cfa39b9fdd6b093df6eaffa1cefb4d7923f7d908c22bd227",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],
@@ -1734,9 +1754,9 @@
       },
       {
         "path": "scripts/ui_main_menu.script",
-        "size": 14220,
-        "mtime": "2026-12-23T01:54:23",
-        "sha256": "23171250ee6c829488bf03c6154e2ee9a97162384cc0a931ec9bb1a9231a0d47",
+        "size": 14026,
+        "mtime": "2026-12-27T14:03:27",
+        "sha256": "493bd9e9397303757c6989135c84193a39ecb32542925f748ce4cfedb6d6e362",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],
@@ -1744,9 +1764,39 @@
       },
       {
         "path": "scripts/ui_mm_faction_select.script",
-        "size": 75098,
-        "mtime": "2026-10-31T20:47:45",
-        "sha256": "88d01a14a87f4843f1daa7fe9fb06671f41ac7d97c287c0d6d2efbda7e396ee1",
+        "size": 75912,
+        "mtime": "2026-12-27T14:03:27",
+        "sha256": "abb5b8c9686666722989e70993c28c4da717a25b9f59cdaa1a0c053796345e2d",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
+        "path": "scripts/ui_mm_opt_gameplay.script",
+        "size": 17569,
+        "mtime": "2026-12-27T14:18:50",
+        "sha256": "1f00ce0c38e2677b0c86f53566504859fd5875ca01221efe10e979521f4586b7",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "scripts/ui_mm_opt_interface.script",
+        "size": 15221,
+        "mtime": "2026-12-27T14:03:27",
+        "sha256": "2961503d920c0f5f102bf109c5682842c7236d42ed1bcd3564331f5825993786",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "scripts/ui_mm_opt_main.script",
+        "size": 35789,
+        "mtime": "2026-12-27T14:03:27",
+        "sha256": "1dfb6df3a4fce2c433b28d43b59fa93269c4f3e8419bdd41a9fbe2b99f5575a9",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],

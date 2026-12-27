@@ -17,6 +17,16 @@
 - **Неразрушающая установка и совместимость сохранений:** аддон ставится в одну изолированную папку `addons/zonetactics/` (0 файлов в корне игры; удаление аддона = удаление этой папки) поверх чистого Global War `0.5.5 + patch1..5`, не перезаписывает ванильные файлы и не ломает кастом из Редактора фракций. Временные укрытия `gw_tactical_smart_cover` не пишутся в `.scop` — сохранения совместимы в обе стороны между аддоном и ванилой.
 - **Запуск на macOS ARM64:** установка и переключатель «Вкл / Выкл» в `GWD Launcher Mac.app` или резервный CLI-запуск `Start-ZT-Mac.command` / `Start-ZT-Debug-Mac.command` (со спавнером `-dbg`).
 
+## Исправления в 1.0.5-patch1 (2026-12-27)
+
+*Хотфикс для macOS ARM64 (бейдж меню: `Тактика Зоны 1.0.5 (Патч 1)` / `Zone Tactics 1.0.5 (Patch 1)`). Включает пересобранный `xr_3da` (SHA-256 `8a747ee1e39aacc46425d5ddab7cd71261edf10ff997e03491c2ee607256caf6`) и обновлённый `GWD Launcher Mac.app`.*
+
+- **Сброс сложности на «Опытный» (`gd_stalker`):** убрана преждевременная сборка `faction_ui` из `main_menu:__init()`, удалён `g_game_difficulty gd_stalker` из `OnButton_credits_clicked()`, а `LoadDifficulty()`/`OnSelectDifficulty()` больше не вызывают `SetDifficulty` (применяется только в `OnStartGame()`).
+- **Кэш меню настроек, `axr_options.ltx` и `check_hud_draw`:** 18 движковых строк помечены `not_option = true`, `check_hud_draw` перенесён в `group="mm_opt_interface"` (`ui_mm_opt.xml`, `ui_mm_opt_16.xml`), добавлено обновление `TAB_OPTION_GROUPS` и `SaveBackupValues` при открытии/применении.
+- **`hardcore_ai_aim`:** исправлен ключ на `"enable_hardcore_ai_aim"`, пресет в радианах `1.0 / 0.25 / 0.36 / 0.34` (выкл.: `0.7854 / 0.19635 / 0.24 / 0.40`).
+- **Движок и `user-macos.seed.ltx`:** `GetIdxByTAG()` (`-1` при промахе), `CUIComboBox` (`SetTAG`, без фоллбека `m_itoken_id = 1`, null-проверки), `CUISpinText` (очистка/зажим), атомарный POSIX `cfg_save` и безопасная обрезка `.ltx`, строгий парсинг int/float, `CCC_Token::IsValidArg()`, очистка отладочных флагов в `user-macos.seed.ltx` (`rs_fps off`).
+- **Лаунчер:** сохранение `zt_enabled`/`original_cop_path`, согласованный `vid_window_mode` + `rs_fullscreen` (borderless сохраняется), обратная синхронизация `user.ltx` при выходе/запуске, чистые дефолты первого импорта macOS (`show_fps = false`, `check_spawner = false`), корректные macOS runtime-пути, `bind_sec`-only бинды, `.ltx`-ключи профилей, подбор max-Hz в `reconcile_vid_modes`, произвольный `rs_fps_limit` (`[30, 501]`), защита путей локальных версий в `Settings.svelte`.
+
 ## Исправления в 1.0.5 (2026-12-27)
 
 *Релиз включает **пересобранный бинарник macOS ARM64** (`xr_3da`, SHA-256 `dfa32ccb1d2c9ab0856e5ce61688232ab6c1d382e83392ab8c0070fa40755b81`), устраняющий 100%-воспроизводимое зависание/тихий вылет на Янтаре, лаги/спам лога, пограничные ошибки дверей/диалогов, баги боевого ИИ и 25 сломанных конфигов торговли, тайников, оружия и прицелов.*

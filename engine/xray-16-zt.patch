@@ -127,7 +127,7 @@ index 9f9e09d..de9c6c4 100644
  }
  
 diff --git a/src/Layers/xrRender/xrRender_console.cpp b/src/Layers/xrRender/xrRender_console.cpp
-index 6443e68..2f2749c 100644
+index 6443e68..b7d5766 100644
 --- a/src/Layers/xrRender/xrRender_console.cpp
 +++ b/src/Layers/xrRender/xrRender_console.cpp
 @@ -315,6 +315,7 @@ int ps_r__svp_lens_margin_pct = 45;
@@ -138,7 +138,19 @@ index 6443e68..2f2749c 100644
  
  xr_token ext_quality_token[] = {{"qt_off", 0}, {"qt_low", 1}, {"qt_medium", 2},
      {"qt_high", 3}, {"qt_extreme", 4}, {nullptr, 0}};
-@@ -1127,5 +1128,6 @@ void xrRender_initconsole()
+@@ -533,6 +534,11 @@ public:
+ 
+     virtual void Execute(LPCSTR args)
+     {
++        if (!IsValidArg(args))
++        {
++            CCC_Token::Execute(args);
++            return;
++        }
+         CCC_Token::Execute(args);
+         string_path _cfg;
+         string_path cmd;
+@@ -1127,5 +1133,6 @@ void xrRender_initconsole()
      CMD4(CCC_Integer, "r__parallel_main_build_grain", &r__parallel_main_build_grain, 4, 4096);
      CMD4(CCC_Integer, "r__parallel_main_build_min", &r__parallel_main_build_min, 0, 65536);
      CMD4(CCC_IntegerNotSavedR, "r__svp_lens_margin_pct", &ps_r__svp_lens_margin_pct, 10, 100);
@@ -4719,10 +4731,127 @@ index b0be1b6..a515e7c 100644
      }
      fp->vis *= vis;
 diff --git a/src/xrEngine/xr_ioc_cmd.cpp b/src/xrEngine/xr_ioc_cmd.cpp
-index 4d695d8..1234c45 100644
+index 4d695d8..3636655 100644
 --- a/src/xrEngine/xr_ioc_cmd.cpp
 +++ b/src/xrEngine/xr_ioc_cmd.cpp
-@@ -798,6 +798,9 @@ ENGINE_API shared_str current_player_hud_sect{};
+@@ -17,6 +17,12 @@
+ #include "xr_object_list.h"
+ #include "GameFont.h"
+ 
++#if !defined(XR_PLATFORM_WINDOWS)
++#include <cerrno>
++#include <cstdio>
++#include <unistd.h>
++#endif
++
+ xr_vector<xr_token> VidQualityToken;
+ 
+ extern xr_vector<xr_token> vid_monitor_token;
+@@ -173,6 +179,24 @@ public:
+ };
+ 
+ //-----------------------------------------------------------------------
++// Strip an existing extension only if its dot follows the last path separator,
++// so parent directories containing '.' (e.g. /Users/first.last/...) stay intact.
++static void replace_ltx_extension(string_path& path)
++{
++    const char* last_sep = nullptr;
++    for (const char* p = path; *p; ++p)
++    {
++        if (*p == '/' || *p == '\\')
++            last_sep = p;
++    }
++    if (char* ext = strext(path))
++    {
++        if (!last_sep || ext > last_sep)
++            *ext = 0;
++    }
++    xr_strcat(path, ".ltx");
++}
++
+ class CCC_SaveCFG : public IConsole_Command
+ {
+ public:
+@@ -182,14 +206,17 @@ public:
+         string_path cfg_full_name;
+         xr_strcpy(cfg_full_name, (xr_strlen(args) > 0) ? args : Console->ConfigFile);
+ 
+-        bool b_abs_name = xr_strlen(cfg_full_name) > 2 && cfg_full_name[1] == ':';
++        bool b_abs_name =
++#if defined(XR_PLATFORM_WINDOWS)
++            xr_strlen(cfg_full_name) > 2 && cfg_full_name[1] == ':';
++#else
++            cfg_full_name[0] == '/';
++#endif
+ 
+         if (!b_abs_name)
+             FS.update_path(cfg_full_name, "$app_data_root$", cfg_full_name);
+ 
+-        if (strext(cfg_full_name))
+-            *strext(cfg_full_name) = 0;
+-        xr_strcat(cfg_full_name, ".ltx");
++        replace_ltx_extension(cfg_full_name);
+ 
+         bool b_allow = true;
+ #if defined(XR_PLATFORM_WINDOWS)
+@@ -198,12 +225,43 @@ public:
+ #endif
+         if (b_allow)
+         {
+-            IWriter* F = FS.w_open(cfg_full_name);
++            if (xr_strlen(cfg_full_name) + 4 >= sizeof(cfg_full_name))
++            {
++                Msg("! Cannot store config file [%s]: path too long for temp file", cfg_full_name);
++                return;
++            }
++            string_path tmp_name;
++            strconcat(sizeof(tmp_name), tmp_name, cfg_full_name, ".tmp");
++
++            IWriter* F = FS.w_open(tmp_name);
++            if (!F)
++            {
++                Msg("! Cannot store config file [%s] (failed to open temp file [%s])", cfg_full_name, tmp_name);
++                return;
++            }
+             for (const auto [name, command] : Console->Commands)
+                 command->Save(F);
+             Console->SavePendingConfigCommandValues(F);
+             FS.w_close(F);
+-            Msg("Config-file [%s] saved successfully", cfg_full_name);
++
++            bool replaced = false;
++#if defined(XR_PLATFORM_WINDOWS)
++            replaced = MoveFileExA(tmp_name, cfg_full_name, MOVEFILE_REPLACE_EXISTING) != 0;
++            if (!replaced)
++            {
++                Msg("! Cannot replace config file [%s] from [%s] (err=%lu)", cfg_full_name, tmp_name, GetLastError());
++                DeleteFileA(tmp_name);
++            }
++#else
++            replaced = (::rename(tmp_name, cfg_full_name) == 0);
++            if (!replaced)
++            {
++                Msg("! Cannot replace config file [%s] from [%s] (errno=%d)", cfg_full_name, tmp_name, errno);
++                ::unlink(tmp_name);
++            }
++#endif
++            if (replaced)
++                Msg("Config-file [%s] saved successfully", cfg_full_name);
+         }
+         else
+             Msg("! Cannot store config file [%s]", cfg_full_name);
+@@ -217,9 +275,7 @@ void CCC_LoadCFG::Execute(pcstr args)
+     string_path cfg_name;
+ 
+     xr_strcpy(cfg_name, args);
+-    if (strext(cfg_name))
+-        *strext(cfg_name) = 0;
+-    xr_strcat(cfg_name, ".ltx");
++    replace_ltx_extension(cfg_name);
+ 
+     string_path cfg_full_name;
+ 
+@@ -798,6 +854,9 @@ ENGINE_API shared_str current_player_hud_sect{};
  
  extern int ps_fps_limit;
  extern int ps_fps_limit_in_menu;
@@ -4732,7 +4861,7 @@ index 4d695d8..1234c45 100644
  
  void CCC_Register()
  {
-@@ -868,6 +871,7 @@ void CCC_Register()
+@@ -868,6 +927,7 @@ void CCC_Register()
      CMD3(CCC_Mask, "rs_render_dynamics", &psDeviceFlags, rsDrawDynamic);
      CMD3(CCC_Mask, "rs_render_particles", &psDeviceFlags, rsDrawParticles);
      CMD3(CCC_Mask, "rs_wireframe", &psDeviceFlags, rsWireframe);
@@ -4740,6 +4869,116 @@ index 4d695d8..1234c45 100644
  #endif
  
      // Render device states
+diff --git a/src/xrEngine/xr_ioc_cmd.h b/src/xrEngine/xr_ioc_cmd.h
+index d93c906..f78b90b 100644
+--- a/src/xrEngine/xr_ioc_cmd.h
++++ b/src/xrEngine/xr_ioc_cmd.h
+@@ -28,6 +28,12 @@
+ 
+ #include "xrCore/xr_token.h"
+ 
++#include <cctype>
++#include <cerrno>
++#include <climits>
++#include <cmath>
++#include <cstdlib>
++
+ extern ENGINE_API bool renderer_allow_override; // allows to change renderer setting
+ 
+ class ENGINE_API IConsole_Command
+@@ -55,6 +61,46 @@ protected:
+ 
+     IC bool EQ(pcstr S1, pcstr S2) { return xr_strcmp(S1, S2) == 0; }
+     static bool IsAutoArg(pcstr args) { return args && xr_stricmp(args, "auto") == 0; }
++    static bool ParseStrictInt(pcstr args, int& out)
++    {
++        if (!args)
++            return false;
++        while (*args && std::isspace(static_cast<unsigned char>(*args)))
++            ++args;
++        if (!*args)
++            return false;
++        errno = 0;
++        char* end = nullptr;
++        const long v = std::strtol(args, &end, 10);
++        if (end == args || errno == ERANGE || v < INT_MIN || v > INT_MAX)
++            return false;
++        while (*end && std::isspace(static_cast<unsigned char>(*end)))
++            ++end;
++        if (*end != '\0')
++            return false;
++        out = static_cast<int>(v);
++        return true;
++    }
++    static bool ParseStrictFloat(pcstr args, float& out)
++    {
++        if (!args)
++            return false;
++        while (*args && std::isspace(static_cast<unsigned char>(*args)))
++            ++args;
++        if (!*args)
++            return false;
++        errno = 0;
++        char* end = nullptr;
++        const float v = std::strtof(args, &end);
++        if (end == args || errno == ERANGE || !std::isfinite(v))
++            return false;
++        while (*end && std::isspace(static_cast<unsigned char>(*end)))
++            ++end;
++        if (*end != '\0')
++            return false;
++        out = v;
++        return true;
++    }
+ 
+ public:
+     IConsole_Command(pcstr N)
+@@ -200,6 +246,23 @@ public:
+         *value = id;
+     }
+ 
++    // Validates args against GetToken() without mutating *value or emitting InvalidSyntax.
++    bool IsValidArg(pcstr args)
++    {
++        if (autoResolver && IsAutoArg(args))
++            return true;
++        const xr_token* tok = GetToken();
++        if (!tok || !args)
++            return false;
++        while (tok->name)
++        {
++            if (xr_stricmp(tok->name, args) == 0)
++                return true;
++            tok++;
++        }
++        return false;
++    }
++
+     virtual void Execute(pcstr args)
+     {
+         if (autoResolver && IsAutoArg(args))
+@@ -366,8 +429,8 @@ public:
+             ResolveAuto();
+             return;
+         }
+-        float v = float(atof(args));
+-        if (v < (min - EPS) || v > (max + EPS))
++        float v = 0.f;
++        if (!ParseStrictFloat(args, v) || v < (min - EPS) || v > (max + EPS))
+             InvalidSyntax();
+         else
+         {
+@@ -580,8 +643,8 @@ public:
+             ResolveAuto();
+             return;
+         }
+-        int v = atoi(args);
+-        if (v < min || v > max)
++        int v = 0;
++        if (!ParseStrictInt(args, v) || v < min || v > max)
+             InvalidSyntax();
+         else
+         {
 diff --git a/src/xrGame/CharacterPhysicsSupport.cpp b/src/xrGame/CharacterPhysicsSupport.cpp
 index b35ed3b..1191ef6 100644
 --- a/src/xrGame/CharacterPhysicsSupport.cpp
@@ -7960,10 +8199,22 @@ index 2e8c4d5..6a0253c 100644
  }
  
 diff --git a/src/xrGame/console_commands.cpp b/src/xrGame/console_commands.cpp
-index a7a9f7f..ba9e203 100644
+index a7a9f7f..f02330a 100644
 --- a/src/xrGame/console_commands.cpp
 +++ b/src/xrGame/console_commands.cpp
-@@ -850,6 +850,23 @@ public:
+@@ -560,6 +560,11 @@ public:
+ 
+     void Execute(pcstr args) override
+     {
++        if (!IsValidArg(args))
++        {
++            CCC_Token::Execute(args);
++            return;
++        }
+         CCC_Token::Execute(args);
+         StringTable().ReloadLanguage();
+ 
+@@ -850,6 +855,23 @@ public:
  };
  Fvector CCC_DemoRecordSetPos::p = {0, 0, 0};
  
@@ -7987,7 +8238,7 @@ index a7a9f7f..ba9e203 100644
  class CCC_DemoPlay : public IConsole_Command
  {
  public:
-@@ -1347,7 +1364,7 @@ public:
+@@ -1347,7 +1369,7 @@ public:
      CCC_ClearLog(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = true; };
      virtual void Execute(LPCSTR)
      {
@@ -7996,7 +8247,7 @@ index a7a9f7f..ba9e203 100644
          FlushLog();
          Msg("* Log file has been cleaned successfully!");
      }
-@@ -3246,6 +3263,7 @@ void CCC_RegisterCommands()
+@@ -3246,6 +3268,7 @@ void CCC_RegisterCommands()
      CMD1(CCC_DemoPlay, "demo_play");
      CMD1(CCC_DemoRecord, "demo_record");
      CMD1(CCC_DemoRecordSetPos, "demo_set_cam_position");
@@ -13099,6 +13350,128 @@ index 02d867d..ed1c091 100644
  }
  
  // plans/optimization_mt/50j-slow-disk-async-sound.md. The source is not in s_sources yet: the thread that inserts it
+diff --git a/src/xrUICore/ComboBox/UIComboBox.cpp b/src/xrUICore/ComboBox/UIComboBox.cpp
+index ce3da4e..d0c9ec5 100644
+--- a/src/xrUICore/ComboBox/UIComboBox.cpp
++++ b/src/xrUICore/ComboBox/UIComboBox.cpp
+@@ -100,6 +100,7 @@ CUIListBoxItem* CUIComboBox::AddItem_(LPCSTR str, int _data)
+ {
+     R_ASSERT2(m_bInited, "Can't add item to ComboBox before Initialization");
+     CUIListBoxItem* itm = m_list_box.AddTextItem(str);
++    itm->SetTAG(_data);
+     itm->SetData((void*)(__int64)_data);
+     return itm;
+ }
+@@ -156,14 +157,36 @@ void CUIComboBox::SetCurrentOptValue()
+         tok++;
+     }
+ 
+-    cpcstr cur_val = StringTable().translate(GetOptTokenValue()).c_str();
++    pcstr opt_val = GetOptTokenValue();
++    cpcstr cur_val = StringTable().translate(opt_val).c_str();
+     m_text.SetText(cur_val);
+     m_list_box.SetSelectedText(cur_val);
+ 
+     if (CUIListBoxItem* itm = m_list_box.GetSelectedItem())
+         m_itoken_id = (int)(__int64)itm->GetData();
+     else
+-        m_itoken_id = 1; // first
++    {
++        bool matched = false;
++        if (opt_val && opt_val[0])
++        {
++            for (const xr_token* t = GetOptToken(); t && t->name; ++t)
++            {
++                if (xr_stricmp(t->name, opt_val) == 0)
++                {
++                    m_itoken_id = t->id;
++                    matched = true;
++                    break;
++                }
++            }
++        }
++        if (!matched)
++        {
++            if (CUIListBoxItem* first = m_list_box.GetItemByIDX(0))
++                m_itoken_id = (int)(__int64)first->GetData();
++            else
++                m_itoken_id = 0;
++        }
++    }
+ }
+ 
+ void CUIComboBox::SaveBackUpOptValue()
+@@ -205,6 +228,8 @@ void CUIComboBox::SetItemIDX(int idx)
+ {
+     m_list_box.SetSelectedIDX(idx);
+     CUIListBoxItem* itm = m_list_box.GetSelectedItem();
++    if (!itm)
++        return;
+     m_itoken_id = (int)(__int64)itm->GetData();
+ 
+     m_text.SetText(m_list_box.GetSelectedText());
+@@ -215,7 +240,8 @@ void CUIComboBox::SetItemIDX(int idx)
+ void CUIComboBox::SetItemToken(int tok_id)
+ {
+     const int idx = m_list_box.GetIdxByTAG(tok_id);
+-    SetItemIDX(idx);
++    if (idx >= 0)
++        SetItemIDX(idx);
+ }
+ 
+ bool CUIComboBox::SetNextItemSelected(bool next, bool loop)
+diff --git a/src/xrUICore/ListBox/UIListBox.cpp b/src/xrUICore/ListBox/UIListBox.cpp
+index 453f790..55dd6b6 100644
+--- a/src/xrUICore/ListBox/UIListBox.cpp
++++ b/src/xrUICore/ListBox/UIListBox.cpp
+@@ -219,10 +219,10 @@ int CUIListBox::GetIdxByTAG(u32 tag_val)
+                 ++result;
+ 
+             if (item->GetTAG() == tag_val)
+-                break;
++                return result;
+         }
+     }
+-    return result;
++    return -1;
+ }
+ 
+ CUIListBoxItem* CUIListBox::GetItemByTAG(u32 tag_val)
+diff --git a/src/xrUICore/SpinBox/UISpinText.cpp b/src/xrUICore/SpinBox/UISpinText.cpp
+index bdb9c3b..343195f 100644
+--- a/src/xrUICore/SpinBox/UISpinText.cpp
++++ b/src/xrUICore/SpinBox/UISpinText.cpp
+@@ -33,13 +33,19 @@ LPCSTR CUISpinText::GetTokenText()
+ 
+ void CUISpinText::SetCurrentOptValue()
+ {
++    m_list.clear();
++    m_curItem = -1;
++
+     const xr_token* tok = GetOptToken();
+ 
+-    while (tok->name)
++    while (tok && tok->name)
+     {
+         AddItem_(tok->name, tok->id);
+         tok++;
+     }
++    if (m_list.empty())
++        return;
++
+     xr_string val = GetOptTokenValue();
+ 
+     for (u32 i = 0; i < m_list.size(); i++)
+@@ -49,6 +55,9 @@ void CUISpinText::SetCurrentOptValue()
+             break;
+         }
+ 
++    if (m_curItem < 0 || m_curItem >= static_cast<int>(m_list.size()))
++        m_curItem = 0;
++
+     SetItem(m_curItem);
+ }
+ 
 diff --git a/src/xr_3da/entry_point.cpp b/src/xr_3da/entry_point.cpp
 index 3c98142..dbd4d5b 100644
 --- a/src/xr_3da/entry_point.cpp

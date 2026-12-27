@@ -1,13 +1,13 @@
 # Global War Zone Tactics (ZT) Delta Audit Summary
 
-- Generated: `2026-12-27T01:02:12`
+- Generated: `2026-12-27T14:36:32`
 - Official patch files indexed (`0.5.5-patch1..5`): `1074`
 
 ## Counts
 
 | Bucket | Count |
 | --- | ---: |
-| `INCLUDE_ADDON` | 206 |
+| `INCLUDE_ADDON` | 211 |
 | `MACOS_ONLY` | 12 |
 | `EXCLUDE_LOCAL_USER` | 7 |
 | `EXCLUDE_ARMAMENT` | 28 |
@@ -15,7 +15,7 @@
 | `EXCLUDE_SAVE_BREAKING` | 1 |
 | `UNCLASSIFIED` | 0 |
 
-## INCLUDE_ADDON (206)
+## INCLUDE_ADDON (211)
 
 - `configs/ai_tweaks/gw_hit_fx.ltx` — 2022 B, 2026-12-04T00:41:54
 - `configs/ai_tweaks/gw_smart_cover_models.ltx` — 227529 B, 2026-11-05T09:33:37
@@ -81,12 +81,14 @@
 - `configs/scripts/zaton/smart/zat_sawmill.ltx` — 538 B, 2026-12-17T03:48:53
 - `configs/smart_cover.ltx` — 1795 B, 2026-11-05T09:33:37
 - `configs/system.ltx` — 110185 B, 2026-12-04T00:38:55 (in official patch)
-- `configs/text/eng/st_gw_squad_reports.xml` — 1765 B, 2026-12-23T01:54:23
+- `configs/text/eng/st_gw_squad_reports.xml` — 1877 B, 2026-12-27T14:34:12
 - `configs/text/eng/st_sim.xml` — 12705 B, 2026-12-18T22:19:06 (in official patch)
 - `configs/text/eng/ui_st_pda_flagger.xml` — 6894 B, 2026-11-03T22:33:46 (in official patch)
-- `configs/text/rus/st_gw_squad_reports.xml` — 2109 B, 2026-12-23T01:54:23
+- `configs/text/rus/st_gw_squad_reports.xml` — 2235 B, 2026-12-27T14:34:12
 - `configs/text/rus/st_sim.xml` — 15075 B, 2026-12-18T22:19:05 (in official patch)
 - `configs/text/rus/ui_st_pda_flagger.xml` — 7556 B, 2026-11-03T22:33:46 (in official patch)
+- `configs/ui/ui_mm_opt.xml` — 42170 B, 2026-12-27T14:03:27
+- `configs/ui/ui_mm_opt_16.xml` — 42170 B, 2026-12-27T14:03:27
 - `configs/weapons/AR/w_rpk.ltx` — 28927 B, 2026-12-26T23:22:53
 - `configs/weapons/SMG/w_kiparis_m2.ltx` — 22135 B, 2026-12-26T23:22:53 (in official patch)
 - `configs/weapons/SMG/w_storm.ltx` — 8535 B, 2026-12-26T23:22:53
@@ -112,7 +114,7 @@
 - `scripts/bind_monster.script` — 16389 B, 2026-11-29T03:06:17 (in official patch)
 - `scripts/bind_physic_object.script` — 6152 B, 2026-12-25T22:14:47
 - `scripts/bind_stalker.script` — 20855 B, 2026-12-27T00:05:01 (in official patch)
-- `scripts/bind_stalker_ext.script` — 13236 B, 2026-11-01T20:05:31 (in official patch)
+- `scripts/bind_stalker_ext.script` — 13243 B, 2026-12-27T14:18:50 (in official patch)
 - `scripts/dynamic_news_helper.script` — 16403 B, 2026-12-23T12:35:27 (in official patch)
 - `scripts/gm_actor_hunter.script` — 9038 B, 2026-12-24T23:21:21 (in official patch)
 - `scripts/gm_armament.script` — 15386 B, 2026-12-24T17:40:47 (in official patch)
@@ -136,7 +138,7 @@
 - `scripts/gw_squad_roster.script` — 1612 B, 2026-11-04T03:08:35
 - `scripts/gw_squad_tactics.script` — 111769 B, 2026-12-23T12:35:27
 - `scripts/gw_zombied.script` — 62771 B, 2026-12-27T00:05:02
-- `scripts/gw_zt_version.script` — 629 B, 2026-12-27T00:54:56
+- `scripts/gw_zt_version.script` — 964 B, 2026-12-27T14:34:12
 - `scripts/info_portions.script` — 4338 B, 2026-12-05T00:29:05
 - `scripts/jam.script` — 5111 B, 2026-12-05T00:28:40
 - `scripts/mask_hud.script` — 18497 B, 2026-12-05T00:28:40 (in official patch)
@@ -189,8 +191,11 @@
 - `scripts/trade_manager.script` — 11510 B, 2026-12-21T03:33:31 (in official patch)
 - `scripts/ui_debug_main.script` — 67388 B, 2026-12-06T23:48:28 (in official patch)
 - `scripts/ui_dyn_msg_box.script` — 10968 B, 2026-12-06T02:09:24 (in official patch)
-- `scripts/ui_main_menu.script` — 14220 B, 2026-12-23T01:54:23 (in official patch)
-- `scripts/ui_mm_faction_select.script` — 75098 B, 2026-10-31T20:47:45 (in official patch)
+- `scripts/ui_main_menu.script` — 14026 B, 2026-12-27T14:03:27 (in official patch)
+- `scripts/ui_mm_faction_select.script` — 75912 B, 2026-12-27T14:03:27 (in official patch)
+- `scripts/ui_mm_opt_gameplay.script` — 17569 B, 2026-12-27T14:18:50
+- `scripts/ui_mm_opt_interface.script` — 15221 B, 2026-12-27T14:03:27
+- `scripts/ui_mm_opt_main.script` — 35789 B, 2026-12-27T14:03:27 (in official patch)
 - `scripts/ui_pda_factions_tab.script` — 27887 B, 2026-12-06T02:09:39 (in official patch)
 - `scripts/ui_smart_capture_info.script` — 5858 B, 2026-11-19T01:21:54
 - `scripts/ui_smart_show_info.script` — 3907 B, 2026-11-19T01:21:54

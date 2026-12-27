@@ -67,6 +67,9 @@ INCLUDE_EXACT = {
     "configs/misc/armament/monolith.ltx",
     "configs/misc/armament/velhan.ltx",
     "configs/misc/armament/vgr.ltx",
+    # 1.0.5-patch1 options UI binding fixes (hud_draw moved to mm_opt_interface)
+    "configs/ui/ui_mm_opt.xml",
+    "configs/ui/ui_mm_opt_16.xml",
 }
 
 

@@ -4,6 +4,18 @@ All notable changes to **Global War — Тактика Зоны (Zone Tactics) f
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.0.5-patch1] - 2026-12-27
+
+Hotfix patch fixing the difficulty reset to «Опытный» (`gd_stalker`), cached Options menu / `axr_options.ltx` persistence bugs, `hardcore_ai_aim` key mismatch (with tuned radians preset), engine UI/config safety, and launcher settings bugs. Includes **rebuilt Windows x64 engine binaries** (`xrUICore.dll`, `xrEngine.dll`, `xrGame.dll`, `xrRender_R4.dll`, `xrRender_GL.dll`, `xrEngine.exe`, `Start-ZT.exe`).
+
+### Fixed
+- **Difficulty reset to «Опытный» (`gd_stalker`) on restart, save load, & level change (`ui_main_menu.script`, `ui_mm_faction_select.script`):** removed eager `faction_ui` construction in `main_menu:__init()`, removed `g_game_difficulty gd_stalker` in `OnButton_credits_clicked()`, and stopped `LoadDifficulty()`/`OnSelectDifficulty()` from executing `g_game_difficulty` (applied only in `OnStartGame()`).
+- **Cached Options menu, `axr_options.ltx` leakage, & `check_hud_draw` (`ui_mm_opt_main.script`, `ui_mm_opt_gameplay.script`, `ui_mm_opt_interface.script`, `ui_mm_opt.xml`, `ui_mm_opt_16.xml`):** marked 18 engine-backed rows `not_option = true`, moved `tab_interface:check_hud_draw` to `group="mm_opt_interface"`, refreshed generated `TAB_OPTION_GROUPS` on re-open, and updated backups on `OnBtnAccept()`.
+- **`hardcore_ai_aim` key mismatch & tuned radians preset (`bind_stalker_ext.script`, `ui_mm_opt_gameplay.script`):** reads `"enable_hardcore_ai_aim"`, aligned both scripts to `1.0 / 0.25 / 0.36 / 0.34` (off: `0.7854 / 0.19635 / 0.24 / 0.40`).
+- **Engine UI, `cfg_save`, & token validation (`UIListBox.cpp`, `UIComboBox.cpp`, `UISpinText.cpp`, `xr_ioc_cmd.{h,cpp}`, `xrRender_console.cpp`, `console_commands.cpp`):** `GetIdxByTAG()` returns `-1` on miss, `CUIComboBox` sets `TAG` and drops hardcoded `m_itoken_id = 1`, `CUISpinText` clears/clamps, atomic `cfg_save` (`MoveFileExA` on Windows / `rename` on POSIX) + separator-safe `.ltx` stripping, strict int/float parsing, `CCC_Token::IsValidArg()` guards.
+- **Launcher settings fixes (`launcher-src`):** preserved `zt_enabled`/`original_cop_path`, coherent `vid_window_mode` + `rs_fullscreen` (borderless preserved), `sync_run_params_from_ltx` on exit/startup, `bind_sec`-only keybinds & `.ltx` map keys, same-`WxH` max-Hz `reconcile_vid_modes`, custom `rs_fps_limit`, and local-version path guard in `Settings.svelte`.
+- **Version & badge (`gw_zt_version.script`, `configs/text/{rus,eng}/st_gw_squad_reports.xml`):** `1.0.5-patch1` (`Тактика Зоны 1.0.5 (Патч 1)` / `Zone Tactics 1.0.5 (Patch 1)`).
+
 ## [1.0.5] - 2026-12-27
 
 Includes **rebuilt Windows x64 engine binaries** (`xrCore.dll`, `xrEngine.dll`, `xrSound.dll`, `xrGame.dll`), eliminating the `l08_yantar` level-graph infinite-loop freeze/silent crash, secondary C++ crash/UB hazards, engine/Lua performance spikes & log spam, NPC door/dialog edge cases, combat AI bugs, and 25 broken trader/stash/weapon/scope/armament configs.
