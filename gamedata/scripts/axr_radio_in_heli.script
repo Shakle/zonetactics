@@ -1,0 +1,369 @@
+--[[
+	scheme_type: generic
+	author: Alundaio
+--]]
+--------------------------------------
+actid = 188116
+evaid = 188116
+--------------------------------------
+
+local function invalidate_radio_heli_cache(st)
+  if not st then
+    return
+  end
+
+  st.radio_heli_id = nil
+  st.radio_heli_valid_until = nil
+end
+
+local function get_radio_squad_snapshot(npc, st, tg)
+  if st.radio_squad_valid_until and tg < st.radio_squad_valid_until then
+    return st.radio_squad, st.radio_is_commander, st.radio_squad_story_id
+  end
+
+  local squad = get_object_squad(npc)
+  local is_commander = squad and squad:commander_id() == npc:id() or false
+  local squad_story_id = squad and get_object_story_id(squad.id) or nil
+
+  st.radio_squad = squad
+  st.radio_is_commander = is_commander
+  st.radio_squad_story_id = squad_story_id
+  st.radio_squad_valid_until = tg + 250
+
+  return squad, is_commander, squad_story_id
+end
+
+local function find_radio_heli_cached(npc, st, tg)
+  if st.radio_heli_id and st.radio_heli_valid_until and tg < st.radio_heli_valid_until then
+    local heli_data = se_heli.se_helicopters[st.radio_heli_id]
+    if heli_data and heli_data.help_id == nil and heli_data.community == character_community(npc) then
+      return st.radio_heli_id
+    end
+    invalidate_radio_heli_cache(st)
+  end
+
+  local comm = character_community(npc)
+  for id, o in pairs(db.heli) do
+    local heli_data = se_heli.se_helicopters[id]
+    if heli_data and heli_data.help_id == nil and heli_data.community == comm then
+      st.radio_heli_id = id
+      st.radio_heli_valid_until = tg + 250
+      return id
+    end
+  end
+
+  invalidate_radio_heli_cache(st)
+  return nil
+end
+
+local function validate(npc, vid)
+  if (vid and vid < MAX_U32_TYPE_SIZE and npc:accessible(vid) and vid ~= npc:level_vertex_id()) then
+    return db.used_level_vertex_ids[vid] == nil or db.used_level_vertex_ids[vid] == npc:id()
+  end
+  return false
+end
+
+local function lmove(npc, vid, st)
+  if (vid == nil or vid >= MAX_U32_TYPE_SIZE) then
+    return
+  end
+
+  if (db.used_level_vertex_ids[vid] == npc:id()) then
+    npc:set_dest_level_vertex_id(vid)
+    return vid
+  end
+
+  if (st.vid) then
+    db.used_level_vertex_ids[st.vid] = nil
+  end
+
+  if not (npc:accessible(vid)) then
+    local vtemp = vector()
+    vid, vtemp = npc:accessible_nearest(vid and utils.level_vertex_position(vid) or npc:position(), vtemp)
+  end
+
+  db.used_level_vertex_ids[vid] = npc:id()
+  st.vid = vid
+
+  npc:set_dest_level_vertex_id(vid)
+  return vid
+end
+
+local function lmove_ns(npc, vid, st)
+  if (vid == nil or vid >= MAX_U32_TYPE_SIZE) then
+    return
+  end
+
+  if (db.used_level_vertex_ids[vid] == npc:id()) then
+    npc:set_dest_level_vertex_id(vid)
+    return vid
+  end
+
+  if (st.vid) then
+    db.used_level_vertex_ids[st.vid] = nil
+  end
+
+  if not (npc:accessible(vid)) then
+    local vtemp = vector()
+    vid, vtemp = npc:accessible_nearest(vid and utils.level_vertex_position(vid) or npc:position(), vtemp)
+  end
+
+  st.vid = vid
+
+  npc:set_dest_level_vertex_id(vid)
+  return vid
+end
+-----------------------------------------------------------------------------------------
+--								EVALUATOR RADIO IN HELI
+-----------------------------------------------------------------------------------------
+class "evaluator_radio_in_heli"(property_evaluator)
+function evaluator_radio_in_heli:__init(npc, name, storage)
+  super(nil, name)
+  self.st = storage
+end
+
+function evaluator_radio_in_heli:evaluate()
+  --alun_utils.debug_write("eva_radio_in_heli")
+  local npc = self.object
+  local tg = time_global()
+  local e_st = self.st
+  -- flat-cache без создания таблиц
+  if e_st.eval_expire and tg < e_st.eval_expire then
+    return e_st.eval_result
+  end
+  local function set_cache(val)
+    e_st.eval_result = val
+    e_st.eval_expire = tg + 500
+    return val
+  end
+
+  if not (npc:alive()) then
+    return set_cache(false)
+  end
+
+  if (is_empty(db.heli)) then
+    return set_cache(false)
+  end
+
+  if (IsWounded(npc)) then
+    return set_cache(false)
+  end
+
+  local st = db.storage[npc:id()]
+  if (st) and (st.help_wounded and st.help_wounded.selected_id ~= nil or st.active_scheme == "camper") then
+    return set_cache(false)
+  end
+
+  if not (utils.is_day()) then
+    return set_cache(false)
+  end
+
+  local squad, is_commander, squad_story_id = get_radio_squad_snapshot(npc, self.st, tg)
+  if not (squad) then
+    return set_cache(false)
+  end
+
+  if not is_commander then
+    return set_cache(false)
+  end
+
+  if squad_story_id then
+    return set_cache(false)
+  end
+
+  if (get_object_story_id(npc:id())) then
+    return set_cache(false)
+  end
+
+  local be = npc:best_enemy()
+  if not (be) then
+    return set_cache(false)
+  end
+
+  if (xr_conditions.surge_started()) then
+    -- (eval_cache replaced by flat fields)
+    return set_cache(false)
+  end
+
+  local result = find_radio_heli_cached(npc, self.st, tg) ~= nil
+  return set_cache(result)
+end
+
+-----------------------------------------------------------------------------------------
+--								ACTION RADIO IN HELI
+-----------------------------------------------------------------------------------------
+class "action_radio_in_heli"(action_base)
+function action_radio_in_heli:__init(npc, name, storage)
+  super(nil, name)
+  self.st = storage
+end
+function action_radio_in_heli:initialize()
+  action_base.initialize(self)
+  local npc = self.object
+  npc:set_desired_position()
+  npc:set_desired_direction()
+end
+
+function action_radio_in_heli:try_go_cover(npc, ene_pos)
+  --alun_utils.debug_write(strformat("action_radio_in_heli:try_go_cover"))
+  local pos = npc:position()
+  local vid = alun_utils.find_close_cover(npc, pos, ene_pos, 1)
+  if (validate(npc, vid)) then
+    return lmove(npc, vid, self.st)
+  end
+end
+
+function action_radio_in_heli:execute()
+  action_base.execute(self)
+
+  --alun_utils.debug_write("act_radio_in_heli")
+
+  local npc = self.object
+  local tg = time_global()
+  local be = npc:best_enemy()
+  if not (be) then
+    return
+  end
+
+  local heli_id = find_radio_heli_cached(npc, self.st, tg)
+  if not heli_id then
+    return
+  end
+
+  -- ensure and enforce path type
+  if (npc:path_type() ~= game_object.level_path) then
+    npc:set_path_type(game_object.level_path)
+  end
+
+  if (self.st.vid == nil) then
+    self:try_go_cover(npc, be:position())
+  end
+
+  if
+    (self.st.vid == nil or npc:level_vertex_id() == self.st.vid or
+      npc:position():distance_to_sqr(utils.level_vertex_position(self.st.vid)) <= 3)
+   then
+    self.st.state = not self.st.state and random_choice("guard_rac", "hide_rac") or self.st.state
+    state_mgr.set_state(npc, self.st.state)
+
+    local squad = get_radio_squad_snapshot(npc, self.st, tg)
+    if (squad) then
+      xr_sound.set_sound_play(npc:id(), "backup")
+
+      heli_alife.force_target_destination(heli_id, squad.id)
+
+      if (xr_combat_ignore.fighting_with_actor_npcs[npc:id()]) then
+        utils.save_var(db.actor, "heli_enemy_flag", true)
+      end
+
+      local function set_heli_flag(obj)
+        if (db.storage[obj:id()]) then
+          db.storage[obj:id()].heli_enemy_flag = true
+        end
+      end
+
+      if (be:id() ~= 0) then
+        alun_utils.execute_script_on_squad(be, set_heli_flag)
+      end
+
+      if not (self.st.dont_spam) then
+        if
+          (dynamic_news_manager and axr_main.config:r_value("mm_options", "enable_dynamic_news", 1) and
+            (math.random(1, 100) / 100) < 0.5)
+         then
+          dynamic_news_manager.get_dynamic_news():RadioInHeli(npc, be)
+        end
+
+        self.st.dont_spam = true
+      end
+    end
+  else
+    self.st.vid = utils.send_to_nearest_accessible_vertex(npc, self.st.vid)
+  end
+end
+
+function action_radio_in_heli:finalize()
+  action_base.finalize(self)
+  invalidate_radio_heli_cache(self.st)
+  self.st.radio_squad = nil
+  self.st.radio_is_commander = nil
+  self.st.radio_squad_story_id = nil
+  self.st.radio_squad_valid_until = nil
+  self.st.eval_cache = nil
+end
+
+---------------------------------------------------------
+---------------------- binder ---------------------------
+function setup_generic_scheme(npc, ini, scheme, section, stype, temp)
+  local st = xr_logic.assign_storage_and_bind(npc, ini, "radio_in_heli", section, temp)
+end
+
+function add_to_binder(npc, ini, scheme, section, storage, temp)
+  local manager = npc:motivation_action_manager()
+
+  if (not npc:alive()) or (npc:character_community() == "zombied" or npc:section() == "actor_visual_stalker") then
+    --temp.needs_configured = false
+    manager:add_evaluator(evaid, property_evaluator_const(false))
+  else
+    manager:add_evaluator(evaid, evaluator_radio_in_heli(npc, "eva_radio_in_heli", storage))
+  end
+
+  temp.action = action_radio_in_heli(npc, "act_radio_in_heli", storage)
+
+  temp.action:add_precondition(world_property(stalker_ids.property_alive, true))
+  temp.action:add_precondition(world_property(stalker_ids.property_danger, false))
+  temp.action:add_precondition(world_property(stalker_ids.property_anomaly, false))
+  temp.action:add_precondition(world_property(evaid, true))
+
+  temp.action:add_effect(world_property(evaid, false))
+
+  manager:add_action(actid, temp.action)
+end
+
+function configure_actions(npc, ini, scheme, section, stype, temp)
+  --temp.action:add_precondition(world_property(xr_evaluators_id.state_mgr + 1,true))
+  temp.action:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base, false))
+  temp.action:add_precondition(world_property(xr_evaluators_id.wounded_exist, false))
+
+  --[[
+	if (_G.schemes["rx_ff"]) then 
+		temp.action:add_precondition(world_property(rx_ff.evaid,false))
+	end
+	--]]
+  if (_G.schemes["gl"]) then
+    temp.action:add_precondition(world_property(rx_gl.evid_gl_reload, false))
+  end
+
+  --[[
+	if (_G.schemes["facer"]) then
+		temp.action:add_precondition(world_property(xrs_facer.evid_facer,false))
+		temp.action:add_precondition(world_property(xrs_facer.evid_steal_up_facer,false))
+	end
+	--]]
+  local manager = npc:motivation_action_manager()
+  local action
+  local p = {
+    stalker_ids.action_combat_planner,
+    --xr_actions_id.state_mgr + 1,
+    xr_actions_id.state_mgr + 2,
+    xr_actions_id.alife
+  }
+
+  for i = 1, #p do
+    action = manager:action(p[i])
+    if (action) then
+      action:add_precondition(world_property(evaid, false))
+    end
+  end
+end
+
+function disable_generic_scheme(npc, scheme, stype)
+  local st = db.storage[npc:id()][scheme]
+  if st then
+    st.enabled = false
+  end
+end
+
+function npc_add_precondition(action)
+  action:add_precondition(world_property(evaid, false))
+end
