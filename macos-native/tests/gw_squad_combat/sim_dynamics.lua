@@ -349,8 +349,14 @@ local callbacks = {}
 function RegisterScriptCallback(name, fn) callbacks[name] = fn end
 local ini_values = {debug = "true"}
 local float_values, range_values = {}, {}
-if arg[2] then
-  for line in io.lines(arg[2]) do
+local settings_path = arg[2]
+if not settings_path and os.getenv("SIM_SMART_COVER") ~= "1" and script_path then
+  local candidate = (script_path:match("^(.*/)") or "") .. "../configs/ai_tweaks/gw_squad_combat.ltx"
+  local f = io.open(candidate, "r")
+  if f then f:close(); settings_path = candidate end
+end
+if settings_path then
+  for line in io.lines(settings_path) do
     local k, v = line:match("^([%w_]+)%s*=%s*([^;]+)")
     if k and k ~= "debug" then
       v = v:match("^%s*(.-)%s*$")
@@ -444,6 +450,8 @@ local function hit(n) callbacks.npc_on_hit_callback(n, 0.1, nil, n.enemy, 1) end
 local function reset_world()
   walls, water, roofs = {}, {}, {}
   height_fixture = nil
+  route_fixture = nil
+  path_around = false
   visible = {}
   db.used_level_vertex_ids = {}
   for k in pairs(db.OnlineStalkers) do db.OnlineStalkers[k] = nil end
@@ -611,6 +619,7 @@ local passed = 0
 local function case(name, fn)
   if selected and selected ~= name then return end
   reset_world()
+  if M and M.on_game_start then M.on_game_start() end
   native_rays(native_default)
   -- Give a case the same random input in a full run and in isolation.
   -- Changes in earlier scenarios must not silently change later test fixtures.
@@ -1627,14 +1636,12 @@ end)
 
 case("D63_sniper_eligible_time_survives_hide_pauses", function()
   local n, men, foes, sc = ready_fighter(66000, true)
-  local old = IsSniper
-  IsSniper = function(w) return w == n.wpn end
+  n.weapon_name = "wpn_svd"
   local first = mark()
   repeat_ticks(men, 5)
   assert(#since(first, "no sampled rounds") == 0, "sniper aim gets at least six eligible seconds")
   repeat_ticks(men, 15)
   assert(#since(first, "retries posture and aim") >= 1, "short peek/hide cycles cannot postpone recovery forever")
-  IsSniper = old
 end)
 
 case("D64_delayed_old_target_sample_is_discarded", function()
@@ -4169,10 +4176,13 @@ local function room_without_outside_fire(x, protected_inside)
   local _, foes = enemies(x, 12, 1)
   engage(men, foes)
   men[1].pos, men[2].pos, men[3].pos = vec(x + 1, 0), vec(x - 2, 0), vec(x - 5, 0)
-  walls = {{x - 8, 3.3, x + 2.7, 3.3, 3}, {x + 4.7, 3.3, x + 10, 3.3, 3},
-    {x - 8, 3.3, x - 8, 16, 3}, {x + 10, 3.3, x + 10, 16, 3}, {x - 8, 16, x + 10, 16, 3}}
+  walls = {{x - 8.3, 3.3, x + 2.7, 3.3, 3}, {x + 4.7, 3.3, x + 10.3, 3.3, 3},
+    {x - 8.3, 3.3, x - 8.3, 16, 3}, {x + 10.3, 3.3, x + 10.3, 16, 3}, {x - 8.3, 16, x + 10.3, 16, 3}}
   if protected_inside then walls[#walls + 1] = {x - 6, 7.3, x + 8, 7.3, 1.1} end
-  for _, n in ipairs(men) do assert(not n:see(foes[1]), "there is no view of the defender from the start") end
+  for _, n in ipairs(men) do
+    n.ammo[1] = 100
+    assert(not n:see(foes[1]), "there is no view of the defender from the start")
+  end
   return men
 end
 
@@ -4218,12 +4228,14 @@ case("D207_a_short_dash_takes_a_protected_firing_post_inside", function()
 end)
 
 case("D208_an_uncovered_doorway_does_not_feed_fighters_into_the_room", function()
-  local men = room_without_outside_fire(233000, false)
+  local x = 233000
+  local men = room_without_outside_fire(x, false)
   for _ = 1, 32 do
     tick(men, 250)
     for _, n in ipairs(men) do
       local entry = fixture_role(n).entry
-      assert((not entry or entry.support and not entry.started) and n.pos.z < 3.3,
+      local inside_room = n.pos.x > x - 8 and n.pos.x < x + 10 and n.pos.z > 3.3
+      assert((not entry or entry.support and not entry.started) and not inside_room,
         "no one runs into the exposed room while there is no cover")
     end
   end

@@ -1991,6 +1991,264 @@ def _load_assertions(raw: str | None) -> dict | None:
     return json.loads(Path(raw_s).read_text(encoding='utf-8'))
 
 
+def analyze_doors(jsonl_path: Path, summary: dict | None = None,
+                  console_log: dict | None = None, assertions: dict | None = None) -> dict:
+    """Analyze native-door-qa.jsonl telemetry for open/close/oscillation/transit/firefight metrics."""
+    events: list[dict] = []
+    issues: list[str] = []
+    with jsonl_path.open(encoding='utf-8') as f:
+        for idx, line in enumerate(f, 1):
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                events.append(json.loads(s))
+            except ValueError as exc:
+                issues.append(f'line {idx}: {exc}')
+
+    door_events = [e for e in events if e.get('event') in (
+        'door_open', 'door_close', 'door_close_action', 'door_use_callback',
+        'door_guard_block', 'door_hit', 'door_state_change',
+        'door_fastcall_open_done', 'door_fastcall_close_done',
+    )]
+    transitions: list[dict] = []
+    door_last_state: dict[int, bool | None] = {}
+    door_last_toggle_t: dict[int, list[tuple[int, str]]] = {}
+    oscillations: list[dict] = []
+    guard_blocks = 0
+    door_hits = 0
+    actor_uses = 0
+    closed_before_first_open: dict[int, bool] = {}
+
+    for e in events:
+        ev = e.get('event')
+        did = e.get('door_id')
+        t = e.get('t_ms') or 0
+        if ev == 'door_guard_block':
+            guard_blocks += 1
+        elif ev == 'door_hit':
+            door_hits += 1
+        elif ev == 'door_use_callback' and e.get('is_actor'):
+            actor_uses += 1
+        elif ev == 'door_state_change' and isinstance(did, int):
+            fr = e.get('from_closed')
+            to = e.get('to_closed')
+            if fr is not None and to is not None and fr != to:
+                kind = 'open' if (fr is True and to is False) else 'close'
+                transitions.append({
+                    't_ms': t, 'door_id': did, 'name': e.get('name'),
+                    'from_closed': fr, 'to_closed': to, 'kind': kind,
+                    'angle_rad': e.get('angle_rad'),
+                    'ignore_dynamics': e.get('ignore_dynamics'),
+                })
+                hist = door_last_toggle_t.setdefault(did, [])
+                hist.append((t, kind))
+                # Oscillation = open->close->open or close->open->close within 10s
+                if len(hist) >= 3 and (hist[-1][0] - hist[-3][0]) <= 10000:
+                    if hist[-3][1] == hist[-1][1] and hist[-2][1] != hist[-1][1]:
+                        oscillations.append({
+                            'door_id': did, 'name': e.get('name'),
+                            't_start_ms': hist[-3][0], 't_end_ms': hist[-1][0],
+                            'pattern': f'{hist[-3][1]}->{hist[-2][1]}->{hist[-1][1]}',
+                        })
+            door_last_state[did] = to
+        elif ev == 'door_selected':
+            for d in e.get('doors') or []:
+                if isinstance(d.get('door_id'), int):
+                    closed_before_first_open[d['door_id']] = d.get('st_closed')
+
+    # Transit & dwell tracking per NPC
+    samples = [e for e in events if e.get('event') == 'sample']
+    npc_zones: dict[int, list[tuple[int, str, float | None, dict | None, bool]]] = {}
+    npc_targets: dict[int, str | None] = {}
+    npc_sides: dict[int, str | None] = {}
+    last_all_clear_t: int | None = None
+    final_door_closed: dict[int, bool | None] = {}
+    max_ignore_dyn_stuck_ms = 0
+    ig_dyn_since: dict[int, int] = {}
+
+    for s in samples:
+        t = s.get('t_ms') or 0
+        any_near = False
+        for d in s.get('doors') or []:
+            did = d.get('door_id')
+            if isinstance(did, int):
+                final_door_closed[did] = d.get('st_closed')
+                if d.get('ignore_dynamics') is True:
+                    if did not in ig_dyn_since:
+                        ig_dyn_since[did] = t
+                    else:
+                        max_ignore_dyn_stuck_ms = max(max_ignore_dyn_stuck_ms, t - ig_dyn_since[did])
+                else:
+                    ig_dyn_since.pop(did, None)
+        for n in s.get('npcs') or []:
+            nid = n.get('id')
+            if not isinstance(nid, int):
+                continue
+            npc_targets[nid] = n.get('target_side')
+            npc_sides[nid] = n.get('side')
+            dd = n.get('dist_to_door')
+            if n.get('alive') and isinstance(dd, (int, float)) and dd <= 4.5:
+                any_near = True
+            npc_zones.setdefault(nid, []).append((t, n.get('zone', 'unknown'), dd, n.get('pos'), bool(n.get('alive'))))
+        if not any_near and last_all_clear_t is None and samples and t > (samples[0].get('t_ms') or 0) + 5000:
+            last_all_clear_t = t
+        elif any_near:
+            last_all_clear_t = None
+
+    completed = 0
+    total_directed = 0
+    max_dwell_ms = 0
+    stuck_npcs: list[int] = []
+    for nid, track in npc_zones.items():
+        tgt = npc_targets.get(nid)
+        if tgt in ('A', 'B'):
+            total_directed += 1
+            if any(z == tgt for _, z, _, _, _ in track):
+                completed += 1
+        # Compute continuous threshold dwell
+        dw_start = None
+        for t, z, dd, _, alive in track:
+            if not alive:
+                dw_start = None
+                continue
+            if z == 'threshold':
+                if dw_start is None:
+                    dw_start = t
+                else:
+                    max_dwell_ms = max(max_dwell_ms, t - dw_start)
+            else:
+                dw_start = None
+        # Detect stuck near door: alive, not at target, moved < 0.8m over >= 4s while within 4.5m of door
+        win_start = None
+        for t, z, dd, pos, alive in track:
+            if not alive or not pos or not isinstance(dd, (int, float)) or dd > 4.5 or (tgt and z == tgt):
+                win_start = None
+                continue
+            if win_start is None:
+                win_start = (t, pos)
+            else:
+                dt = t - win_start[0]
+                disp = math.hypot(pos['x'] - win_start[1]['x'], pos['z'] - win_start[1]['z'])
+                if disp >= 0.8:
+                    win_start = (t, pos)
+                elif dt >= 4000:
+                    stuck_npcs.append(nid)
+                    break
+
+    stats = (summary or {}).get('stats') or {}
+    shots_fired = stats.get('shots_fired', 0)
+    shots_closed = stats.get('shots_into_closed_door', 0)
+    opp_hits = stats.get('opponent_hits', 0)
+    same_hits = stats.get('same_side_hits', 0)
+    lua_errors = (console_log or {}).get('lua_errors', {}).get('count', stats.get('lua_errors', 0))
+    completion_ratio = (completed / total_directed) if total_directed > 0 else None
+    clean_close_after_clear = None
+    if last_all_clear_t is not None and final_door_closed:
+        clean_close_after_clear = all(v is True for v in final_door_closed.values() if v is not None)
+
+    metrics = {
+        'total_directed_npcs': total_directed,
+        'completed_npcs': completed,
+        'completion_ratio': round(completion_ratio, 3) if completion_ratio is not None else None,
+        'max_threshold_dwell_ms': max_dwell_ms,
+        'stuck_at_door_npcs': len(stuck_npcs),
+        'stuck_npc_ids': stuck_npcs,
+        'door_opens': stats.get('opens', 0),
+        'door_closes': stats.get('closes', 0),
+        'state_transitions': len(transitions),
+        'oscillations': len(oscillations),
+        'guard_blocks': guard_blocks,
+        'door_hits': door_hits,
+        'actor_uses': actor_uses,
+        'max_ignore_dynamics_ms': max_ignore_dyn_stuck_ms,
+        'clean_close_after_clear': clean_close_after_clear,
+        'shots_fired': shots_fired,
+        'shots_into_closed_door': shots_closed,
+        'opponent_hits': opp_hits,
+        'same_side_hits': same_hits,
+        'lua_errors': lua_errors,
+    }
+
+    checks: list[dict] = []
+    if assertions and summary is not None and summary.get('verdict') == 'EXERCISED':
+        if 'min_completion_ratio' in assertions:
+            exp = assertions['min_completion_ratio']
+            ok_c = completion_ratio is not None and completion_ratio >= exp
+            checks.append({'name': 'min_completion_ratio', 'actual': metrics['completion_ratio'], 'expected': f'>= {exp}', 'passed': ok_c})
+        if 'max_stuck_at_door_npcs' in assertions:
+            exp = assertions['max_stuck_at_door_npcs']
+            checks.append({'name': 'max_stuck_at_door_npcs', 'actual': len(stuck_npcs), 'expected': f'<= {exp}', 'passed': len(stuck_npcs) <= exp})
+        if 'max_oscillations' in assertions:
+            exp = assertions['max_oscillations']
+            checks.append({'name': 'max_oscillations', 'actual': len(oscillations), 'expected': f'<= {exp}', 'passed': len(oscillations) <= exp})
+        if 'forbid_door_open' in assertions and assertions['forbid_door_open']:
+            npc_opens = sum(1 for tr in transitions if tr['kind'] == 'open')
+            checks.append({'name': 'forbid_door_open', 'actual': npc_opens, 'expected': '== 0', 'passed': npc_opens == 0})
+        if 'min_opponent_hits' in assertions:
+            exp = assertions['min_opponent_hits']
+            checks.append({'name': 'min_opponent_hits', 'actual': opp_hits, 'expected': f'>= {exp}', 'passed': opp_hits >= exp})
+        if 'max_same_side_hits' in assertions:
+            exp = assertions['max_same_side_hits']
+            checks.append({'name': 'max_same_side_hits', 'actual': same_hits, 'expected': f'<= {exp}', 'passed': same_hits <= exp})
+        if 'max_lua_errors' in assertions:
+            exp = assertions['max_lua_errors']
+            checks.append({'name': 'max_lua_errors', 'actual': lua_errors, 'expected': f'<= {exp}', 'passed': (lua_errors or 0) <= exp})
+
+    verdict = (summary or {}).get('verdict') or ('ERROR' if summary is None else ('EXERCISED' if samples else 'INCONCLUSIVE'))
+    behavior = 'PASS' if (verdict == 'EXERCISED' and checks and all(c['passed'] for c in checks)) else ('FAIL' if (verdict == 'EXERCISED' and checks) else verdict)
+    return {
+        'run_id': (summary or {}).get('run_id'),
+        'scene': (summary or {}).get('scene'),
+        'level_name': (summary or {}).get('level_name'),
+        'test_kind': (summary or {}).get('test_kind'),
+        'verdict': verdict,
+        'behavior_verdict': behavior,
+        'metrics': metrics,
+        'transitions': transitions,
+        'oscillations': oscillations,
+        'actor_use_checks': (summary or {}).get('actor_use_checks', []),
+        'assertion_checks': checks,
+        'issues': issues,
+        'tracked_doors': (summary or {}).get('tracked_doors', []),
+        'door_center': (summary or {}).get('door_center'),
+        'side_a_vertex': (summary or {}).get('side_a_vertex'),
+        'side_b_vertex': (summary or {}).get('side_b_vertex'),
+    }
+
+
+def markdown_doors(report: dict) -> str:
+    m = report.get('metrics') or {}
+    lines = [
+        f"# Door QA Report: {report.get('scene') or report.get('run_id')}",
+        '',
+        f"- Level: `{report.get('level_name')}` | Kind: `{report.get('test_kind')}` | Verdict: `{report.get('verdict')}` / `{report.get('behavior_verdict')}`",
+        f"- Tracked doors: `{report.get('tracked_doors')}` | Center: `{report.get('door_center')}`",
+        f"- Vertices: side_a=`{report.get('side_a_vertex')}` side_b=`{report.get('side_b_vertex')}`",
+        '',
+        '## Metrics',
+        '| Metric | Value |',
+        '| --- | ---: |',
+    ]
+    for k, v in m.items():
+        if k == 'stuck_npc_ids':
+            continue
+        lines.append(f'| {k} | {v} |')
+    lines += ['', '## Assertions']
+    for c in report.get('assertion_checks') or []:
+        mark = 'PASS' if c['passed'] else 'FAIL'
+        lines.append(f"- [{mark}] `{c['name']}`: actual={c['actual']} (expected {c['expected']})")
+    if report.get('oscillations'):
+        lines += ['', '## Oscillations']
+        for o in report['oscillations'][:20]:
+            lines.append(f"- door `{o['door_id']}` ({o.get('name')}): `{o['pattern']}` {o['t_start_ms']}->{o['t_end_ms']}ms")
+    if report.get('transitions'):
+        lines += ['', f"## Door State Transitions ({len(report['transitions'])})"]
+        for tr in report['transitions'][:30]:
+            lines.append(f"- t={tr['t_ms']}ms door `{tr['door_id']}` ({tr.get('name')}): `{tr['kind']}` angle={tr.get('angle_rad')} ig_dyn={tr.get('ignore_dynamics')}")
+    return '\n'.join(lines) + '\n'
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('input', nargs='?', type=Path, help='native-battle.jsonl')

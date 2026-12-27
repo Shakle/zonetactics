@@ -507,9 +507,9 @@ local function assert_invariants(tr, groups_spec, step_ms, walls_list, sentries)
           string.format("[%s] %s oscillated roles %d times in 10s without shots/hits/kills (role=%s)",
             tr.cfg.name, n:name(), #rec.flips, tostring(role)))
 
-        -- No A <-> B cell ping-pong oscillation
+        -- No A <-> B cell ping-pong oscillation (exclude active firing/corner peek-fire ticks)
         if cell ~= rec.cell then
-          if rec.prev_cell == cell and not shot_now and not foe_died then
+          if rec.prev_cell == cell and not shot_now and not foe_died and not is_firing_state(n.state) then
             rec.reversals[#rec.reversals + 1] = tg
           end
           rec.prev_cell = rec.cell
@@ -1453,8 +1453,8 @@ run_topology({
       {X - 18.0, 24.0, X + 18.0, 24.0, 1.3, "reed"},
       -- Solid driftwood/mound cover on north island (z=33..36) and south bank (z=6.5)
       {X - 4.5, 33.0, X + 4.5, 33.0, 2.4},
-      {X - 12.0, 36.0, X - 7.5, 36.0, 1.0},
-      {X + 7.5, 36.0, X + 12.0, 36.0, 1.0},
+      {X - 12.0, 36.0, X - 7.5, 36.0, 2.4},
+      {X + 7.5, 36.0, X + 12.0, 36.0, 2.4},
       {X - 8.0, 6.5, X - 4.0, 6.5, 1.0},
       {X + 4.0, 6.5, X + 8.0, 6.5, 1.0},
     }

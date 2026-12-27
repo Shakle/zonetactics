@@ -24,6 +24,7 @@ PROBE = LUA_DIR / 'zz_native_battle_qa.script'
 SETUP = LUA_DIR / 'zz_native_battle_qa_setup.script'
 OBSERVER = LUA_DIR / 'zz_native_battle_qa_observer.script'
 TRANSFER = LUA_DIR / 'zz_native_battle_qa_transfer.script'
+DOOR_PROBE = LUA_DIR / 'zz_native_door_qa.script'
 SCENARIOS_FILE = HERE / 'scenarios.json'
 PREPARE_RESOURCES_PATH = HERE.parent / 'prepare-resources.py'
 
@@ -37,17 +38,19 @@ QA_SAVE = 'qa_input'
 SCENE_SAVE = 'qa_scene'
 SAVE_EXTENSIONS = ('.scop', '.scoc')
 TRANSFER_SCENARIO = 'prepare-scene-save'
+DOOR_SCENARIO = 'door-qa'
 DESTINATION_LEVELS = (
     'l02_garbage', 'l04_darkvalley', 'k01_darkscape', 'predban',
     'k00_marsh', 'jupiter_underground', 'l05_bar',
     'k02_trucks_cemetery', 'l10_limansk', 'l03u_agr_underground',
+    'pripyat', 'jupiter', 'zaton', 'l08_yantar',
 )
 PREPARED_SCENARIOS = ('prepared-group-assault', 'prepared-defense')
 SCENARIOS = (
     'preflight', 'invisible-preflight', 'existing-skirmish', 'new-order-skirmish',
     'group-assault', *PREPARED_SCENARIOS, 'staged-skirmish', 'orders-lifecycle',
     'pda-ops', 'pda-combat-ops', 'pda-saveload-ops', 'alife-transition-ops', 'micro-episodes',
-    TRANSFER_SCENARIO,
+    DOOR_SCENARIO, TRANSFER_SCENARIO,
 )
 _LUA_IDENT_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 _RUN_ID_RE = re.compile(r'^[0-9]{8}T[0-9]{6}\.[0-9]{6}Z-[0-9]{2}-[0-9a-f]{8}$')
@@ -140,6 +143,8 @@ def to_lua(value) -> str:
 def probe_scripts(probe: Path, scenario: str) -> dict[str, Path]:
     if scenario == TRANSFER_SCENARIO:
         return {TRANSFER.name: TRANSFER}
+    if scenario == DOOR_SCENARIO:
+        return {DOOR_PROBE.name: DOOR_PROBE}
     return {probe.name: probe, SETUP.name: SETUP, OBSERVER.name: OBSERVER}
 
 
@@ -780,6 +785,48 @@ def run_attempt(
         okay = bool(not boot1_failed and not timed_out and exit_code == 0 and unchanged and summary and
                     (summary['verdict'] == 'EXERCISED' or
                      scenario == 'preflight' and summary['verdict'] == 'INCONCLUSIVE' and summary.get('reason') == 'preflight_completed'))
+
+        if scenario == DOOR_SCENARIO:
+            try:
+                sys.path.insert(0, str(HERE))
+                import analyze as analyzer
+                door_jsonl = qa / 'native-door-qa.jsonl'
+                console_paths = [p for p in (qa / 'console.log',) if p.is_file()]
+                clog = analyzer.parse_console_log(console_paths or None)
+                if door_jsonl.is_file():
+                    door_rep = analyzer.analyze_doors(door_jsonl, summary=summary, console_log=clog, assertions=assertions)
+                    (qa / 'report.json').write_text(
+                        json.dumps(door_rep, indent=2, ensure_ascii=False, allow_nan=False) + '\n', encoding='utf-8'
+                    )
+                    (qa / 'report.md').write_text(analyzer.markdown_doors(door_rep), encoding='utf-8')
+                    result['analysis_verdict'] = door_rep.get('verdict')
+                    result['behavior_verdict'] = door_rep.get('behavior_verdict')
+                    result['assertion_checks'] = door_rep.get('assertion_checks')
+                    result['door_metrics'] = door_rep.get('metrics')
+                    result['lua_errors'] = (clog.get('lua_errors') or {}).get('count') if clog else None
+                    okay = okay and door_rep.get('verdict') == 'EXERCISED'
+                elif summary is not None:
+                    result['analysis_error'] = 'missing native-door-qa.jsonl'
+            except (OSError, ValueError, ImportError, AttributeError) as exc:
+                result['analysis_error'] = str(exc)
+                okay = False
+            result.update(
+                summary=summary, summary_error=summary_error, demo_files=demo_files,
+                result='completed' if okay else 'inconclusive_or_failed',
+            )
+            video_info = _encode_video_and_clean(qa, video_fps, video_out)
+            if video_info is not None:
+                result['video'] = video_info
+            if checkpoint is not None:
+                result.update(checkpoint=checkpoint.root.name, checkpoint_level=checkpoint.level)
+            write_json(qa / 'launcher-result.json', result)
+            desc = f"{summary['verdict']} ({summary.get('reason', '')})" if summary else 'no valid native summary'
+            if result.get('behavior_verdict'):
+                desc += f" [behavior={result['behavior_verdict']}]"
+            if 'analysis_error' in result:
+                desc += f", door analysis failed: {result['analysis_error']}"
+            print(f"{qa}: {'completed' if okay else 'failed/inconclusive'}: {desc}")
+            return okay
 
         # Run independent telemetry & behavioral assertion analysis on every battle/orders run.
         try:

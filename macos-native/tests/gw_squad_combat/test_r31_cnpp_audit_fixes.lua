@@ -1501,7 +1501,7 @@ case("R31_8_doors_and_climable_box_c", function()
   binder.st = m_env.db.storage[3001]
   binder.opened_doors = {}
   -- Near lane with empty opened_doors: runs try_to_open_door, skips try_to_close_door
-  binder.__npc_doors_interval, binder.__npc_doors_next = 500, 0
+  binder.__npc_doors_interval, binder.__npc_doors_next = 250, 0
   binder.__npc_medium_interval, binder.__npc_medium_next = 800, 0
   binder.__npc_slow_interval, binder.__npc_slow_next = 1000, 0
   binder.__npc_switch_interval, binder.__npc_switch_next = 800, 0

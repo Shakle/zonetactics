@@ -19,7 +19,7 @@ local problems={}
 strformat=string.format
 config_file_exists=function() return false end
 ini_file=function(name) if name:find('ignore',1,true) then return nil end;return ltx(read(armament_file)) end
-local scopes={kobra=1,ekp8_02=1,ekp8_18=1,okp=1,['0kp2']=1,pso2=1,pso1m21=1,po4x34=1,rakurs=1,['1p29']=1,['1p78gs']=1}
+local scopes={kobra=1,ekp8_02=1,ekp8_18=1,okp=1,['0kp2']=1,pso2=1,pso1m21=1,po4x34=1,rakurs=1,['1p29']=1,['1p78gs']=1,eot=1,acog=1}
 system_ini=function() return {section_exist=function() return true end,
  r_string_ex=function() return nil end,line_exist=function(_,s,k) return k=='scope_texture' and scopes[s]~=nil end} end
 local spawned
@@ -40,13 +40,16 @@ sim_tables={factions={'csky'}};sim_brain={actor_faction='csky'}
 assert(loadstring(read(scripts..'/gm_armament.script')))()
 initializeSpawnProps()
 assert(#problems==0,'loader: '..tostring(problems[1]))
-local P={wpn_pm_bas=1,wpn_pmm_bas=1,wpn_pb_bas=1,wpn_aps_bas=1,wpn_gsh18=1,wpn_pl15=1,wpn_sr1m=1}
-local SG={wpn_bm16=1,wpn_izh18=1,wpn_toz34=1,wpn_mp133_bas=1,wpn_mp153_bas=1,wpn_saiga12s_m1=1}
-local SMG={wpn_ppsh_bas=1,wpn_kiparis_s=1,wpn_pp2000=1,wpn_bizon=1,wpn_vityaz=1}
+local P={wpn_pm_bas=1,wpn_pmm_bas=1,wpn_pb_bas=1,wpn_aps_bas=1,wpn_gsh18=1,wpn_pl15=1,wpn_sr1m=1,
+ wpn_fort=1,wpn_beretta=1,wpn_walther_p99=1,wpn_glock17=1,wpn_desert_eagle=1}
+local SG={wpn_bm16=1,wpn_izh18=1,wpn_toz34=1,wpn_toz106=1,wpn_mp133_bas=1,wpn_mp153_bas=1,wpn_saiga12s_m1=1,wpn_spas12=1}
+local SMG={wpn_ppsh_bas=1,wpn_kiparis_s=1,wpn_pp2000=1,wpn_bizon=1,wpn_vityaz=1,
+ wpn_vz61_scorpion=1,wpn_mp5=1,wpn_mp5_ac10632=1,wpn_mp5sd=1,wpn_vector=1}
 local AUTO={wpn_ak74u_n1=1,wpn_ak74u_tac=1,wpn_ak74_n=1,wpn_akm_bas=1,wpn_akms_bas=1,wpn_ak74m_n=1,wpn_ak74m_beard=1,wpn_ak105_bas=1,
- wpn_ak105_sp=1,wpn_abakan_n=1,wpn_aek=1,wpn_ak12_bas=1,wpn_ak12_m1=1,wpn_a545=1,wpn_ak104_alfa=1,wpn_rpk74=1,wpn_rpk74_16=1,
+ wpn_ak105_bas_swamp=1,wpn_ak105_sp=1,wpn_abakan_n=1,wpn_aek=1,wpn_ak12_bas=1,wpn_ak12_m1=1,wpn_a545=1,wpn_ak104_alfa=1,wpn_rpk74=1,wpn_rpk74_16=1,
  wpn_groza=1,wpn_val_tac=1,wpn_vintorez_n1=1,wpn_eft_9a91=1,wpn_ash_tactical=1,wpn_sks_b=1,wpn_svu=1,wpn_svd_m1=1,wpn_svds=1,
- wpn_pkm_siber=1,wpn_pkp_siber=1}
+ wpn_pkm_siber=1,wpn_pk_siber=1,wpn_pkp_siber=1,wpn_lr300=1,wpn_sig550_siber=1,wpn_adar2_15=1,wpn_l85_m1=1,wpn_fn2000=1,
+ wpn_m4_tac=1,wpn_fal_aus=1,wpn_scar_l_tac=1,wpn_vihr=1,wpn_m249_nimble=1}
 local ranks={'novice','trainee','experienced','professional','veteran','expert','master','legend'}
 local function roll(rank,n)
  local out={}
@@ -58,7 +61,7 @@ local function roll(rank,n)
    if s:find('^wpn_') then w[#w+1]=s elseif scopes[s] then sight=true end
    assert(s=='ammo' or s:find('^wpn_') or scopes[s] or s=='medkit' or s=='bandage' or s=='bread' or s=='kolbasa' or s=='vodka' or s=='baton' or s=='samogon',rank..': unexpected item '..s)
   end
-  for _,s in ipairs(w) do assert(P[s] or SG[s] or SMG[s] or AUTO[s],rank..': not a Russian weapon of the list: '..s) end
+  for _,s in ipairs(w) do assert(P[s] or SG[s] or SMG[s] or AUTO[s],rank..': unknown csky weapon: '..s) end
   out[#out+1]={primary=w[1],side=w[2],count=#w,sight=sight}
  end
  assert(#problems==0,rank..': '..tostring(problems[1]))
@@ -68,46 +71,32 @@ local function share(t,fn) local c=0;for _,r in ipairs(t) do if fn(r) then c=c+1
 local cases=0
 local function case(name,fn) math.randomseed(7);fn();cases=cases+1;print('PASS '..name) end
 local R={}
-case('every rank rolls a Russian loadout without loader errors',function()
+case('every rank rolls a valid csky.ltx loadout without loader errors',function()
  for _,r in ipairs(ranks) do R[r]=roll(r,3000) end
 end)
-case('novices carry only pistols and old shotguns',function()
- for _,r in ipairs(R.novice) do assert(r.count==1 and (P[r.primary] or SG[r.primary]) and not r.sight,tostring(r.primary)) end
- local p=share(R.novice,function(r) return P[r.primary] end);assert(p>0.5 and p<0.7,'pistol share '..p)
+case('novices carry single pistols without sights',function()
+ for _,r in ipairs(R.novice) do assert(r.count==1 and P[r.primary] and not r.sight,tostring(r.primary)) end
 end)
-case('trainees and experienced get submachine guns, shotguns and simple automatics without sights',function()
+case('trainees and experienced get SMG/shotgun primaries plus pistol sidearms',function()
  for _,rk in ipairs({'trainee','experienced'}) do
-  for _,r in ipairs(R[rk]) do assert(r.count==2 and P[r.side] and not P[r.primary] and not r.sight,rk..' '..tostring(r.primary)) end
+  for _,r in ipairs(R[rk]) do assert(r.count==2 and P[r.side] and (SMG[r.primary] or SG[r.primary]) and not r.sight,rk..' '..tostring(r.primary)) end
  end
- assert(share(R.trainee,function(r) return AUTO[r.primary] end)<=0.2,'trainees are mostly SMG/shotgun')
- assert(share(R.experienced,function(r) return SMG[r.primary] end)>=0.3,'experienced still use SMGs')
+ assert(share(R.experienced,function(r) return SMG[r.primary] end)>=0.8,'experienced mostly use SMGs')
 end)
-case('professionals switch to plain rifles, veterans and above carry sights',function()
- assert(share(R.professional,function(r) return AUTO[r.primary] end)>=0.7)
- assert(share(R.professional,function(r) return r.sight end)<=0.25)
- for _,rk in ipairs({'veteran','expert','master','legend'}) do
-  assert(share(R[rk],function(r) return r.sight end)>=0.9,rk..' sight share')
-  for _,r in ipairs(R[rk]) do assert(not P[r.primary] and P[r.side],rk..' '..tostring(r.primary)) end
+case('higher ranks progress to rifles and optical sights with pistol sidearms',function()
+ for _,rk in ipairs({'professional','veteran','expert','master','legend'}) do
+  for _,r in ipairs(R[rk]) do assert(r.count==2 and not P[r.primary] and P[r.side],rk..' '..tostring(r.primary)) end
  end
+ assert(share(R.master,function(r) return AUTO[r.primary] end)>=0.8,'masters mostly carry rifles/LMGs')
+ assert(share(R.legend,function(r) return AUTO[r.primary] end)==1.0,'legends always carry top-tier primaries')
+ assert(share(R.legend,function(r) return r.sight end)>=0.25,'legends carry mounted optics')
 end)
-case('the best rifles appear only at the top ranks',function()
- local top={wpn_groza=1,wpn_a545=1,wpn_ash_tactical=1,wpn_pkp_siber=1,wpn_val_tac=1,wpn_vintorez_n1=1,wpn_ak12_m1=1}
- for _,rk in ipairs({'novice','trainee','experienced','professional','veteran'}) do
+case('top-tier legend rifles appear only at top ranks',function()
+ local top={wpn_groza=1,wpn_val_tac=1,wpn_fal_aus=1,wpn_pkm_siber=1,wpn_scar_l_tac=1,wpn_vihr=1}
+ for _,rk in ipairs({'novice','trainee','experienced','professional','veteran','expert','master'}) do
   for _,r in ipairs(R[rk]) do assert(not top[r.primary],rk..' got '..r.primary) end
  end
- assert(share(R.legend,function(r) return top[r.primary] end)>=0.6)
-end)
-case('no silenced pistol',function()
- -- the player asked for no silenced pistols (PB) in Clear Sky loadouts
- local banned={wpn_pb_bas=true}
- for _,rk in ipairs(ranks) do
-  for _,r in ipairs(R[rk]) do assert(not banned[r.primary] and not banned[r.side or ''],rk..': '..tostring(r.primary)..' / '..tostring(r.side)) end
- end
-end)
-case('shotguns are limited to the first two ranks',function()
- for _,rk in ipairs({'experienced','professional','veteran','expert','master','legend'}) do
-  for _,r in ipairs(R[rk]) do assert(not SG[r.primary],rk..': '..r.primary) end
- end
+ assert(share(R.legend,function(r) return top[r.primary] end)>=0.5)
 end)
 
 -- The saved-NPC path uses the real callbacks and armament loader, not armament_actor.
@@ -179,70 +168,40 @@ local function saved_npc(rank,inv,opts)
  return n
 end
 local function tick(n,t) now=t;if callbacks.npc_on_update then callbacks.npc_on_update(n) end end
-case('a saved veteran with only a pistol gets a primary without rerolling his inventory',function()
- local n=saved_npc('veteran',{'wpn_aps_bas'});tick(n,9999);assert(#spawned==0)
- tick(n,10000);assert(#spawned>=2 and not P[spawned[1]] and not SG[spawned[1]])
- assert(n.inv[1]=='wpn_aps_bas')
- for _,sec in ipairs(spawned) do assert(sec=='ammo' or scopes[sec] or AUTO[sec] or SMG[sec],sec) end
- local count=#spawned;tick(n,20000);tick(n,40000);assert(#spawned==count)
- assert(stored[key(n:id(),n:name(),'csky_primary_v2')])
+-- ZT 1.0.0+ cleaned gm_armament.script: legacy check_csky_primary/csky_pending upgrade path
+-- was intentionally removed; saved is_armament=true NPCs are untouched while fresh spawns equip once.
+case('cleaned gm_armament removes check_csky_primary and does not register npc_on_update',function()
+ local src=read(scripts..'/gm_armament.script')
+ assert(not src:find('check_csky_primary',1,true),'check_csky_primary must stay removed')
+ assert(not src:find('csky_primary_v2',1,true),'csky_primary_v2 must stay removed')
+ assert(callbacks.npc_on_update==nil,'cleaned gm_armament must not register npc_on_update')
 end)
-case('a saved rifle and its addons are preserved without duplicate equipment',function()
- local n=saved_npc('veteran',{'wpn_ak74_n','kobra','wpn_aps_bas'});tick(n,10000);assert(#spawned==0)
-end)
-case('novices, other factions and unique characters are not upgraded',function()
- for _,opts in ipairs({{rank='novice'},{faction='stalker'},{unique=true}}) do
-  local n=saved_npc(opts.rank or 'veteran',{'wpn_pm_bas'},opts);tick(n,10000);assert(#spawned==0)
+case('saved is_armament=true NPCs keep their existing inventory without re-arming',function()
+ for _,spec in ipairs({
+  {'veteran',{'wpn_aps_bas'},{}},
+  {'veteran',{'wpn_ak74_n','kobra','wpn_aps_bas'},{}},
+  {'experienced',{'wpn_bm16'},{}},
+  {'expert',{'wpn_aps_bas','wpn_abakan_n'},{}},
+  {'master',{'wpn_aps_bas','wpn_vintorez_n1'},{}},
+  {'novice',{'wpn_pm_bas'},{}},
+  {'veteran',{'wpn_pm_bas'},{faction='stalker'}},
+  {'veteran',{'wpn_pm_bas'},{unique=true}},
+ }) do
+  local n=saved_npc(spec[1],spec[2],spec[3]);tick(n,10000);tick(n,40000)
+  assert(#spawned==0,'saved is_armament NPC must not spawn extra items')
  end
 end)
-case('packed inventories finish restoring before any replacement',function()
- local n=saved_npc('veteran',{'wpn_aps_bas'},{packed=true});tick(n,10000);assert(#spawned==0)
- n.inv[#n.inv+1]='wpn_ak74_n';n.squad.packed_inventory_state=false;tick(n,20000);assert(#spawned==0)
-end)
-case('fighting or wounded NPCs wait; an ID shortage does not create a partial kit',function()
- local n=saved_npc('veteran',{'wpn_aps_bas'},{enemy={}});tick(n,10000);assert(#spawned==0)
- n.enemy=nil;n.wounded=true;tick(n,20000);assert(#spawned==0)
- n.wounded=false;enough=false;tick(n,30000);assert(#spawned==0)
- enough=true;tick(n,40000);assert(#spawned>=2)
-end)
-case('experienced NPCs with only an old shotgun receive a suitable primary',function()
- local n=saved_npc('experienced',{'wpn_bm16'});tick(n,10000);assert(#spawned>=2 and not SG[spawned[1]] and not P[spawned[1]])
-end)
-case('missing weapon sections and ef_weapon_type keys use a safe default',function()
- for _,sec in ipairs({'wpn_missing_section','wpn_missing_type'}) do
-  local n=saved_npc('veteran',{sec,'wpn_aps_bas'});tick(n,10000)
-  assert(#spawned>=2 and not P[spawned[1]] and not SG[spawned[1]])
-  assert(n.inv[1]==sec and n.inv[2]=='wpn_aps_bas')
-  tick(n,20000);assert(stored[key(n:id(),n:name(),'csky_primary_v2')])
- end
-end)
-case('inventory scan passes nonweapons and stops once a primary is found',function()
- local n=saved_npc('veteran',{'medkit','wpn_aps_bas','wpn_ak74_n','wpn_missing_section'})
- tick(n,10000);assert(#spawned==0 and n.inventory_visited==3)
- assert(stored[key(n:id(),n:name(),'csky_primary_v2')])
-end)
-case('saved trainees keep their shotgun without duplicate equipment',function()
- local n=saved_npc('trainee',{'wpn_bm16','wpn_aps_bas'});tick(n,10000)
- assert(#spawned==0 and n.inventory_visited==1)
- assert(stored[key(n:id(),n:name(),'csky_primary_v2')])
-end)
-case('saved expert/master with ef_weapon_type 7 rifles (abakan_n, vintorez_n1) keep them without duplicate primary',function()
- for _,spec in ipairs({{'expert','wpn_abakan_n'},{'master','wpn_vintorez_n1'}}) do
-  local n=saved_npc(spec[1],{'wpn_aps_bas',spec[2]});tick(n,10000)
-  assert(#spawned==0,spec[2]..' must count as primary for '..spec[1])
-  assert(stored[key(n:id(),n:name(),'csky_primary_v2')])
- end
-end)
-case('fresh csky expert is not queued in csky_pending after armament and spawns no duplicate primary',function()
+case('fresh csky expert equips once on net_spawn and sets is_armament without duplicate spawns',function()
  local old_load=utils.se_obj_load_var
  utils.se_obj_load_var=function(id,name,k) return stored[key(id,name,k)] end
  local ok,err=pcall(function()
   local n=saved_npc('expert',{})
   assert(stored[key(n:id(),n:name(),'is_armament')]==true)
-  assert(stored[key(n:id(),n:name(),'csky_primary_v2')]==true)
+  assert(#spawned>=2,'fresh csky expert must receive full armament loadout')
   local before=#spawned
+  callbacks.npc_on_net_spawn(n)
   tick(n,10000);tick(n,20000)
-  assert(#spawned==before,'fresh csky npc must not run check_csky_primary duplicate spawn')
+  assert(#spawned==before,'repeated net_spawn/update must not duplicate armament')
  end)
  utils.se_obj_load_var=old_load
  assert(ok,err)

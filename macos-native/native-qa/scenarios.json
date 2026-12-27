@@ -9,7 +9,11 @@
     "bar_base": "latest:l05_bar",
     "trucks_base": "latest:k02_trucks_cemetery",
     "limansk_base": "latest:l10_limansk",
-    "agru_base": "latest:l03u_agr_underground"
+    "agru_base": "latest:l03u_agr_underground",
+    "pripyat_base": "latest:pripyat",
+    "jupiter_base": "latest:jupiter",
+    "zaton_base": "latest:zaton",
+    "yantar_base": "latest:l08_yantar"
   },
   "suites": {
     "smoke": [
@@ -61,6 +65,23 @@
       "limansk-grenade-courtyard",
       "pole-night-rain-firefight",
       "darkvalley-mixed-arms-push"
+    ],
+    "doors": [
+      "door-pripyat-laundromat-small",
+      "door-pripyat-laundromat-crowd",
+      "door-pripyat-laundromat-bidir",
+      "door-pripyat-laundromat-firefight",
+      "door-pripyat-laundromat-actor-use",
+      "door-jupiter-yanov-crowd",
+      "door-jupiter-yanov-firefight",
+      "door-jupiter-bunker-airlock",
+      "door-jupiter-b205-safety",
+      "door-zaton-skadovsk-crowd",
+      "door-zaton-skadovsk-firefight",
+      "door-predban-small",
+      "door-predban-crowd",
+      "door-yantar-bunker-airlock",
+      "door-bar-arena-safety"
     ],
     "all": [
       "forest-1v1-skirmish",
@@ -1483,6 +1504,323 @@
         "max_external_hits": 0,
         "max_fire_stall_8s": 0,
         "max_walking_suspects": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "door-pripyat-laundromat-crowd": {
+      "description": "CoP Pripyat Laundromat (pri_a16_ph_door paired double doors) - 8-NPC crowd transit & close cycle",
+      "mode": "door-qa",
+      "checkpoint": "pripyat_base",
+      "duration": 95,
+      "fixture": {
+        "test_kind": "peaceful_crowd",
+        "door_ini_match": "pri_a16_ph_door.ltx",
+        "pair_same_doorway": true,
+        "normal": {"x": 1, "z": 0},
+        "watch_info": "pri_a16_base_main_door_open",
+        "side_a_squad": "velhan_sim_squad_advanced",
+        "count_a": 8,
+        "spawn_dist_m": 6.0,
+        "settle_ms": 35000,
+        "sample_period_ms": 250
+      },
+      "assertions": {
+        "min_completion_ratio": 1.0,
+        "max_stuck_at_door_npcs": 0,
+        "max_oscillations": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "door-pripyat-laundromat-bidir": {
+      "description": "CoP Pripyat Laundromat (pri_a16_ph_door paired double doors) - 4v4 bidirectional crossing",
+      "mode": "door-qa",
+      "checkpoint": "pripyat_base",
+      "duration": 100,
+      "fixture": {
+        "test_kind": "bidirectional",
+        "door_ini_match": "pri_a16_ph_door.ltx",
+        "pair_same_doorway": true,
+        "normal": {"x": 1, "z": 0},
+        "watch_info": "pri_a16_base_main_door_open",
+        "side_a_squad": "velhan_sim_squad_advanced",
+        "count_a": 4,
+        "count_b": 4,
+        "spawn_dist_m": 6.0,
+        "settle_ms": 35000,
+        "sample_period_ms": 250
+      },
+      "assertions": {
+        "min_completion_ratio": 1.0,
+        "max_stuck_at_door_npcs": 0,
+        "max_oscillations": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "door-pripyat-laundromat-firefight": {
+      "description": "CoP Pripyat Laundromat (pri_a16_ph_door paired double doors) - 3v3 two-sided firefight",
+      "mode": "door-qa",
+      "checkpoint": "pripyat_base",
+      "duration": 75,
+      "fixture": {
+        "test_kind": "firefight",
+        "door_ini_match": "pri_a16_ph_door.ltx",
+        "pair_same_doorway": true,
+        "normal": {"x": 1, "z": 0},
+        "watch_info": "pri_a16_base_main_door_open",
+        "side_a_squad": "csky_sim_squad_advanced",
+        "side_b_squad": "varyag_sim_squad_advanced",
+        "count_a": 3,
+        "count_b": 3,
+        "spawn_dist_m": 7.0,
+        "sample_period_ms": 250
+      },
+      "assertions": {
+        "min_opponent_hits": 1,
+        "max_same_side_hits": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "door-jupiter-yanov-crowd": {
+      "description": "Jupiter Yanov main door (jup_a6_main_doors, on_game_timer=35) - 8-NPC crowd transit",
+      "mode": "door-qa",
+      "checkpoint": "jupiter_base",
+      "duration": 95,
+      "fixture": {
+        "test_kind": "peaceful_crowd",
+        "door_ini_match": "jup_a6_main_doors.ltx",
+        "pair_same_doorway": true,
+        "side_a_squad": "csky_sim_squad_advanced",
+        "count_a": 8,
+        "spawn_dist_m": 6.0,
+        "settle_ms": 35000,
+        "sample_period_ms": 250
+      },
+      "assertions": {
+        "min_completion_ratio": 1.0,
+        "max_stuck_at_door_npcs": 0,
+        "max_oscillations": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "door-jupiter-yanov-firefight": {
+      "description": "Jupiter Yanov main door (jup_a6_main_doors) - 3v3 two-sided firefight",
+      "mode": "door-qa",
+      "checkpoint": "jupiter_base",
+      "duration": 75,
+      "fixture": {
+        "test_kind": "firefight",
+        "door_ini_match": "jup_a6_main_doors.ltx",
+        "pair_same_doorway": true,
+        "side_a_squad": "csky_sim_squad_advanced",
+        "side_b_squad": "varyag_sim_squad_advanced",
+        "count_a": 3,
+        "count_b": 3,
+        "spawn_dist_m": 7.0,
+        "sample_period_ms": 250
+      },
+      "assertions": {
+        "min_opponent_hits": 1,
+        "max_same_side_hits": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "door-jupiter-bunker-airlock": {
+      "description": "Jupiter scientist bunker airlock (jup_b41_ph_door_outer/inner) - small group transit",
+      "mode": "door-qa",
+      "checkpoint": "jupiter_base",
+      "duration": 90,
+      "fixture": {
+        "test_kind": "peaceful_small",
+        "door_ini_match": "jup_b41_ph_door_outer.ltx",
+        "side_a_squad": "csky_sim_squad_advanced",
+        "count_a": 2,
+        "spawn_dist_m": 5.0,
+        "settle_ms": 35000,
+        "sample_period_ms": 250
+      },
+      "assertions": {
+        "min_completion_ratio": 1.0,
+        "max_lua_errors": 0
+      }
+    },
+    "door-jupiter-b205-safety": {
+      "description": "Negative safety: jup_b205_physic_door_01 (not_for_npc=true) must never be opened by NPCs",
+      "mode": "door-qa",
+      "checkpoint": "jupiter_base",
+      "duration": 35,
+      "fixture": {
+        "test_kind": "negative_safety",
+        "door_ini_match": "jup_b205_physic_door_01.ltx",
+        "side_a_squad": "csky_sim_squad_advanced",
+        "count_a": 4,
+        "spawn_dist_m": 4.0,
+        "sample_period_ms": 250
+      },
+      "assertions": {
+        "forbid_door_open": true,
+        "max_lua_errors": 0
+      }
+    },
+    "door-zaton-skadovsk-crowd": {
+      "description": "Zaton Skadovsk ship door (zat_a2_ph_ship_door, on_game_timer=50) - 8-NPC crowd transit",
+      "mode": "door-qa",
+      "checkpoint": "zaton_base",
+      "duration": 95,
+      "fixture": {
+        "test_kind": "peaceful_crowd",
+        "door_ini_match": "zat_a2_ph_ship_door.ltx",
+        "side_a_squad": "csky_sim_squad_advanced",
+        "count_a": 8,
+        "spawn_dist_m": 6.0,
+        "settle_ms": 35000,
+        "sample_period_ms": 250
+      },
+      "assertions": {
+        "min_completion_ratio": 1.0,
+        "max_oscillations": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "door-zaton-skadovsk-firefight": {
+      "description": "Zaton Skadovsk ship door (zat_a2_ph_ship_door) - 3v3 two-sided firefight",
+      "mode": "door-qa",
+      "checkpoint": "zaton_base",
+      "duration": 75,
+      "fixture": {
+        "test_kind": "firefight",
+        "door_ini_match": "zat_a2_ph_ship_door.ltx",
+        "side_a_squad": "csky_sim_squad_advanced",
+        "side_b_squad": "varyag_sim_squad_advanced",
+        "count_a": 3,
+        "count_b": 3,
+        "spawn_dist_m": 7.0,
+        "sample_period_ms": 250
+      },
+      "assertions": {
+        "min_opponent_hits": 1,
+        "max_same_side_hits": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "door-pripyat-laundromat-small": {
+      "description": "CoP Pripyat Laundromat (pri_a16_ph_door) - 2-NPC small group transit & 25s sliding close",
+      "mode": "door-qa",
+      "checkpoint": "pripyat_base",
+      "duration": 90,
+      "fixture": {
+        "test_kind": "peaceful_small",
+        "door_ini_match": "pri_a16_ph_door.ltx",
+        "pair_same_doorway": true,
+        "normal": {"x": 1, "z": 0},
+        "watch_info": "pri_a16_base_main_door_open",
+        "side_a_squad": "velhan_sim_squad_advanced",
+        "count_a": 2,
+        "spawn_dist_m": 5.5,
+        "settle_ms": 35000,
+        "sample_period_ms": 250
+      },
+      "assertions": {
+        "min_completion_ratio": 1.0,
+        "max_stuck_at_door_npcs": 0,
+        "max_oscillations": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "door-pripyat-laundromat-actor-use": {
+      "description": "CoP Pripyat Laundromat (pri_a16_ph_door) - manual player F immediate toggle & 300ms retoggle",
+      "mode": "door-qa",
+      "checkpoint": "pripyat_base",
+      "duration": 35,
+      "fixture": {
+        "test_kind": "actor_use",
+        "door_ini_match": "pri_a16_ph_door.ltx",
+        "pair_same_doorway": true,
+        "normal": {"x": 1, "z": 0},
+        "side_a_squad": "velhan_sim_squad_advanced",
+        "count_a": 2,
+        "spawn_dist_m": 4.0,
+        "sample_period_ms": 250
+      },
+      "assertions": {
+        "max_lua_errors": 0
+      }
+    },
+    "door-predban-small": {
+      "description": "Predbannik unlocked door - 2-NPC small group open, transit, and 25s sliding close",
+      "mode": "door-qa",
+      "checkpoint": "predban_base",
+      "duration": 90,
+      "fixture": {
+        "test_kind": "peaceful_small",
+        "side_a_squad": "csky_sim_squad_advanced",
+        "count_a": 2,
+        "spawn_dist_m": 5.0,
+        "settle_ms": 35000,
+        "sample_period_ms": 250
+      },
+      "assertions": {
+        "min_completion_ratio": 1.0,
+        "max_stuck_at_door_npcs": 0,
+        "max_oscillations": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "door-predban-crowd": {
+      "description": "Predbannik unlocked door - 8-NPC crowd transit & 25s sliding close",
+      "mode": "door-qa",
+      "checkpoint": "predban_base",
+      "duration": 95,
+      "fixture": {
+        "test_kind": "peaceful_crowd",
+        "side_a_squad": "csky_sim_squad_advanced",
+        "count_a": 8,
+        "spawn_dist_m": 5.5,
+        "settle_ms": 35000,
+        "sample_period_ms": 250
+      },
+      "assertions": {
+        "min_completion_ratio": 1.0,
+        "max_stuck_at_door_npcs": 0,
+        "max_oscillations": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "door-yantar-bunker-airlock": {
+      "description": "Yantar scientist bunker airlock (yan_smart_terrain_6_4_ph_door_outer) - small group transit",
+      "mode": "door-qa",
+      "checkpoint": "yantar_base",
+      "duration": 90,
+      "fixture": {
+        "test_kind": "peaceful_small",
+        "door_ini_match": "yan_smart_terrain_6_4_ph_door_outer.ltx",
+        "side_a_squad": "csky_sim_squad_advanced",
+        "count_a": 2,
+        "spawn_dist_m": 5.0,
+        "settle_ms": 35000,
+        "sample_period_ms": 250
+      },
+      "assertions": {
+        "min_completion_ratio": 1.0,
+        "max_stuck_at_door_npcs": 0,
+        "max_oscillations": 0,
+        "max_lua_errors": 0
+      }
+    },
+    "door-bar-arena-safety": {
+      "description": "Negative safety: bar_arena_door1 (locked=true) must never be opened by NPCs",
+      "mode": "door-qa",
+      "checkpoint": "bar_base",
+      "duration": 35,
+      "fixture": {
+        "test_kind": "negative_safety",
+        "door_ini_match": "bar_arena_door1.ltx",
+        "side_a_squad": "csky_sim_squad_advanced",
+        "count_a": 4,
+        "spawn_dist_m": 4.0,
+        "sample_period_ms": 250
+      },
+      "assertions": {
+        "forbid_door_open": true,
         "max_lua_errors": 0
       }
     }

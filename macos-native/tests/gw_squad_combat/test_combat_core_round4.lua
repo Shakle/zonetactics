@@ -108,25 +108,27 @@ case("R4_1A_explorer_duty_area_task_ignores_and_wounded_containment", function(x
   assert(area and area.kind == "service" and area.center:distance_to(F.smarts[hid].position) < 0.01,
     "explorer duty_area must return tight service area anchored at home")
 
-  -- Enemy at 60m is ignored by explorer; enemy at 14m is engaged; direct hit engages
+  -- 1.0.4 service self-defense: enemy at 60m/25m/14m ignored; direct visible threat <=9m engaged; direct hit engages
   local _, foes = F.enemies(x, 60, 1)
   local foe = foes[1]
   assert(M.task_ignores(guide, foe) == true, "explorer must ignore enemy at 60m (no 200m aggro)")
   foe.pos = F.vec(x, 25)
-  assert(M.task_ignores(guide, foe) == true, "explorer must ignore enemy at 25m (>18m)")
+  assert(M.task_ignores(guide, foe) == true, "explorer must ignore enemy at 25m (>9m)")
   foe.pos = F.vec(x, 14)
-  assert(M.task_ignores(guide, foe) == false, "explorer must engage enemy inside 18m self-defense zone")
-  foe.pos = F.vec(x, 45)
+  assert(M.task_ignores(guide, foe) == true, "1.0.4: explorer ignores enemy at 14m (>9m LOS self-defense)")
+  foe.pos = F.vec(x, 8)
+  assert(M.task_ignores(guide, foe) == false, "1.0.4: explorer must engage visible enemy inside 9m self-defense zone")
+  foe.pos = F.vec(x, 18)
   Q.note_shooter(guide, foe, F.time(), false, true)
-  assert(M.task_ignores(guide, foe) == false, "explorer must return fire when directly shot at")
+  assert(M.task_ignores(guide, foe) == false, "explorer must return fire when directly shot at within 20m")
 
-  -- wounded_movement_allowed: false for explorer, preserved true for medic (sim_defense_boundary contract)
+  -- 1.0.3 wounded_movement_allowed: false for all service squads (explorer and medic)
   foe.lying = true
   foe.pos = F.vec(x, 35)
   assert(M.wounded_movement_allowed(guide, foe) == false,
     "explorer must never chase wounded enemies outside base")
-  assert(M.wounded_movement_allowed(medic, foe) == true,
-    "medic keeps authored combat contract in wounded_movement_allowed")
+  assert(M.wounded_movement_allowed(medic, foe) == false,
+    "1.0.3: medic service squad must never chase wounded enemies outside base")
 end)
 
 case("R4_1B_explorer_alert_skip_service_post_home_anchor_and_blind_long_guard", function(x)

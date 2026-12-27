@@ -269,6 +269,8 @@ local function build_full_state_wounded_env()
       act_state_mgr_movement_walk_turn = stub_act_cls(),
       act_state_mgr_movement_walk_search = stub_act_cls(),
       act_state_mgr_movement_run = stub_act_cls(),
+      act_state_mgr_movement_run_turn = stub_act_cls(),
+      act_state_mgr_movement_run_search = stub_act_cls(),
       act_state_mgr_movement_stand = stub_act_cls(),
       act_state_mgr_movement_stand_turn = stub_act_cls(),
       act_state_mgr_movement_stand_search = stub_act_cls(),

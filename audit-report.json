@@ -1,11 +1,11 @@
 {
-  "generated_at": "2026-12-21T19:58:03",
+  "generated_at": "2026-12-27T01:02:12",
   "official_patch_files_indexed": 1074,
   "counts": {
-    "INCLUDE_ADDON": 170,
+    "INCLUDE_ADDON": 206,
     "MACOS_ONLY": 12,
     "EXCLUDE_LOCAL_USER": 7,
-    "EXCLUDE_ARMAMENT": 30,
+    "EXCLUDE_ARMAMENT": 28,
     "EXCLUDE_VISUALS": 44,
     "EXCLUDE_SAVE_BREAKING": 1,
     "UNCLASSIFIED": 0
@@ -34,12 +34,11 @@
       },
       {
         "path": "configs/ai_tweaks/gw_squad_combat.ltx",
-        "size": 32925,
-        "mtime": "2026-12-19T21:01:44",
-        "sha256": "5c54678ebf4e62112da01bea9766c6ff8c5d550b9eea9814ac20a97ec193c57c",
+        "size": 33364,
+        "mtime": "2026-12-23T01:54:23",
+        "sha256": "393c11228cd7c8e27718d300f95feb9c10c9e7f4e7ba62d8209bd5e1d97da63a",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -79,8 +78,7 @@
         "mtime": "2026-12-20T15:01:18",
         "sha256": "fbadd805f753526bace33643d7814f36ca993257b7a284f1a836da382509ffbd",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -110,8 +108,7 @@
         "mtime": "2026-11-30T16:43:12",
         "sha256": "fb89b171f2bf9648a762cccefaf0fcb1731284b8afcf82846afb397e41e24550",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -127,9 +124,9 @@
       },
       {
         "path": "configs/creatures/m_boar.ltx",
-        "size": 40122,
-        "mtime": "2026-12-20T03:31:42",
-        "sha256": "6c5dc9987e65d5b2b27e7ea3fc839b488f37901e71111b2f29b6876b75ef1bfd",
+        "size": 40244,
+        "mtime": "2026-12-23T03:22:58",
+        "sha256": "50861617f6d4de798a2c04fadf4e4e9544b0a91b33a2d967c8ddc665e3a3b8a8",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],
@@ -207,9 +204,9 @@
       },
       {
         "path": "configs/creatures/m_giant.ltx",
-        "size": 32143,
-        "mtime": "2026-12-20T03:31:42",
-        "sha256": "b5f69f99418eb86dd2d85a315b9c3ecc5c11b328516631edf881c88bb57d4c1d",
+        "size": 32219,
+        "mtime": "2026-12-23T12:35:02",
+        "sha256": "83d94b92781b0cefa0561badc38671968a43418bf4f103848c0530118e07b012",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],
@@ -261,8 +258,7 @@
         "mtime": "2026-12-20T20:26:29",
         "sha256": "ea4a9ae36becd52a5c9220d3da562724555e4548477f2de477ffde32ec086ac1",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -272,8 +268,7 @@
         "mtime": "2026-12-20T20:26:29",
         "sha256": "5fa1a9e1fe780ad83d1195306319bd7f451a403791aef567f414bc5d16c63a2a",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -298,13 +293,22 @@
         "in_official_patch": true
       },
       {
+        "path": "configs/fonts.ltx",
+        "size": 2944,
+        "mtime": "2026-12-23T01:54:23",
+        "sha256": "69b1686cfee4140c21140c15744960480c0c5143584c756dddd26296a328e16c",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
         "path": "configs/game_maps_single.ltx",
         "size": 17260,
         "mtime": "2026-12-18T22:20:02",
         "sha256": "352cc8b296eaaa837f4bf47791e85686c03bd8c42964c9b8299232469acd9fd9",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -314,8 +318,77 @@
         "mtime": "2026-11-07T00:35:25",
         "sha256": "99a293adf6bf0c18c22e8a0fb829f62add03e44274026ba6f49669428f1ed99e",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "configs/misc/armament/alfa.ltx",
+        "size": 9371,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "e56bf01ac0752f1d4bc800c81f5eb743cad897e873e9bc81836cbbdcda18e74c",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
+        "path": "configs/misc/armament/killer.ltx",
+        "size": 14834,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "7c1be1c8e3f0e37a5a72f5349c401de2c69e14ad8338c38b7845956330735a2c",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "configs/misc/armament/monolith.ltx",
+        "size": 11100,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "321e18d2b141492ae947175fd5521adec35eb813a3eaaf20e2cc45f9b2092b4d",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
+        "path": "configs/misc/armament/velhan.ltx",
+        "size": 11526,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "9ec55b3f1c053dff2fc036eb775210e3e71c4e8f360c83e2ecdade230d94dbe4",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
+        "path": "configs/misc/armament/vgr.ltx",
+        "size": 11994,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "d013e262e531cd43f84488dbcf121812ece97994129166347d308593fd75a8c5",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
+        "path": "configs/misc/secret_jupiter.ltx",
+        "size": 14407,
+        "mtime": "2026-12-26T23:08:14",
+        "sha256": "05a17e3bf97a02531865f108c396c37c904e7f1d3a04bcd250c6d23d8ff35e44",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
+        "path": "configs/misc/secret_zaton.ltx",
+        "size": 10404,
+        "mtime": "2026-12-26T23:08:14",
+        "sha256": "1e887bdb590869b2715a27e344a9f06bb4eff56ffa76007509c681805fea1e80",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -325,8 +398,7 @@
         "mtime": "2026-12-20T15:01:04",
         "sha256": "4129e3378a9a785b8d001595bb3a8fa59059bb786f507c7ed4738c2a2257ba3b",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -341,13 +413,132 @@
         "in_official_patch": false
       },
       {
+        "path": "configs/misc/trade/profiles/base.ltx",
+        "size": 12695,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "2a6a957f1f0c33190795197efc7232fffc4cd0a72fc859142e754ae4df5b3b12",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
+        "path": "configs/misc/trade/profiles/outfits.ltx",
+        "size": 8166,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "4e5f59179c514ba44cb90db8cdd994bab7e827040762bfd9f677323334a269b4",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "configs/misc/trade/trade_alfa_wpn.ltx",
+        "size": 10319,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "5734e96085f1dfef16eafb9d24529c4403fc7a610ef595c1ab863ecac749dd1a",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
+        "path": "configs/misc/trade/trade_angel.ltx",
+        "size": 11943,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "beb45235778881846ff8e1d43e8364920fe775f009a796acc0bc7ef0dc98d8f7",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "configs/misc/trade/trade_darkstalker.ltx",
+        "size": 21943,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "c2c8878b6c5f17e51ac17f1e45ccc1b232b8743ce497dd82b8a149dc60896015",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
+        "path": "configs/misc/trade/trade_military.ltx",
+        "size": 12187,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "0fbd8d395c64b82a228fed5a7f1b8f37ec32fd0a3e9ee4d4bb1dd29c7945145d",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "configs/misc/trade/trade_monolith.ltx",
+        "size": 21999,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "fe5af46927d02844fe1bc59926a31fb62793438d238c082e6fd6ccb802b1987f",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "configs/misc/trade/trade_nimble.ltx",
+        "size": 1527,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "caa8721050aaa717735401f2c4c23efb177742f9edc1774b4cc0f6e710be30ec",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "configs/misc/trade/trade_owl.ltx",
+        "size": 28434,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "32a700b373b5afdafb6fc925713b68393ea2eac80df0ef3ff8ad753cd1bec610",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "configs/misc/trade/trade_spore.ltx",
+        "size": 8364,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "adf35225b3a41171606934eec298f3933f2bc8c4232d131cb7c8a6ad942b18de",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "configs/misc/trade/trade_veter.ltx",
+        "size": 13775,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "c1eb3dc246cfbfc81b54a1a834fbc927baae3a4b41315817dbde8b554d19b03e",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "configs/plugins/nimble_orders.ltx",
+        "size": 2256,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "1f0a082806da9e2150d6b904d8733808b1717fd53d986b8dbf326c4aba24ce12",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
         "path": "configs/scripts/jupiter/jup_factory_enter_smart_logic.ltx",
         "size": 235,
         "mtime": "2026-12-16T03:35:39",
         "sha256": "42ccf32b297ce08bd4b196422c33b53d672746796f9910e1d03d8d78778c8347",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -357,8 +548,7 @@
         "mtime": "2026-12-16T03:35:39",
         "sha256": "7fc5e8611adc43a08e2cd04f5d431777489796e555b4d3d694dd531b08494f89",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -368,8 +558,7 @@
         "mtime": "2026-12-16T03:35:39",
         "sha256": "486e1e2a9ee8063aa4c39f8e35ec1598bdc38f3f4b76d7d2d17ce380163eece6",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -379,8 +568,7 @@
         "mtime": "2026-12-16T03:35:39",
         "sha256": "26ba6a7f848914642bc543cc4c021a7d5a3b1d2818de4eeddb521692f7e59cae",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -390,8 +578,7 @@
         "mtime": "2026-12-16T03:35:39",
         "sha256": "769b7a811801ad003770429eed77f2d0edb41b7415b4a392ebcf83164cfa835e",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -401,8 +588,7 @@
         "mtime": "2026-12-16T03:35:39",
         "sha256": "3b6e77d5e388c17072facc529a7fea3b1b75308d38c870a2cb857d31c8f1071a",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -412,8 +598,7 @@
         "mtime": "2026-12-16T03:35:39",
         "sha256": "66560d8e3d0330ac77af29096d793efa48a2d6e82e44c01e6a179d99dbc2d8b4",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -423,8 +608,17 @@
         "mtime": "2026-12-16T03:35:39",
         "sha256": "677f1ce7bd8281ee8a6d256062db7e61139794c879541e841b8b526e7cbc9aa1",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "configs/scripts/yantar/smart/yan_ecolog_bunker.ltx",
+        "size": 397,
+        "mtime": "2026-12-27T00:05:02",
+        "sha256": "83627e64f46c900a981f7fb904ac780a297ede1e750e93fdcd0fa95c10d55c14",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -444,8 +638,7 @@
         "mtime": "2026-11-05T09:33:37",
         "sha256": "f08418fbaab46d9a87e8f26e3b19cd972fa177b3dca780cea48dceb377615e4c",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -461,12 +654,11 @@
       },
       {
         "path": "configs/text/eng/st_gw_squad_reports.xml",
-        "size": 1670,
-        "mtime": "2026-11-17T00:40:29",
-        "sha256": "34fe79266abfafa337bb7a726fef78cc7e32b75c9a23d6a605f44a5380b14c63",
+        "size": 1765,
+        "mtime": "2026-12-23T01:54:23",
+        "sha256": "aa0700506da062a550d225c4f734540d2a35ee01525fd56f6d52640fc98d9a32",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -476,8 +668,7 @@
         "mtime": "2026-12-18T22:19:06",
         "sha256": "eee032fba14fd7c4cacb6ebee4d5db3b3b7d1cb21d12a682628e8ac3e1ed97f8",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -487,19 +678,17 @@
         "mtime": "2026-11-03T22:33:46",
         "sha256": "7dae95950ada423c09916151fd277b57de582fc5ba11719176d5b90349af9b8f",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "configs/text/rus/st_gw_squad_reports.xml",
-        "size": 2003,
-        "mtime": "2026-11-17T00:40:29",
-        "sha256": "a6c4002f13dd488a4e51067fd1110f2388a3e3f0890c26f59584b9fcc9410206",
+        "size": 2109,
+        "mtime": "2026-12-23T01:54:23",
+        "sha256": "8c89a879d527a229163c78885dc867e1f0f2280dcb1099c97890ddc20453bf75",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -509,8 +698,7 @@
         "mtime": "2026-12-18T22:19:05",
         "sha256": "38900baccd4d18ad7fb461a54f29a0da64e8df27f4f6fab6e218725474c53cc4",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -520,8 +708,67 @@
         "mtime": "2026-11-03T22:33:46",
         "sha256": "3d3f007e750589b43b5478c8bb6e306ef983e2b73ca7b5ed045ccc1da47089ed",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
+        "path": "configs/weapons/AR/w_rpk.ltx",
+        "size": 28927,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "a06f8e4d7ba57173bce93c3489844cb66a900aee679762358d568ae611148c3e",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "configs/weapons/SMG/w_kiparis_m2.ltx",
+        "size": 22135,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "f9b1aeb5a289b674e345cb20307079cf626bd45b8f30bb542696ec3120b95a22",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
+        "path": "configs/weapons/SMG/w_storm.ltx",
+        "size": 8535,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "c398180bf8e8314b0ad462bdc68bd107a87647535c904394e752e209ca380961",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "configs/weapons/weapon_ammo.ltx",
+        "size": 153057,
+        "mtime": "2026-12-26T23:08:14",
+        "sha256": "be240766aca71522dce71192536adff5b20622e16c7176cfc0decb5145821562",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
+        "path": "configs/weapons/weapon_scopes.ltx",
+        "size": 21209,
+        "mtime": "2026-12-26T23:08:14",
+        "sha256": "2741697c116c6c20e362378e733eb1af16e22d81e47dbd1a73c6eb6c08411410",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "configs/weapons/weapon_silencers.ltx",
+        "size": 45348,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "d823e64ac0578b0a7a078339ce74fb27f2fea07ec9c62363f19b0a670d6792d6",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -541,8 +788,7 @@
         "mtime": "2026-11-29T01:33:33",
         "sha256": "c762be023c1455dc4eb4b38b3de0664c8d2c9feff3b7054d0ae3e06e2eaafd8f",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -552,8 +798,7 @@
         "mtime": "2026-12-05T00:28:18",
         "sha256": "fc0cb37415168c9c00d2f7271479ed31ea1302245ff570ff9aced5f104ab3d94",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -563,16 +808,15 @@
         "mtime": "2026-12-06T03:49:20",
         "sha256": "084a12322c4f2a516d5bad0992f511defa94fa4097ce679307143c16e734cf40",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/alun_utils.script",
-        "size": 64642,
-        "mtime": "2026-12-02T14:54:33",
-        "sha256": "5e62f4b08017ed2571dd2abc5330d4da92399499bfb8a21ada8692eaaad33a4f",
+        "size": 64864,
+        "mtime": "2026-12-23T12:35:27",
+        "sha256": "20e9394578b964f7d366d02bb5f44a3814f8ffd706fe2979f48d6c818f6ed22a",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],
@@ -584,8 +828,7 @@
         "mtime": "2026-12-05T00:29:05",
         "sha256": "1a044b192131da014acfc52ad2e69ed4d7927b5668f10ba41411d8d4618b0bae",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -610,21 +853,30 @@
         "in_official_patch": true
       },
       {
+        "path": "scripts/axr_dynamic_spawn.script",
+        "size": 35809,
+        "mtime": "2026-12-27T00:05:02",
+        "sha256": "ad97d1bdf8b1d336a2d55db864774a0369cdaf2fab8b1d11a5ea2adf52f34bd2",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
         "path": "scripts/axr_fight_from_cover.script",
         "size": 13688,
         "mtime": "2026-11-01T01:08:08",
         "sha256": "179637d221386e2b32cc5927970ee0fa90a5d2e457f29cd2c1260775514cd7fa",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/axr_main.script",
-        "size": 11357,
-        "mtime": "2026-12-17T03:48:53",
-        "sha256": "51f8180465aefd6c379aee27a5848eecc8235441edaf44f5cede950a7330ecc2",
+        "size": 12266,
+        "mtime": "2026-12-27T00:05:02",
+        "sha256": "cb600ebfe116de3f0a00b2152222fe3dd859500c7ec05bccdd2967d771812630",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],
@@ -632,12 +884,21 @@
       },
       {
         "path": "scripts/axr_npc_vs_box.script",
-        "size": 15074,
-        "mtime": "2026-12-20T15:01:18",
-        "sha256": "c254f2490e7c832399445d74b5654f17da1cfd66c3b8dc84f7455ba22a17c8df",
+        "size": 15450,
+        "mtime": "2026-12-26T15:05:54",
+        "sha256": "2e6f6a46a73c9cdfceddbb5c2e0ec866582202afda6926a48a3bc7cf6b0b74ab",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
+        "path": "scripts/axr_radio_in_heli.script",
+        "size": 11154,
+        "mtime": "2026-12-26T15:05:54",
+        "sha256": "1dd3bc206884edb09b515c117098d9812e43ce4ad8d72a24f1692eb4b59c7cf4",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -647,8 +908,7 @@
         "mtime": "2026-12-20T15:03:27",
         "sha256": "fdf6e9850fab2dfdd2d15c70240907a02ef8865f44f49d5aad058de12be6242c",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -658,16 +918,15 @@
         "mtime": "2026-12-19T19:52:40",
         "sha256": "ddbd35c59b1f5b45f6bb3ea28928130c12701bee0ac6a7e518f5d52a73cd4397",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
       {
         "path": "scripts/bind_campfire.script",
-        "size": 7732,
-        "mtime": "2026-12-01T17:06:21",
-        "sha256": "f5af720cc75388cc274c83f4c3f86d02a4fd19668bb212a236f28afc52c549b6",
+        "size": 7787,
+        "mtime": "2026-12-23T12:35:27",
+        "sha256": "a32a9f5749cc52eacd55f16725bfc08fb4d165d0b210c87e4b3477f1fab6bb31",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],
@@ -684,46 +943,82 @@
         "in_official_patch": true
       },
       {
+        "path": "scripts/bind_physic_object.script",
+        "size": 6152,
+        "mtime": "2026-12-25T22:14:47",
+        "sha256": "3df4b4afd571215cf6c8aa1d80204aebf91783f82f43042fab1e01526175b957",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "scripts/bind_stalker.script",
+        "size": 20855,
+        "mtime": "2026-12-27T00:05:01",
+        "sha256": "950d3e877656f841334e0fc2b88d8555338e48352ff1b259b7333c25e0fff09c",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
         "path": "scripts/bind_stalker_ext.script",
         "size": 13236,
         "mtime": "2026-11-01T20:05:31",
         "sha256": "a1a422d32aa29bd9798ced4e8bae125cfcdda5c391b9f681a7358e20ca7384c4",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/dynamic_news_helper.script",
-        "size": 16216,
-        "mtime": "2026-12-05T00:28:40",
-        "sha256": "cad44ed062b7f53d936c8a50ced53d920019c072ac572df8e1c1c22911e9c580",
+        "size": 16403,
+        "mtime": "2026-12-23T12:35:27",
+        "sha256": "690a5832c38f842562f8095c2455eacddef2dec6cbdd667d607d984831c7877b",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
+      },
+      {
+        "path": "scripts/gm_actor_hunter.script",
+        "size": 9038,
+        "mtime": "2026-12-24T23:21:21",
+        "sha256": "50ad21914cdf06e665b141a54382a2a84f977b25a99fb3ab45684fee7902b234",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/gm_armament.script",
-        "size": 17856,
-        "mtime": "2026-12-13T00:54:41",
-        "sha256": "434f5ac1ea056a40c5bc497c26491f2d8025bd19e8fe2b737f17a48ece40ea65",
+        "size": 15386,
+        "mtime": "2026-12-24T17:40:47",
+        "sha256": "1b95ab41cc510058a2c5fde42e2e8e16a25e650b7124b0e54881b36f47233ea1",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/gm_faction_leaders.script",
-        "size": 14327,
-        "mtime": "2026-11-09T13:09:43",
-        "sha256": "6a5ebe4e4385df8eab91c105025162ac8e93f46d472155273766166d980890a1",
+        "size": 15409,
+        "mtime": "2026-12-24T23:22:41",
+        "sha256": "619d28c4129c74e2f86ee2d505a89a4872c4659242ba7f85621d2a2193bb4c84",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "scripts/gm_faction_leaders_events_after_dead.script",
+        "size": 29379,
+        "mtime": "2026-12-24T23:54:13",
+        "sha256": "558c32794bbcbf273a0b3298ce03baaa784e3fd5c9d14af96242e4e2a0719457",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -733,10 +1028,19 @@
         "mtime": "2026-11-03T22:37:02",
         "sha256": "c1447f730158de15432dfd8d49c87691f8bd39184a681889429028f91aca08cd",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
+      },
+      {
+        "path": "scripts/gm_orders.script",
+        "size": 17810,
+        "mtime": "2026-12-27T00:05:02",
+        "sha256": "d4cbba5ce047e7d2e2a2c894a46a46003d116aee459b9ef20223206404ca71d9",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": true
       },
       {
         "path": "scripts/gulag_general.script",
@@ -744,30 +1048,37 @@
         "mtime": "2026-12-21T00:34:10",
         "sha256": "ca2b469192366988425bc78d451a19a306506741738c6bd9847feeed37c807ff",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
-        "path": "scripts/gw_combat_wounds.script",
-        "size": 10891,
-        "mtime": "2026-12-20T20:25:27",
-        "sha256": "4974096e318070d2eff4236ae12ca50640259c42d2c4581acfd6e6a4ec60b45c",
+        "path": "scripts/gw_ai_medkits.script",
+        "size": 8995,
+        "mtime": "2026-12-23T01:54:23",
+        "sha256": "8c9b82daee10ce7bf878dc2aa8dcbf643738617ecd04b508be398bc7e228e2ab",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "scripts/gw_combat_wounds.script",
+        "size": 10945,
+        "mtime": "2026-12-23T12:35:27",
+        "sha256": "382a63448f4790391571da42615c53d107e3b652c3c667132732dfeb5eb94439",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
       {
         "path": "scripts/gw_garrison_balance.script",
-        "size": 14134,
-        "mtime": "2026-12-20T15:02:15",
-        "sha256": "ce041851227adbb0b66e8923541db24a27a6de15ede8f0979d84641c790e0254",
+        "size": 14879,
+        "mtime": "2026-12-23T21:59:36",
+        "sha256": "a3f0e1e634af064fb0cabe3408cf9c6761c66aaba7ff76c058ec22022a28e418",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -797,19 +1108,17 @@
         "mtime": "2026-12-20T19:21:02",
         "sha256": "205a8743b62713d81d7e7d73bdd0c2971dde8b553e656f57ea24cfa0ea4741cb",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/gw_smart_cover.script",
-        "size": 92237,
-        "mtime": "2026-12-21T03:33:31",
-        "sha256": "be5a0bea89284378c59f1055b62372dd47bb84d0775fdeb7d378dcc2534d8d90",
+        "size": 93572,
+        "mtime": "2026-12-27T00:05:01",
+        "sha256": "ba40d2906e688f5b3d1abb71375dcf228b3b1318267a6786dd673e9f8db3fec7",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -819,19 +1128,17 @@
         "mtime": "2026-12-12T23:56:58",
         "sha256": "dab096452e8f9182ab39cea745a8006e12836813278c7060c384f7625d529def",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
       {
         "path": "scripts/gw_squad_combat.script",
-        "size": 1175541,
-        "mtime": "2026-12-21T18:08:46",
-        "sha256": "615be95bd157adc1836f58b71c57b174db041b0642a306112b5b5d7d02b120be",
+        "size": 1179339,
+        "mtime": "2026-12-27T00:16:23",
+        "sha256": "c77065753b1e7286dbd75dcdde0ee5a002bc6033dcfbd12b2f284cac35a68b17",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -841,8 +1148,7 @@
         "mtime": "2026-12-18T00:28:34",
         "sha256": "32994bb27808c50adcd9905bea0ec81633bd6d556f4b0f3889bc65bed0265944",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -852,8 +1158,7 @@
         "mtime": "2026-11-29T03:03:57",
         "sha256": "98dcc7d0dd0259a13a10f506da12e4a4e641ae90be99e564ea8eb1f443ca51b0",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -863,8 +1168,7 @@
         "mtime": "2026-11-17T12:32:38",
         "sha256": "7a6bcecac9714aec37cb73f1adbe52bc7859bfb5abef09b565e2aa81a1394fc2",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -880,20 +1184,29 @@
       },
       {
         "path": "scripts/gw_squad_tactics.script",
-        "size": 111574,
-        "mtime": "2026-12-20T20:26:29",
-        "sha256": "934dd0f7041fb48e09b13c7f7becbb63b36d45af0743d5a15a5a6c54b4b5baaf",
+        "size": 111769,
+        "mtime": "2026-12-23T12:35:27",
+        "sha256": "4d854b65c7d71eb0b398d1db8b039507b017ec119219aa5755f0b1c22d1ff2ee",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
       {
         "path": "scripts/gw_zombied.script",
-        "size": 62857,
-        "mtime": "2026-12-15T02:20:25",
-        "sha256": "65a7b59284942ce6b906f1362a0a6e22411fe195aff85672750a91f25bd5b295",
+        "size": 62771,
+        "mtime": "2026-12-27T00:05:02",
+        "sha256": "3f297da2058691d606a0583a59d910ce8165d9b00dab5d85ff6e1112ba0df502",
+        "reasons": [
+          "mtime>=2026-10-31T16:40"
+        ],
+        "in_official_patch": false
+      },
+      {
+        "path": "scripts/gw_zt_version.script",
+        "size": 629,
+        "mtime": "2026-12-27T00:54:56",
+        "sha256": "f83607ba584b1a8e563f8f36103e8efb9a116a601d4c376ad32168f958f92fdf",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],
@@ -905,8 +1218,7 @@
         "mtime": "2026-12-05T00:29:05",
         "sha256": "5d5721b962a4bb62044698aa7875a068e6327480ffe3ddfbf66852fc9ae8bd07",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -916,8 +1228,7 @@
         "mtime": "2026-12-05T00:28:40",
         "sha256": "e8f5bb48a580714702815300c1504db807dcfa3f12f94b67740f6bd15d5b4e3b",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -927,8 +1238,7 @@
         "mtime": "2026-12-05T00:28:40",
         "sha256": "936b20a35e64eac8ed0c62fb408f824731d59fef5738a07ba418b795e09ffebb",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -938,8 +1248,7 @@
         "mtime": "2026-11-01T01:08:08",
         "sha256": "86552d98a79c77d5ab597c8ed5a2885502c88bd3d8dca5336edb0a6100404de6",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -949,8 +1258,7 @@
         "mtime": "2026-12-05T00:28:40",
         "sha256": "44c1c0b06d4ebae1437ee443a531e3c103d227d7dfbecec1ecd300449b5044f1",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -960,19 +1268,17 @@
         "mtime": "2026-12-21T03:50:14",
         "sha256": "ffccaea6f1e9e07e802c7c4c84f45f2363d6b9ab9211741ead8323e76f0b38ed",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/npc_death_sound.script",
-        "size": 1784,
-        "mtime": "2026-12-05T00:28:40",
-        "sha256": "fff169bb61e6af8a11d8dd9674508196aa2458b71610ae7c9a97a25eb26917a7",
+        "size": 1884,
+        "mtime": "2026-12-23T12:35:27",
+        "sha256": "c27ca20af769cd51a16ad057d3cd654aed47930c5238661adbd9e98efbf4290a",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -982,8 +1288,7 @@
         "mtime": "2026-12-18T01:15:23",
         "sha256": "9dc6c57b3d6740adbe4916045afafbc54037fd5dc8771ebe93ba5574392f77c4",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -993,16 +1298,15 @@
         "mtime": "2026-12-06T23:48:28",
         "sha256": "f7f8fc40b944bb3d96747e6e79d17958636b99a8cb15b1160a33082e8a6c4209",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/ph_door.script",
-        "size": 14848,
-        "mtime": "2026-12-02T14:56:07",
-        "sha256": "bd1b96eeb90833dbca7845bd864b941a4057cf8c9c65ef586f64d500385b4f54",
+        "size": 38060,
+        "mtime": "2026-12-25T22:57:34",
+        "sha256": "d57bc6ec2255f79e52efb3782b569cb5d2a1bfbea9f20d012e8edf43badd4373",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],
@@ -1010,12 +1314,11 @@
       },
       {
         "path": "scripts/post_combat_idle.script",
-        "size": 14240,
-        "mtime": "2026-12-20T03:31:17",
-        "sha256": "2205fe0c2d46583f511077f0e3654fc711a1af0be19005f75de981b9aba1ac37",
+        "size": 15263,
+        "mtime": "2026-12-26T15:05:47",
+        "sha256": "68053394b51131c168ffa60258863ec14172b7c1022247db8ede2b9b3ce8bd60",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1025,8 +1328,7 @@
         "mtime": "2026-12-20T15:01:04",
         "sha256": "ecf25df856757f22d8860d2afb301e14fdf4a6b7ee6a5ee5990fe10948834529",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1046,8 +1348,7 @@
         "mtime": "2026-12-16T04:39:57",
         "sha256": "ec87414984b050b4572657172e0f84bb10eb32d5cdf45c87f61da2c4a1dee8b6",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1057,30 +1358,27 @@
         "mtime": "2026-12-18T01:15:23",
         "sha256": "aaa161d0b29b760eea35b0bcec2e00f1a9c6eb7389eacf59cbae7f49b037538f",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
       {
         "path": "scripts/sim_brain.script",
-        "size": 23371,
-        "mtime": "2026-12-20T15:01:04",
-        "sha256": "1d25db3a09027581c11aa405611bd94c0428789ec10c225058338660fa57a0ce",
+        "size": 26302,
+        "mtime": "2026-12-24T20:12:46",
+        "sha256": "3aa19cda58fa0098ca212b4cd4932a15da2afa5ae4ea85439b8bda076a75eb22",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/sim_combat_manager.script",
-        "size": 20542,
-        "mtime": "2026-12-21T16:16:49",
-        "sha256": "db0be85b9a6a0ba47784b7e4d0ecab88cba2c201b8b54744043aa244d0ad5527",
+        "size": 20680,
+        "mtime": "2026-12-23T12:35:27",
+        "sha256": "8459ff5108719b349dba19f5eb95a63993c1b16ba6bdd3546c7fc7737b14b633",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1090,41 +1388,37 @@
         "mtime": "2026-12-20T15:02:15",
         "sha256": "6b36dc8cbc74c94c3c36309ba4ddc6938b42f841a31cb16ff7f418fac7754f0b",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/sim_garrison_pack.script",
-        "size": 22801,
-        "mtime": "2026-12-20T15:02:15",
-        "sha256": "9c49d8e6cd0611db8b2b0e2fd226997dd9d049187d4f4c97cb6cc83c94025db2",
+        "size": 33803,
+        "mtime": "2026-12-24T23:20:57",
+        "sha256": "75dc17ea334856696fc96773f668dfabf6d7c189ed5d6815050dd34392cfc23b",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/sim_offline_control.script",
-        "size": 46057,
-        "mtime": "2026-12-20T19:21:01",
-        "sha256": "59f9e57bab77d67bba8ed1e6f571835c2eeae75ab426788407e38f2e3a79f205",
+        "size": 48650,
+        "mtime": "2026-12-27T00:05:01",
+        "sha256": "f7435a60c70f5c9d7452f569f22e4d28b675a206ce73031015ade8691e8e6e47",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/sim_smart.script",
-        "size": 121669,
-        "mtime": "2026-12-21T16:50:30",
-        "sha256": "0ca759e0374debb7aac9b390451058155b643e53b42e66704ea5180edd17ed90",
+        "size": 129917,
+        "mtime": "2026-12-24T23:20:57",
+        "sha256": "0e1b1c4385e0ea8b02f58a6f82b7e6ee75515935473cbcb10b5c68b306e939f0",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1134,30 +1428,27 @@
         "mtime": "2026-11-19T01:21:54",
         "sha256": "d89182f5e71cc192f43ec3521e332089fb01c87ad41772a2024c27ddf45e6543",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
       {
         "path": "scripts/sim_squad.script",
-        "size": 81932,
-        "mtime": "2026-12-20T03:31:31",
-        "sha256": "49516f96294b84afeac6fa7ceb4911ef03ae1e18fbaf9e7be8fd2f6fd5092c52",
+        "size": 82083,
+        "mtime": "2026-12-24T23:20:40",
+        "sha256": "aebf08dcc1a03fe71cbf832be510b9e90336e515ff76862e2211f46d2da24e1a",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/sim_squad_scripted.script",
-        "size": 101258,
-        "mtime": "2026-12-21T00:13:25",
-        "sha256": "5b98efefe0e719a620b9186973413951145be71c99e761aa5581149a3fc1734d",
+        "size": 103348,
+        "mtime": "2026-12-26T23:48:45",
+        "sha256": "d8b36e2221ee38a6e4b2467ca59a7683826bea677f2ed795c07dc3530014a788",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1167,8 +1458,7 @@
         "mtime": "2026-11-05T09:33:37",
         "sha256": "3b33f86365e6390014a4b75862dc571f98a96bb3891e97559cfb4f18c844aed3",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1214,34 +1504,31 @@
       },
       {
         "path": "scripts/smart_terrain.script",
-        "size": 71649,
-        "mtime": "2026-12-12T23:55:57",
-        "sha256": "07b27cacbff869793af0151f221a086e863c6e48b710e6e4afbdf52b6affd089",
+        "size": 72586,
+        "mtime": "2026-12-24T23:20:57",
+        "sha256": "8a90387dc7847610a6f447e473f049eba5d81fd0cae21489e83ad4d1906da26c",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/sound_theme.script",
-        "size": 29976,
-        "mtime": "2026-12-05T00:29:05",
-        "sha256": "9fd2ccaa9ee2fefc43d50192b76e6655e95f585919fecc6f796dc734bafd0d33",
+        "size": 29910,
+        "mtime": "2026-12-27T00:05:02",
+        "sha256": "2afe342f1086084a35a6a8c52cc4fe2f1cbff5878381f9dcdc0b66462091aa5b",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/sr_camp.script",
-        "size": 20850,
-        "mtime": "2026-12-01T14:47:15",
-        "sha256": "69b4e5d87c310efd772eaea4daaf2c9bda7c0d206d656dc7dc37fc801c351928",
+        "size": 21555,
+        "mtime": "2026-12-23T22:11:42",
+        "sha256": "aa427c6b563b91407123dd7438fc1a3d3dea3f7fc595d206c08074c61773f15e",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1257,9 +1544,9 @@
       },
       {
         "path": "scripts/sr_light.script",
-        "size": 5848,
-        "mtime": "2026-12-10T00:42:28",
-        "sha256": "bb9efe0896caec81ad7a4c2d503a9ce81f82776fed94bff8fe6f0adf24292ff0",
+        "size": 5906,
+        "mtime": "2026-12-23T12:35:27",
+        "sha256": "f76c77c73844fb1d0c3197a5dade063a3eed1a1383fdb9f09c3dfc489254c76d",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],
@@ -1271,8 +1558,7 @@
         "mtime": "2026-12-05T00:29:05",
         "sha256": "82b6d662f947be53a885f6e1e177f5667a12f3bd15915fd5f392bef03eea2d2a",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1282,8 +1568,7 @@
         "mtime": "2026-12-05T00:29:06",
         "sha256": "e9503b14e8b170b8ddbf6b6a94253d3829306e0cc047795236896f105ac71cba",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1293,8 +1578,7 @@
         "mtime": "2026-12-05T00:29:06",
         "sha256": "b0c25f743078e5c5b98b8c89ea542397ce9eb1d93931908a46af24e1c95fa221",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1304,8 +1588,7 @@
         "mtime": "2026-12-05T00:29:06",
         "sha256": "8af69e1121ba2fa73e5b53f73a0176256350014bae4119002c9f0fb785bf2838",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1325,8 +1608,7 @@
         "mtime": "2026-12-20T22:07:47",
         "sha256": "480bf9122525efbbc998e173c0312e1eae42b545dad6daaac5b6cd54667e2610",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1336,8 +1618,7 @@
         "mtime": "2026-12-20T19:41:03",
         "sha256": "d1577726c29fce16528bd8d51f91cbea7790f54c9be6acf1b5a2860c963f4208",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1357,8 +1638,7 @@
         "mtime": "2026-12-20T19:41:03",
         "sha256": "9b8b0c0890215bee843d70e1eb8d613a2f629cffbbcf6a20b4a6efddd9c23a5e",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1368,8 +1648,7 @@
         "mtime": "2026-12-20T22:07:47",
         "sha256": "9946469dd0978b705ef5e13bf05c676c61089a62c26d88d40dcb32154cdf0ad1",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1379,8 +1658,7 @@
         "mtime": "2026-12-20T22:07:47",
         "sha256": "886e9490316e0f7035167d42c7ed3cd2a711807f9bb0318dbcb1eabfeb55657d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1390,19 +1668,17 @@
         "mtime": "2026-12-20T22:07:47",
         "sha256": "91bcd1ce260174387ad217a83fbbca2420518bbf224ed6085e685acb92cd9502",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
       {
         "path": "scripts/state_mgr_weapon.script",
-        "size": 22556,
-        "mtime": "2026-12-20T21:01:39",
-        "sha256": "4931def1702b8d94f5cff2073f35b380973cff2f5fae55130b4c4bd7d4a1dc6e",
+        "size": 22496,
+        "mtime": "2026-12-23T01:54:24",
+        "sha256": "58039ec318d54387b033979ad3c3f76d020dba23e3ac0e31486a7a007b112a00",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1412,8 +1688,7 @@
         "mtime": "2026-12-20T15:01:04",
         "sha256": "1767203ea5ae9609ea13ba6d25e7c9c0780b2403bf73780de4d79ff997b8c825",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1423,8 +1698,7 @@
         "mtime": "2026-12-05T00:28:40",
         "sha256": "66484024a5b32ad3a66a1b28a3d2135a62ef2508e0d2c04887d635059fe5155d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1434,8 +1708,7 @@
         "mtime": "2026-12-21T03:33:31",
         "sha256": "feb2a721bcf1b8520de860b626719f05e174fa212a78897fff118f8357ecf9b7",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1461,12 +1734,11 @@
       },
       {
         "path": "scripts/ui_main_menu.script",
-        "size": 13570,
-        "mtime": "2026-12-05T00:29:05",
-        "sha256": "b1e175b0fdc15519b8b8019969c2906106c90d398fe59af448d529cf8f341f7e",
+        "size": 14220,
+        "mtime": "2026-12-23T01:54:23",
+        "sha256": "23171250ee6c829488bf03c6154e2ee9a97162384cc0a931ec9bb1a9231a0d47",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1496,8 +1768,7 @@
         "mtime": "2026-11-19T01:21:54",
         "sha256": "5a349f606218e7c5238e389e2a9f15bc9ff3bc4b2c23809251dbe0ec7010f491",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1507,8 +1778,7 @@
         "mtime": "2026-11-19T01:21:54",
         "sha256": "0a01856b08242e8196256845f789af2ca09567b8ce7d7dbc572a74e680896b3b",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1518,19 +1788,17 @@
         "mtime": "2026-11-05T23:48:53",
         "sha256": "6870c7a29fe1e33c95cbd96c07df47da10df5f496bbd579d12b751c4a88f777c",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
       {
         "path": "scripts/utils.script",
-        "size": 54706,
-        "mtime": "2026-11-30T02:35:32",
-        "sha256": "fb46d653a80e7ad05325e502add7173197a5821df66435e7e24ea3243fa88854",
+        "size": 54605,
+        "mtime": "2026-12-24T20:12:46",
+        "sha256": "11e10e3d9176b3121c46361fb0647fb3336b21a33d9f5eb3f3c13fe2d4b6269c",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1550,8 +1818,7 @@
         "mtime": "2026-11-15T21:46:44",
         "sha256": "e25b9e945a25fca5a8c72bf0dcc775c7d89404bd833e9ff3048dd2ff48108191",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1561,8 +1828,7 @@
         "mtime": "2026-12-21T03:50:14",
         "sha256": "09600d607e6f5e1c079bb685b3689f008838f571f7dc08627b889e157a1d51ba",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1592,19 +1858,17 @@
         "mtime": "2026-12-20T15:01:18",
         "sha256": "07c9003426cc30203f7b348f4bba8ff1f645d4f9586caa9243cd3755267ed8c2",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
       {
         "path": "scripts/xr_combat_ignore.script",
-        "size": 17818,
-        "mtime": "2026-12-13T00:54:41",
-        "sha256": "09e5996105494acc1047ef1a9b1930e2cc9141bf07f97dd53cfe06468f1c2ecf",
+        "size": 24304,
+        "mtime": "2026-12-24T20:19:01",
+        "sha256": "771dfc5137aeea3e3160e216e2bf0233a259a4b1b3d1a76a319da07bad322286",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1614,16 +1878,15 @@
         "mtime": "2026-12-13T00:54:41",
         "sha256": "4ef996d314e1bf734faf3c8a00cbd7cc03e0ea81a61f5302adf420f5baf1fb87",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
       {
         "path": "scripts/xr_conditions.script",
-        "size": 98010,
-        "mtime": "2026-11-30T05:35:24",
-        "sha256": "eacda25626b3f414a3ebb1cefc78575d8ed035d2ab5c4c82887d0c231d5cc998",
+        "size": 98564,
+        "mtime": "2026-12-27T00:05:01",
+        "sha256": "7321761ae0bc8d95558a8cb3097eacaad4838d9d21a259661b187b93932c9f45",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],
@@ -1631,34 +1894,31 @@
       },
       {
         "path": "scripts/xr_corpse_detection.script",
-        "size": 33182,
-        "mtime": "2026-12-19T19:52:40",
-        "sha256": "184c8d58a739d4feed37c0bdc1b01975afc7370a5c034875cce590c3749bde38",
+        "size": 33342,
+        "mtime": "2026-12-26T15:05:47",
+        "sha256": "ceb535f00cc8db4f29129e50943ea95bae6bf6e820d41d34f20d9253e4c4882d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/xr_cover.script",
-        "size": 19782,
-        "mtime": "2026-12-20T19:19:28",
-        "sha256": "d86e50fe5a5560e922f15c0eb14344a2b615e381951f1ced56971a936f3e6ae6",
+        "size": 19909,
+        "mtime": "2026-12-23T12:35:27",
+        "sha256": "c944015d1fc8507d9297c70df34f53fedc89316e2f645df921e457b37da54b77",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/xr_danger.script",
-        "size": 65483,
-        "mtime": "2026-12-15T14:53:09",
-        "sha256": "e2bbcdd50fea8e2b195ece66e25df9fc96c7d76234f2ed44ad2734727c08e07a",
+        "size": 73867,
+        "mtime": "2026-12-26T23:22:53",
+        "sha256": "4687640521063d46102c8c8acc3bb9b776c6377a9d768154990878fc3078b49d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1668,63 +1928,57 @@
         "mtime": "2026-12-20T15:02:35",
         "sha256": "834f814d91b5e031c5705ee9ec1f61e8b61ae42af51616550b16484b21412a23",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
       {
         "path": "scripts/xr_effects.script",
-        "size": 150591,
-        "mtime": "2026-12-10T00:42:28",
-        "sha256": "33e197aa941571945ec9c7de4c4969434d606416e322c8180ecb9f1e0be94a42",
+        "size": 150645,
+        "mtime": "2026-12-23T12:35:27",
+        "sha256": "6d427523bbcf4ffa9c50ae75e276dd858dac968f90eadd37a2858c05cc91cb42",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/xr_gather_items.script",
-        "size": 28052,
-        "mtime": "2026-12-19T19:52:40",
-        "sha256": "c671193ed4e9026db49f4e18eb650f271df26aed6c3ee71fb72e87db831be98d",
+        "size": 28216,
+        "mtime": "2026-12-26T15:05:54",
+        "sha256": "7242bdc08e60b17cc8fbe0a16ab2ba351721d6baec6c94f4bc74f1a02385d280",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
       {
         "path": "scripts/xr_help_wounded.script",
-        "size": 46642,
-        "mtime": "2026-12-20T20:25:27",
-        "sha256": "ff9ff12f5baf0227afdb844847335230f43edabba29d908d7a35d92a10b57eb3",
+        "size": 46964,
+        "mtime": "2026-12-26T15:05:47",
+        "sha256": "204adc74c9dca430b91e87c8226c7893bb6738b972773be08396faf8d0194c92",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
       {
         "path": "scripts/xr_meet.script",
-        "size": 35419,
-        "mtime": "2026-12-19T19:52:40",
-        "sha256": "dbb3258226b65e21c93b9ce3f594df10ca6e03b75c6ae4cbb242d6fae3c1aa8d",
+        "size": 44706,
+        "mtime": "2026-12-26T15:19:38",
+        "sha256": "7eae57e28949b6e7b93e118a847287d462e4a1c4af7903b8c5cbdd41061e579d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/xr_motivator.script",
-        "size": 30840,
-        "mtime": "2026-12-20T15:00:44",
-        "sha256": "e00a7ac967ca19e27dcd8cdeeddbd6752695c3bfe39c29737319487fd6efbed8",
+        "size": 32015,
+        "mtime": "2026-12-26T23:23:21",
+        "sha256": "6b80b032ce539da4dcbb95c65949fca722dfc9891ba276d0cf04381205f3bafd",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1740,12 +1994,11 @@
       },
       {
         "path": "scripts/xr_reach_task.script",
-        "size": 96256,
-        "mtime": "2026-12-21T00:15:47",
-        "sha256": "a88c38fcad79d241a20554fdae7133d2522fcb6034baec11684502bef1e03dec",
+        "size": 97985,
+        "mtime": "2026-12-26T23:49:02",
+        "sha256": "6524458620451f446d5644b198882aaa979fcd2028276f1f583eeeb2cae6b2f0",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1755,8 +2008,7 @@
         "mtime": "2026-11-09T13:00:05",
         "sha256": "9a43a647dc85d630f06319e933e73d36fddb13dfcecc0fd5fcba4b9ee69bc7fe",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1766,8 +2018,7 @@
         "mtime": "2026-12-05T00:28:40",
         "sha256": "a7373ba140e17edfd8c94c2f0ff63838b8d26ed27b776fb89ecd6298a26cb165",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1783,12 +2034,11 @@
       },
       {
         "path": "scripts/xr_wounded.script",
-        "size": 43697,
-        "mtime": "2026-12-20T21:02:26",
-        "sha256": "85cac5e10c0a92cb03e5873e959a5cad539a80582f47489e064d5610344f2c10",
+        "size": 43810,
+        "mtime": "2026-12-23T12:35:27",
+        "sha256": "33d40b65a0c9da6134360094f9f868c23ed73c87c0738c1010683a9dc15dd1b1",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -1798,30 +2048,27 @@
         "mtime": "2026-12-05T00:28:40",
         "sha256": "0aefb09856040b8324d21d85298c7b9583860fe1ca5887547865a614e853510c",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/xrs_facer.script",
-        "size": 25284,
-        "mtime": "2026-12-20T15:03:27",
-        "sha256": "2e50d40fa003140153f36986c8c252a28d89077ea845885d765cf41c0a54ca92",
+        "size": 25338,
+        "mtime": "2026-12-23T12:35:27",
+        "sha256": "f7589bdf07833e937bf546730291df957318a5a17ecb549fb1186535af146a72",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "scripts/xrs_kill_wounded.script",
-        "size": 27654,
-        "mtime": "2026-12-10T21:09:29",
-        "sha256": "69c1bc3e4bb4dd36cf396b5e75f6e44cd9bd760448ea75958cdee9692ea9532d",
+        "size": 27672,
+        "mtime": "2026-12-23T03:22:58",
+        "sha256": "b382d331fcbf87c2a5f8ea262303b7fb4843eca91eb6919ddda6107d22c2d7da",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       }
@@ -1833,8 +2080,7 @@
         "mtime": "2026-11-07T22:32:53",
         "sha256": "402c47cb676f7563ca2acf1cecfff35afd3359798e97c0a46d9fe396806f3ec6",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1844,8 +2090,7 @@
         "mtime": "2026-11-07T22:32:53",
         "sha256": "dc916038207c5c60ea54c7cf4bd30908b0ea36c7f3c08d99bfcbb694267d491b",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1855,8 +2100,7 @@
         "mtime": "2026-11-07T22:32:53",
         "sha256": "743ace03207eb4ffc6390c7807215afc36606ba72aaf40631eebfc4660ea080e",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1866,8 +2110,7 @@
         "mtime": "2026-11-07T22:32:53",
         "sha256": "d074639e08c3bd9af6551fe6e18bb729fd2a9382dcc03bc5e723bbf9854629bb",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1877,8 +2120,7 @@
         "mtime": "2026-11-07T22:32:53",
         "sha256": "81b22d0de696f2fe81b7aa75d0a212e905716867c6fcbbb7886797bf40fb9a12",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1888,8 +2130,7 @@
         "mtime": "2026-11-07T22:32:53",
         "sha256": "5e1e980bc225d40427e433cf83843610a58c3a867881954a3204e79e375b17ff",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1899,8 +2140,7 @@
         "mtime": "2026-11-07T22:32:53",
         "sha256": "b2ca4d6fbf3a7d1d6f58cc1d186039a6c58693f3f52550d93e7c61206864f150",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1910,8 +2150,7 @@
         "mtime": "2026-11-07T22:32:53",
         "sha256": "f02deb7a7e82fe0f8321553f0f7d7da4fc241cf7cc456a913f15f8dc3b382ff9",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1973,8 +2212,7 @@
         "mtime": "2026-12-20T01:44:25",
         "sha256": "62f8df8609eb3f7c087454a9873e7cf77a426575c0050f33a355ba8b87c49853",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -1984,8 +2222,7 @@
         "mtime": "2026-11-28T00:41:21",
         "sha256": "35a826c99b12cb407a3a539f724e17993aa54c59373a1517657df2e533eba90d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2037,8 +2274,7 @@
         "mtime": "2026-11-07T21:47:24",
         "sha256": "3ae2260308da8e6e61211de1eec792425d2dbf6eebf073d747461f93f76dcd0c",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2048,19 +2284,17 @@
         "mtime": "2026-10-31T16:54:06",
         "sha256": "036254e10bcfed4956f49392ef8c20cec2a9598bd66d4e879f5ea0049e99b48c",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
       {
         "path": "configs/misc/armament/csky.ltx",
-        "size": 9321,
-        "mtime": "2026-11-04T03:08:35",
-        "sha256": "760baaf54204d43626ce202c4622934963fc39e1bbeabbf98a03c74516836bc8",
+        "size": 9473,
+        "mtime": "2026-12-23T21:46:53",
+        "sha256": "bf2f0cc6bb474fa4abe030543b828e1332c443f08347f7a1f90646a9b53afc44",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2070,8 +2304,7 @@
         "mtime": "2026-10-31T16:54:06",
         "sha256": "3dcef8451470282a5bbfc341eec8f79eda98de15dafeefe041f329ee45d12186",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2081,8 +2314,7 @@
         "mtime": "2026-10-31T16:54:06",
         "sha256": "c6aafe1d07ce6c4b9f265b77929961d6ca664ea44ca6ef97addf2d3f591ec282",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2092,8 +2324,7 @@
         "mtime": "2026-11-07T22:47:26",
         "sha256": "44e0f58cf74121a8fa4e394d6fa90d06261363160a21f8d37b7f874e975d6b7d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2103,8 +2334,7 @@
         "mtime": "2026-10-31T16:54:06",
         "sha256": "ddb9877b1dd15697177bfb886a71f8e88cc39d9bd5fbdc33cf02d62b1a5d44b0",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2114,8 +2344,7 @@
         "mtime": "2026-11-07T22:47:26",
         "sha256": "44e0f58cf74121a8fa4e394d6fa90d06261363160a21f8d37b7f874e975d6b7d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2125,8 +2354,7 @@
         "mtime": "2026-11-07T22:47:26",
         "sha256": "44e0f58cf74121a8fa4e394d6fa90d06261363160a21f8d37b7f874e975d6b7d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2136,8 +2364,7 @@
         "mtime": "2026-11-07T22:47:26",
         "sha256": "44e0f58cf74121a8fa4e394d6fa90d06261363160a21f8d37b7f874e975d6b7d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2147,8 +2374,7 @@
         "mtime": "2026-11-07T22:47:26",
         "sha256": "44e0f58cf74121a8fa4e394d6fa90d06261363160a21f8d37b7f874e975d6b7d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2158,8 +2384,7 @@
         "mtime": "2026-11-07T22:47:26",
         "sha256": "44e0f58cf74121a8fa4e394d6fa90d06261363160a21f8d37b7f874e975d6b7d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2169,8 +2394,7 @@
         "mtime": "2026-11-07T22:47:26",
         "sha256": "44e0f58cf74121a8fa4e394d6fa90d06261363160a21f8d37b7f874e975d6b7d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2180,8 +2404,7 @@
         "mtime": "2026-11-07T22:47:26",
         "sha256": "44e0f58cf74121a8fa4e394d6fa90d06261363160a21f8d37b7f874e975d6b7d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2191,8 +2414,7 @@
         "mtime": "2026-11-07T22:47:26",
         "sha256": "44e0f58cf74121a8fa4e394d6fa90d06261363160a21f8d37b7f874e975d6b7d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2202,8 +2424,7 @@
         "mtime": "2026-11-07T22:47:26",
         "sha256": "44e0f58cf74121a8fa4e394d6fa90d06261363160a21f8d37b7f874e975d6b7d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2213,8 +2434,7 @@
         "mtime": "2026-11-07T22:47:26",
         "sha256": "44e0f58cf74121a8fa4e394d6fa90d06261363160a21f8d37b7f874e975d6b7d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2224,8 +2444,7 @@
         "mtime": "2026-10-31T16:54:06",
         "sha256": "299710e3ad109b41961c0283d066dc5b95a139d4213e6cc349a4eb2d59c18601",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2235,8 +2454,7 @@
         "mtime": "2026-10-31T16:54:06",
         "sha256": "7d0badf13b39433075c4091402c15c257b5fc029de8a4a1563f60d4f1bae27bc",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2246,32 +2464,9 @@
         "mtime": "2026-10-31T16:54:06",
         "sha256": "9d35dc5621ae1fc53b36c33b3cdd812e32f0be508def3d7c8df1dd2157d17398",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
-      },
-      {
-        "path": "configs/misc/armament/killer.ltx",
-        "size": 14834,
-        "mtime": "2026-10-31T16:54:06",
-        "sha256": "3073ed18d5cd3eb0fdd2d3b1c2c601644df9e39e56925e6b701cfe6fdd3d33b0",
-        "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
-        ],
-        "in_official_patch": false
-      },
-      {
-        "path": "configs/misc/armament/monolith.ltx",
-        "size": 11100,
-        "mtime": "2026-11-07T22:47:26",
-        "sha256": "74f548d46894abae01ec8490edbff12c4c9caeeccac5e2a5c82498ff2522caa9",
-        "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
-        ],
-        "in_official_patch": true
       },
       {
         "path": "configs/misc/armament/osoznanie.ltx",
@@ -2279,8 +2474,7 @@
         "mtime": "2026-10-31T16:54:06",
         "sha256": "7bb7a67a1ec042032fbb07396a324bb10ad3618d7577f073791dfde75b7a48c3",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2290,8 +2484,7 @@
         "mtime": "2026-10-31T16:54:06",
         "sha256": "2bdbf474b770cefdcca7542b043a3f07611e0cc9314ba8da102f390995d878f4",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2301,8 +2494,7 @@
         "mtime": "2026-10-31T16:54:06",
         "sha256": "264ccacac7a07a6f68c5b03ac543c9aaa3a008e0bf60eb7526fa7c05cce23baf",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2312,8 +2504,7 @@
         "mtime": "2026-10-31T16:54:06",
         "sha256": "6fc6145ab79ec01ee25f0db25bf6b3219349ff6ecc2dae26f4eda47f6685c3e1",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2323,8 +2514,7 @@
         "mtime": "2026-10-31T16:54:06",
         "sha256": "5c4ac1f2d22e3300ac62701acaa8c6338f287597f28963bfb9ed48cf2cd9865f",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2334,8 +2524,7 @@
         "mtime": "2026-10-31T16:54:06",
         "sha256": "55d125a0fd12efb57daaa470cc7f797e5d01fed92e80e6af182bbb9a3b46afb9",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2345,16 +2534,15 @@
         "mtime": "2026-12-07T00:32:56",
         "sha256": "d589a4aa198818bf701e2b24fa45d091d7090578228a2d690024e2825080878e",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
       {
         "path": "configs/misc/squad_descr/csky_default_squads.ltx",
         "size": 5662,
-        "mtime": "2026-10-31T16:50:22",
-        "sha256": "af2cfb494b696445a016bd2af77b8af89ad87ecf2f021b6054a07bcfbf24ca48",
+        "mtime": "2026-12-23T21:46:53",
+        "sha256": "32467ef3cb94f6375bf1bd6d28a01094f3db31ebfe7f3543170ab0ed5938da77",
         "reasons": [
           "mtime>=2026-10-31T16:40"
         ],
@@ -2368,8 +2556,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "3677b20a38dadcc0149bdc890af0151fcd7c761b9a036785f1fa5fccda3033b4",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2379,8 +2566,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "7b043268f07ff595f37dfd60d23d04391274f11db13ba915b2c8ec23ae8213f5",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2390,8 +2576,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "c92fbbb491cef0d99ed20beea93f39017bba56cdc7e667f66ae7857634e10283",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2401,8 +2586,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "1bc4203a50f84ae92009d4de5d8d934b8ab97e8ab189607210ea7ceea88aac66",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2412,8 +2596,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "5291177406fc0cbbc0b83f9b8c8fea06753b6e62d4cd46927de83b5296185d12",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2423,8 +2606,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "e1080a960014351e2adcc890094b29e329e6776b8c1789cb89a02f8922c09143",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2434,8 +2616,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "b75325fb9ddfd687d732e0f81a45428c221d6e950a3c094c4cb6337c5ddc47c6",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2445,19 +2626,17 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "62804614be47c6554e1baa8e4f7cd87c3e9146e54ef53762af5c7ad75ba305bc",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
       {
         "path": "configs/gameplay/character_desc_general_csky.xml",
-        "size": 98638,
-        "mtime": "2026-11-01T04:54:34",
-        "sha256": "bf47d7a34ce02abc890bde5f5cadfa98d535b24f4550af8e446834b728054518",
+        "size": 98352,
+        "mtime": "2026-12-23T21:46:53",
+        "sha256": "ef7210282a00882726a17229e32da279967d62b714ef8fb843c2c228583d3ca3",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2467,8 +2646,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "3b988793fe792ff4c61d2801d8c9b695dd5674a61fe1a0d5411e6cdc734579cd",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2478,8 +2656,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "005257180e76c96ac2499a6cc0258afd03c7c8ec8aac7280c0d8f2bb4e8d3d48",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2489,8 +2666,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "191534d8758b862e800f897edb7fbe8de212f759a1af8341b6391c036b2b016e",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2500,8 +2676,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "1c792d4dd9fc728c416cdfc77526aa1a8e95443f6cbd7eadf84179741a356625",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2511,8 +2686,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "ff80e1662728926b4c580c5fafb28bd824f3615d2eb204705d0765c85fc6708b",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2522,8 +2696,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "fa690c8aec2d77f46492d2ae16171c7d7f706e27d1b1c0a2b360a4a288da51ea",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2533,8 +2706,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "d1338eec2e41da00771564c1b63f4d044497b9377183fe676a8fc04c7892dfc4",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2544,8 +2716,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "39367b9944175657390e9647c6dc082b03bb98c598a7cd7255b416abe088764d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2555,8 +2726,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "e9bf4771bada02116dc3cbf01a089231d28632cff70e4185efe006c59a109d83",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2566,8 +2736,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "54839e7fea33fa740a1305ea40eb077f7da286b4a15fac2a0a62f20c4c4a3e33",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2577,8 +2746,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "14b03f6f4dcaf958c526c2f14447ddc9eb35a31805a9d1249288bd5a5a51d1cf",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2588,8 +2756,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "6ce62a4180ef6f991ad5618bd1e0f6f430ddaf1c8a6e685715338690e29849e5",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2599,8 +2766,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "fcb5bc6eb63209bae6f534fba4d4e3b1814caca29756850e5b39fcb6ee983195",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2610,8 +2776,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "1376f4fb69fe25273b7c7233e04d92b8a362f073635aa5e9a0c85a49cfc7accf",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2621,8 +2786,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "cbc96459751e48a65bf55c4cc2cba0ebb8d0be4e4f99939962b0bcd366a6e73d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2632,8 +2796,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "0c03ffa2ec447da6e0dd92600a403e19e0223b316c311c61dde3a8fc87be018f",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2643,8 +2806,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "95a60cef174c35cd4b2c924af960901e9327a3734409a8df74e9f0699b7be797",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2654,8 +2816,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "037d664c1d8703d0de44f56c70eba6582a9f69ddf600b1bfd0283efef8c2bcaf",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2665,8 +2826,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "e56b02cd22aaf5df120d4961451567a56cdad30882fe09c5160171da753a3102",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2676,8 +2836,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "7a0a4f6fc176fc1f413384b2503c3513ad681a4cc78df9eea719d9b1a36c40dc",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2687,8 +2846,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "93ecd48f2200c66a45f0bcdd09abdf2622b6b575964ddeb7918c2f5b5e7ec363",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2698,8 +2856,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "5910344be2c26147fd06ec51f115f017c6d035e41edcf517eb685ac1d3f2a77b",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2709,8 +2866,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "e46499f65788f047e9ab1a216886da4df901e6499380eb8e731f5c3d2b1365a1",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2720,8 +2876,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "3d384aba0f9fc927702de3c489951c7ea5a4dd39934c69a58e03f6ce41d3ac77",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2731,8 +2886,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "2991cb892799fe0fe29137f3af3316c6e0b82b4cc3491be5630537f0439a3d9b",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2742,8 +2896,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "9fc088163f45a68b03e3ed846366cacd148e0e109da1a6ec30f9dd8f4ac6617f",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2753,8 +2906,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "5effba61cd44e970359090fb0d5aff36457bb1c68bc2ba1aade61938c923169c",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2764,8 +2916,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "8716ca7bff1a83232987196ef202a0aa866324a7cb55cf6089d7381c9eeec851",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2775,8 +2926,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "f095a1f6264a9ca0daa43d7323a38515ab43075028fe041cc29e60201962b38d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2786,8 +2936,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "8640f95f2c6b43e299d29a5594b7c7a7861031e1ad6179490b4ac8a46a0ca5d9",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": false
       },
@@ -2797,8 +2946,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "7bc8779ac1aa8abbad557f8042213afff3610cf273f2b2e6aa9d016cf748d91d",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2808,8 +2956,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "57e926d2974d0c0f5127f3563a8aaf32fbd2f06a3c9ef27633011485fa5def8a",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2819,8 +2966,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "0062b858e047593709dd8cf5e323fdac3fcd244917a26b3d06a0fcedbe6eea34",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2830,8 +2976,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "4a90509d1e7f6d3f43ddf4f56d1abaa07d86cb1a1ca82d88e4d418146af31187",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       },
@@ -2841,8 +2986,7 @@
         "mtime": "2026-11-01T04:54:34",
         "sha256": "a4b02e7844247da289e3c3151e54f6fca0562557de13f4497ea10988acb0d472",
         "reasons": [
-          "mtime>=2026-10-31T16:40",
-          "differs_from_earliest_backup"
+          "mtime>=2026-10-31T16:40"
         ],
         "in_official_patch": true
       }

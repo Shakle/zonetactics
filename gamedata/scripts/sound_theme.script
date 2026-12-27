@@ -208,7 +208,6 @@ function npc_sound:play(npc_id, faction, point, sound)
   local table_id = self.played_id + 1
   local snd = self.sound_path[npc_id][table_id]
   if not (snd) then
-    printf("sound_theme.npc_sound:play() snd is nil! %s", sound)
     return
   end
 

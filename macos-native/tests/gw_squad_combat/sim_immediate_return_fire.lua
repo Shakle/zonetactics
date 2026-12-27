@@ -332,7 +332,7 @@ case("8_redeploy_ambush_breaks_withdrawal_and_returns_fire", function(x)
   end
   assert(fired >= 1, "ambushed redeploying squad must return fire (got " .. fired .. ")")
 
-  -- Mid-combat ordered retreat grants brief 3s/1-hit grace, then breaks on 2nd hit
+  -- Mid-combat ordered retreat ignores passive enemies during redeploy, then cancels immediately on confirmed direct hit
   F.reset(); Q.reset()
   local dest2 = F.fresh_id()
   F.smarts[dest2] = {id = dest2, is_smart = true, owning_faction = "none", position = F.vec(x + 500, 160)}
@@ -345,13 +345,11 @@ case("8_redeploy_ambush_breaks_withdrawal_and_returns_fire", function(x)
   sq2.current_target_id, sq2.assigned_target_id, sq2.current_action = dest2, dest2, 0
   M.cancel_sector_watch(sq2)
   F.advance(250)
-  F.callbacks.npc_on_hit_callback(men2[1], 0.02, nil, foes2[1], 3)
   assert(M.task_ignores(men2[1], foes2[1]) == true,
-    "mid-combat retreat keeps brief 1-hit grace (<3s)")
-  F.advance(100)
-  F.callbacks.npc_on_hit_callback(men2[2], 0.05, nil, foes2[1], 3)
+    "mid-combat retreat keeps redeploy grace before taking a direct hit")
+  F.callbacks.npc_on_hit_callback(men2[1], 0.05, nil, foes2[1], 3)
   assert(M.task_ignores(men2[1], foes2[1]) == false,
-    "second hit during mid-combat retreat cancels redeploy grace so squad fights back")
+    "confirmed direct hit during mid-combat retreat cancels redeploy immediately so squad fights back")
 end)
 
 -- Case 9: Multi-shooter tracking, attacking squad inclusion, and direct-hit reveal with existing best_enemy

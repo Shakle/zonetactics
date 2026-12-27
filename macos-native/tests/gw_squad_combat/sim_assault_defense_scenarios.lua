@@ -71,7 +71,7 @@ case("S2_walled_base_holds_at_50m_and_unlocks_on_18m_breach", function(x)
   local _, def = F.squad("walled_def", x, 0, 5, 1, sid)
   local _, foes = F.enemies(x, 50, 2)
   F.walls({{x - 25, 14, x + 25, 14, 2.6}, {x - 25, -14, x - 25, 14, 2.6}, {x + 25, -14, x + 25, 14, 2.6}})
-  for _, n in ipairs(def) do n.pos = V(x + (n:id() % 3 - 1) * 4, 4); n.can_see = false end
+  for i, n in ipairs(def) do n.pos = V(x + (i - 3) * 3, 4); n.can_see = false end
   F.engage(def, foes)
   -- Run 20 ticks (~5s, past defense_patience_ms=4000): moderate force must NOT abandon base at 50m
   for _ = 1, 24 do F.tick(def, 250) end

@@ -568,7 +568,8 @@ end
 -- TTL кэш (мс): npc_perf_gather_items_eval_ttl_ms (user.ltx)
 function eva_gather_itm:evaluate()
   --alun_utils.debug_write("eva_gather_itm")
-  if combat_blocks_loot(self.object) or is_service_or_explorer(self.object) then
+  if combat_blocks_loot(self.object) or is_service_or_explorer(self.object) or
+      (type(self.object.is_talking) == "function" and self.object:is_talking()) then
     cancel_for_combat(self.object, self.st)
     self._gather_ttl = nil
     return false
@@ -636,7 +637,11 @@ function act_gather_itm:initialize()
 end
 
 local function execute_gather_item(npc, self)
-  if combat_blocks_loot(npc) or is_service_or_explorer(npc) then cancel_for_combat(npc, self.st); return end
+  if combat_blocks_loot(npc) or is_service_or_explorer(npc) or
+      (type(npc.is_talking) == "function" and npc:is_talking()) then
+    cancel_for_combat(npc, self.st)
+    return
+  end
   if (state_mgr.get_state(npc) == "pickup_crouch") then
     self.st.__stimer = not self.st.__stimer and time_global() + 15000 or self.st.__stimer
     if (time_global() > self.st.__stimer) then

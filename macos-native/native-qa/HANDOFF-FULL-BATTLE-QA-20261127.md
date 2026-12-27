@@ -1,7 +1,7 @@
 # Handoff Report — Full Battle, PDA & A-Life QA Acceptance (Stage 1–4)
 
 Date: 2026-11-27  
-Program Spec: `<user-home>/Documents/FULL-BATTLE-QA.md`  
+Program Spec: `/Users/dmytro.andrianov/Documents/FULL-BATTLE-QA.md`  
 Previous Handoff: `HANDOFF-PHASE-B-20261126.md`  
 Workspace Source: `/Volumes/WD 512GB/Global-War-Mac`  
 Installed Runtime: `/Users/Shared/GlobalWarNative-502/3490178010`  
@@ -118,7 +118,7 @@ Preserved player runtime configs in `/Users/Shared/GlobalWarNative-502/349017801
 
 - **`macos-native/native-qa/run.py`**:
   - Expanded `DESTINATION_LEVELS` across all 9 maps.
-  - Cleared `LEGACY_RUNS_DIRS` so QA has zero dependencies on legacy `<user-home>/Documents/ChatGPT/Games`.
+  - Cleared `LEGACY_RUNS_DIRS` so QA has zero dependencies on legacy `/Users/dmytro.andrianov/Documents/ChatGPT/Games`.
   - Added `cleanup_ephemeral_run_data` (with `--keep-ephemeral` opt-out) in `run_attempt`: automatically removes per-run `gamedata`, symlinks (`database`, asset dirs), `appdata/cdb_cache`, `appdata/cache`, `appdata/tmp`, `shaders_cache*`, and temporary saves `qa_input.*`/`qa_midbattle.*` after run completion while keeping checkpoints (`qa_scene.*`), `*.xrdemo`, logs, and reports.
 - **`macos-native/native-qa/analyze.py`**:
   - Disqualified `critically_wounded is True` (standing hit-stagger after melee/heavy impact) in `path_condition` and `idle_condition`, preventing false `5s` fire-stall `WARN`s in close combat (`test --self-test` positive & negative controls added).
@@ -138,6 +138,6 @@ Preserved player runtime configs in `/Users/Shared/GlobalWarNative-502/349017801
 
 ## 5. Remaining Owner / Manual Acceptance Steps (`FULL-BATTLE-QA.md`)
 
-Automated engineering QA (Stages 1–4) is **100% complete**. The remaining items from `<user-home>/Documents/FULL-BATTLE-QA.md` (lines 192, 207–234) require direct human gameplay evaluation:
+Automated engineering QA (Stages 1–4) is **100% complete**. The remaining items from `/Users/dmytro.andrianov/Documents/FULL-BATTLE-QA.md` (lines 192, 207–234) require direct human gameplay evaluation:
 1. **Long organic campaign soak test (2 × ~2h)** with save/load, level transitions, skirmishes, and garrison rotations.
 2. **Owner blind quality & pacing evaluation** (5-point rubric across intent legibility, squad cooperation, natural pacing, perception fairness, and tactical variety) + manual 3–5 squad PDA battle playtest.

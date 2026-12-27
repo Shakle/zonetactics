@@ -2,7 +2,7 @@ local elapsedTime = nil
 
 local NPC_UPDATE_NEAR_DIST_SQR = 35 * 35
 local NPC_UPDATE_MEDIUM_DIST_SQR = 80 * 80
-local NPC_DOORS_NEAR_INTERVAL = 500
+local NPC_DOORS_NEAR_INTERVAL = 250
 -- Intervals from npc_perf_motivator_* (user.ltx)
 local function perf_int(name, default)
   if get_console() then
@@ -238,8 +238,11 @@ function motivator_binder:net_spawn(sobject)
     -- fix for 'Invalid vertex for object'
     if not (se_obj.m_level_vertex_id < MAX_U32_TYPE_SIZE and self.object:accessible(se_obj.m_level_vertex_id)) then
       printf("npc %s has invalid spawning vertex, correcting", se_obj:name())
-      local v_id = self.object:accessible_nearest(utils.level_vertex_position(se_obj.m_level_vertex_id), vector())
-      self.object:set_npc_position(utils.level_vertex_position(v_id))
+      local ref_pos = utils.valid_vertex(se_obj.m_level_vertex_id) and utils.level_vertex_position(se_obj.m_level_vertex_id) or se_obj.position
+      local v_id = self.object:accessible_nearest(ref_pos, vector())
+      if utils.valid_vertex(v_id) then
+        self.object:set_npc_position(utils.level_vertex_position(v_id))
+      end
     end
 
     --xr_logic.initialize_obj(self.object, self.st, self.loaded, db.actor, modules.stype_stalker)
@@ -289,10 +292,16 @@ function motivator_binder:net_spawn(sobject)
   local force_set_position
 
   if (db.offline_objects[id] and db.offline_objects[id].level_vertex_id) then
-    force_set_position = utils.level_vertex_position(db.offline_objects[id].level_vertex_id)
+    local vid = db.offline_objects[id].level_vertex_id
+    if utils.valid_vertex(vid) then
+      force_set_position = utils.level_vertex_position(vid)
+    end
     db.offline_objects[id].level_vertex_id = nil
   elseif (db.spawned_vertex_by_id[id]) then
-    force_set_position = utils.level_vertex_position(db.spawned_vertex_by_id[id])
+    local vid = db.spawned_vertex_by_id[id]
+    if utils.valid_vertex(vid) then
+      force_set_position = utils.level_vertex_position(vid)
+    end
     db.spawned_vertex_by_id[id] = nil
   end
 
@@ -647,7 +656,7 @@ function motivator_binder:update(delta)
   if lane ~= "far" and ph_door then
     local run_doors =
       (lane == "near" and is_bucket_due(self, "__npc_doors", id, NPC_DOORS_NEAR_INTERVAL)) or
-      (lane == "medium" and run_slow)
+      (lane == "medium" and run_medium)
     if run_doors then
       if not self.opened_doors then
         self.opened_doors = {}

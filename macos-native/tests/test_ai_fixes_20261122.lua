@@ -1541,11 +1541,15 @@ do
   os.execute("") -- keep global env intact before loading sim_dynamics fixture
   local saved_arg = arg
   arg = {base .. "gw_squad_combat.script", ltx_path}
-  local prev_sc = os.getenv("SIM_SMART_COVER")
-  -- Load sim_dynamics directly after setting fixture globals
-  -- Note: sim_dynamics checks SIM_SMART_COVER optionally; run core checks via direct fixture or upvalue
-  dofile("macos-native/tests/gw_squad_combat/sim_dynamics.lua")
+  local orig_getenv = os.getenv
+  os.getenv = function(k)
+    if k == "SIM_SMART_COVER" then return "1" end
+    return orig_getenv(k)
+  end
+  local ok_sd, err_sd = pcall(dofile, "macos-native/tests/gw_squad_combat/sim_dynamics.lua")
+  os.getenv = orig_getenv
   arg = saved_arg
+  assert(ok_sd, err_sd)
   local F = assert(GW_COMBAT_FIXTURE)
   F.reset()
 
@@ -7659,7 +7663,7 @@ do
   run_in_env(base .. "sim_squad.script", sq70_env)
   sq70_env.initializeSpawnProps = function() end
   sq70_env.on_game_start()
-  local tgt70 = {_smart = true, id = 7090, online = true, position = make_vec(500, 0, 0), arrive_dist = 30, owning_faction = "none"}
+  local tgt70 = {_smart = true, id = 7090, online = true, b_registred = true, smart_alife_task = {}, position = make_vec(500, 0, 0), arrive_dist = 30, owning_faction = "none"}
   function tgt70:name() return "tgt70" end
   function tgt70:on_reach_target() end
   obj70b[7090] = tgt70
@@ -8534,12 +8538,12 @@ do
   assert(std_73(reach_npc, {get_location = function() return make_vec(0, 3.0, 20), 9050, 10 end}, "73.8") == 9050,
     "73.8 confined set_task_destination must return goal 9050 directly without A* bypass")
 
-  -- 73.9: ph_door.try_to_open_door & try_to_close_door (2.5m same-floor open, |dy|>2.2 reject, 3.5m ally close defer)
+  -- 73.9: ph_door.try_to_open_door & try_to_close_door (3.5m XZ same-storey open, upper-floor reject, 6m ally close defer, 25s sliding close)
   local door_now = 20000
   local door_uses = 0
   local door_act = {
     st = {not_for_npc = false, locked = false, closed = true},
-    use_callback = function(s) door_uses = door_uses + 1; s.st.closed = not s.st.closed end,
+    try_switch = function(s) door_uses = door_uses + 1; s.st.closed = not s.st.closed; return true end,
   }
   local door_pos = make_vec(0, 0, 2.0)
   local npc73_p = make_vec(0, 0, 0)
@@ -8560,25 +8564,26 @@ do
     },
   })
   run_in_env(base .. "ph_door.script", door_env)
+  setmetatable(door_act, {__index = door_env.action_door})
   local opened = {}
-  -- Cross-storey (dy = 3.0 > 2.2): must NOT open
+  -- Cross-storey upper floor (dy = +3.0 > 1.8): must NOT open
   npc73_p = make_vec(0, 3.0, 2.0)
   door_env.try_to_open_door(door_npc, opened)
-  assert(door_act.st.closed == true and door_uses == 0, "73.9 ph_door must ignore cross-storey NPC (|dy|>2.2)")
-  -- Same floor within 2.5m: opens
+  assert(door_act.st.closed == true and door_uses == 0, "73.9 ph_door must ignore cross-storey NPC (dy=+3.0)")
+  -- Same floor within 3.5m XZ: opens with 25s sliding hold
   npc73_p = make_vec(0, 0, 0)
   door_env.try_to_open_door(door_npc, opened)
-  assert(door_act.st.closed == false and door_uses == 1 and opened[801] == 22500,
-    "73.9 ph_door must open unlocked door within 2.5m on same floor")
-  -- Move primary NPC > 3.0m away past hold timer, while ally stands 0.5m from door: must DEFER closing
-  npc73_p = make_vec(0, 0, -5.0)
-  door_now = 23000
+  assert(door_act.st.closed == false and door_uses == 1 and opened[801] == 45000,
+    "73.9 ph_door must open unlocked door within 3.5m XZ on same storey")
+  -- Move primary NPC > 6.0m away past hold timer, while ally stands 0.5m from door: must DEFER closing by 25s
+  npc73_p = make_vec(0, 0, -8.0)
+  door_now = 46000
   door_env.try_to_close_door(door_npc, opened)
-  assert(door_act.st.closed == false and opened[801] == 24200,
-    "73.9 ph_door must defer closing while living ally is within 3.5m on same storey")
-  -- Move ally away (5.0m) past deferred hold timer -> closes cleanly
-  ally73_p = make_vec(0, 0, 10.0)
-  door_now = 24300
+  assert(door_act.st.closed == false and opened[801] == 71000,
+    "73.9 ph_door must defer closing while living ally is within 6.0m XZ on same storey")
+  -- Move ally away (>6.0m) past deferred hold timer -> closes cleanly
+  ally73_p = make_vec(0, 0, 12.0)
+  door_now = 71500
   door_env.try_to_close_door(door_npc, opened)
   assert(door_act.st.closed == true and opened[801] == nil,
     "73.9 ph_door closes door cleanly once area is clear")
@@ -14615,11 +14620,28 @@ do
     })
     run_in_env(base .. "sim_smart.script", sm_env)
     add_sq(p2, "zombied", p1.id, 90)
+    -- ZT 1.0.4: lone attacked base defers defense spawn (no premature pop-in under fire),
+    -- while attack spawn continues; adding a safe friendly alt base redirects defense spawn.
     sm_env.spawn_defense_squad(p1)
+    assert(#created97 == 0,
+      string.format("97 lone attacked base defers defense spawn (got %d)", #created97))
     sm_now = sm_now + 20
     sm_env.spawn_attack_squad(p1)
+    assert(#created97 == 1,
+      string.format("97 online base under attack must continue spawning attack squads (got %d)", #created97))
+    local p3 = {id = 3, is_smart = true, owning_faction = "csky", kind = "base", online = false, m_game_vertex_id = 3,
+      position = make_vec(300, 0, 0), spawn_point = "p3_sp", max_population = 15,
+      props = {base = 1, camp = 0, lair = 0, resource = 0, territory = 0}, target_smarts = {},
+      last_respawn_defend = nil, last_respawn_attack = nil,
+      name = function() return "p3_safe_base" end,
+      reset_defend_timer = function(self) self.last_respawn_defend = sm_env.game.get_game_time() end,
+      reset_attack_timer = function(self) self.last_respawn_attack = sm_env.game.get_game_time() end}
+    objects97[3] = p3; board97[3] = {squads = {}}; levels97[3] = 1
+    sm_env.sim_levels.level_information[1].smarts = {1, 2, 3}
+    sm_now = sm_now + 20
+    sm_env.spawn_defense_squad(p1)
     assert(#created97 == 2,
-      string.format("97 online base under attack must continue spawning defense & attack squads (got %d)", #created97))
+      string.format("97 attacked base redirects defense spawn to safe friendly base (got %d)", #created97))
   end
 
   -- 97c. OpenXRay +2 local-limit compile checks on gw_squad_combat.script & sim_smart.script
@@ -15707,8 +15729,13 @@ do
     F.db.storage[10190] = nil
   end
 
-  -- 101c-3. gm_armament check_csky_primary saves csky_primary_v2 once and stops re-spawning
+  -- 101c-3. ZT 1.0.0+ cleaned gm_armament: removes check_csky_primary/csky_pending/npc_on_update;
+  -- saved is_armament=true NPCs are untouched while fresh spawns equip once and persist is_armament.
   do
+    local gmf = assert(io.open(base .. "gm_armament.script", "rb"))
+    local gm_src = gmf:read("*all"); gmf:close()
+    assert(not gm_src:find("check_csky_primary", 1, true), "101c gm_armament must not keep legacy check_csky_primary")
+    assert(not gm_src:find("csky_primary_v2", 1, true), "101c gm_armament must not keep legacy csky_primary_v2")
     local spawned_wpns, saved_vars = {}, {is_armament = true}
     local gm_cbs = {}
     local arm_env = make_env({
@@ -15747,7 +15774,7 @@ do
       },
       alun_utils = {
         split = function(s) return {s} end,
-        parse_list = function() return {} end,
+        parse_list = function() return {"ammo_5.45x39_fmj"} end,
       },
       RegisterScriptCallback = function(ev, fn) gm_cbs[ev] = fn end,
       time_global = function() return 50000 end,
@@ -15755,13 +15782,7 @@ do
     })
     run_in_env(base .. "gm_armament.script", arm_env)
     arm_env.on_game_start()
-    local tbl101
-    for i = 1, 20 do
-      local n, v = debug.getupvalue(gm_cbs.npc_on_update, i)
-      if n == "armament_table" then tbl101 = v; break end
-      if not n then break end
-    end
-    tbl101.csky = {expert = {{rank = "expert", one = {}, random = {}, items = {}, primary = {{key = "wpn_abakan_n", value = 100}}}}}
+    assert(gm_cbs.npc_on_update == nil, "101c cleaned gm_armament must not register npc_on_update")
     local npc101 = {
       id = function() return 10195 end,
       name = function() return "sim_default_csky_10195" end,
@@ -15773,20 +15794,31 @@ do
       iterate_inventory = function() end,
     }
     gm_cbs.npc_on_net_spawn(npc101, {})
-    local upv_pending
-    for i = 1, 20 do
-      local n, v = debug.getupvalue(gm_cbs.npc_on_update, i)
-      if n == "csky_pending" then upv_pending = v; break end
-      if not n then break end
+    assert(#spawned_wpns == 0, "101c saved is_armament=true csky NPC must not be upgraded on net_spawn")
+    local tbl101
+    local function find_upv101(fn, target, seen)
+      if type(fn) ~= "function" or seen[fn] then return nil end
+      seen[fn] = true
+      for i = 1, 30 do
+        local n, v = debug.getupvalue(fn, i)
+        if not n then break end
+        if n == target then return v end
+        if type(v) == "function" then
+          local sub = find_upv101(v, target, seen)
+          if sub ~= nil then return sub end
+        end
+      end
     end
-    upv_pending[10195].at = 50000
-    gm_cbs.npc_on_update(npc101)
-    assert(#spawned_wpns == 1 and spawned_wpns[1] == "wpn_abakan_n",
-      "101c first check_csky_primary spawns exactly one primary")
-    assert(saved_vars.csky_primary_v2 == true and upv_pending[10195] == nil,
-      "101c gm_armament must immediately persist csky_primary_v2 and clear csky_pending")
-    gm_cbs.npc_on_update(npc101)
-    assert(#spawned_wpns == 1, "101c repeated update must not spawn a second primary")
+    tbl101 = find_upv101(gm_cbs.npc_on_net_spawn, "armament_table", {})
+    assert(tbl101 ~= nil, "101c must locate armament_table upvalue")
+    tbl101.csky = {expert = {{rank = "expert", one = {}, random = {{{key = "wpn_abakan_n", value = 100}}}, items = {}, primary = {{key = "wpn_abakan_n", value = 100}}}}}
+    saved_vars.is_armament = nil
+    gm_cbs.npc_on_net_spawn(npc101, {})
+    assert(saved_vars.is_armament == true and #spawned_wpns >= 1 and spawned_wpns[1] == "wpn_abakan_n",
+      "101c fresh csky NPC equips once and persists is_armament")
+    local n_after = #spawned_wpns
+    gm_cbs.npc_on_net_spawn(npc101, {})
+    assert(#spawned_wpns == n_after, "101c repeated net_spawn must not duplicate armament")
   end
 
   -- 101d. FIGHT.heavy_search_ok per-frame cap & OpenXRay +2 compile checks on all 5 modified scripts

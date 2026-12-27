@@ -1122,11 +1122,11 @@ end
 function actor_enemy(actor, npc)
   local t = db.storage[npc:id()].death
   local relation = game_relations.get_factions_community(character_community(npc), sim_brain.actor_faction)
-  if relation > -500 then
+  if relation and relation > -500 then
     return false
   end
 
-  return npc:relation(actor) >= game_object.enemy or (t ~= nil and t.killer == actor:id())
+  return (npc:relation(actor) >= game_object.enemy) or (t ~= nil and t.killer == actor:id())
 end
 
 function actor_friend(actor, npc)
@@ -2278,7 +2278,19 @@ function actor_in_surge_cover(actor, npc, p)
 end
 
 function is_door_blocked_by_npc(actor, obj)
-  return obj:is_door_blocked_by_npc()
+  if not obj then return false end
+  local id = type(obj.id) == "function" and obj:id() or nil
+  local st = id and db and db.storage and db.storage[id]
+  if st and st.ph_door and st.ph_door.closed == true then
+    return false
+  end
+  if type(obj.is_door_blocked_by_npc) == "function" and obj:is_door_blocked_by_npc() then
+    return true
+  end
+  if id and ph_door and type(ph_door.is_door_held_open) == "function" and ph_door.is_door_held_open(id) then
+    return true
+  end
+  return false
 end
 
 function has_active_tutorial()

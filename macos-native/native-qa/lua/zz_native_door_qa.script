@@ -1,0 +1,1256 @@
+-- Isolated, opt-in native Door QA harness.
+-- Injected ONLY inside disposable qa-runs by macos-native/native-qa/run.py --scenario door-qa.
+-- Never copies into live runtime and never alters game mechanics.
+local MODE = 'door-qa'
+local EVENT_PATH = 'native-door-qa.jsonl'
+local SUMMARY_PATH = 'native-battle-summary.json'
+local NULL = {}
+
+local cfg, fix, out, started, finished, armed, god_before, ignore_actor_before
+local base_ms, next_sample_ms, deadline_ms, phase_start_ms
+local phase = 'wait_ready'
+local approach_wait_ms = nil
+local paths, callback_driver, frame_sub
+local tracked_doors, all_door_ids = {}, {}
+local door_center, door_normal, vid_a, vid_b, pos_a, pos_b, spawn_a_vids, spawn_b_vids
+local spawned_squads, spawned_npcs, npc_meta = {}, {}, {}
+local ig_dyn_tracked = {}
+local last_ammo = {}
+local door_stats = {
+  opens = 0, closes = 0, guard_blocks = 0, hits = 0,
+  try_switch_true = 0, try_switch_false = 0,
+  fastcall_closed = 0, fastcall_opened = 0,
+  actor_uses = 0, npc_open_attempts = 0, npc_close_attempts = 0,
+  opponent_hits = 0, same_side_hits = 0, shots_fired = 0, shots_into_closed_door = 0,
+  lua_errors = 0,
+}
+local actor_use_checks = {}
+local actor_use_step = 0
+local actor_use_next_ms = 0
+local settle_start_ms = nil
+local last_door_state = {}
+local prev_tg = nil
+local hooks_installed = false
+local video_recording = false
+
+local function now() return time_global() end
+local function elapsed() return math.max(0, now() - (base_ms or now())) end
+
+local function safe_call(obj, method, ...)
+  if not obj then return nil end
+  local args = {...}
+  local ok, res = pcall(function() return obj[method](obj, unpack(args)) end)
+  if ok then return res end
+  return nil
+end
+
+local function safe_prop(obj, key)
+  if not obj then return nil end
+  local ok, res = pcall(function() return obj[key] end)
+  if ok then return res end
+  return nil
+end
+
+local function json_val(v)
+  if v == nil or rawequal(v, NULL) then return 'null' end
+  local t = type(v)
+  if t == 'boolean' then return v and 'true' or 'false' end
+  if t == 'number' then
+    if v ~= v or v == math.huge or v == -math.huge then return 'null' end
+    return tostring(v)
+  end
+  if t == 'string' then
+    return '"' .. v:gsub('[%c\\"]', function(c)
+      if c == '"' then return '\\"' end
+      if c == '\\' then return '\\\\' end
+      if c == '\n' then return '\\n' end
+      if c == '\r' then return '\\r' end
+      if c == '\t' then return '\\t' end
+      return string.format('\\u%04x', string.byte(c))
+    end) .. '"'
+  end
+  if t == 'table' then
+    local is_arr, max_i = true, 0
+    for k in pairs(v) do
+      if type(k) ~= 'number' or k < 1 or k % 1 ~= 0 then is_arr = false; break end
+      if k > max_i then max_i = k end
+    end
+    if is_arr and max_i > 0 then
+      local out_t = {}
+      for i = 1, max_i do out_t[i] = json_val(v[i]) end
+      return '[' .. table.concat(out_t, ',') .. ']'
+    elseif is_arr and max_i == 0 and next(v) == nil then
+      return '[]'
+    end
+    local out_t = {}
+    for k, val in pairs(v) do
+      out_t[#out_t + 1] = json_val(tostring(k)) .. ':' .. json_val(val)
+    end
+    return '{' .. table.concat(out_t, ',') .. '}'
+  end
+  return json_val(tostring(v))
+end
+
+local function emit(event, data)
+  if not out then return end
+  local rec = data or {}
+  rec.event = event
+  rec.t_ms = elapsed()
+  rec.tg = now()
+  pcall(function()
+    out:write(json_val(rec) .. '\n')
+    out:flush()
+  end)
+end
+
+local function vec_tbl(v)
+  if not v then return nil end
+  local ok, x, y, z = pcall(function() return v.x, v.y, v.z end)
+  if ok and type(x) == 'number' and type(y) == 'number' and type(z) == 'number' then
+    return {x = x, y = y, z = z}
+  end
+  return nil
+end
+
+local function dist2_xz(a, b)
+  local dx = (a.x or 0) - (b.x or 0)
+  local dz = (a.z or 0) - (b.z or 0)
+  return dx * dx + dz * dz
+end
+
+local function dist3(a, b)
+  local dx = (a.x or 0) - (b.x or 0)
+  local dy = (a.y or 0) - (b.y or 0)
+  local dz = (a.z or 0) - (b.z or 0)
+  return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+local function get_door_obj(id)
+  local st = db and db.storage and db.storage[id]
+  if st and st.object then return st.object end
+  if level and type(level.object_by_id) == 'function' then
+    local ok, obj = pcall(level.object_by_id, id)
+    if ok then return obj end
+  end
+  return nil
+end
+
+local function get_door_angle(action)
+  if not (action and action.joint) then return nil end
+  local ok, ang = pcall(function()
+    return action.joint:get_axis_angle(0)
+  end)
+  if ok and type(ang) == 'number' and ang == ang and math.abs(ang) < 1e6 then
+    return ang
+  end
+  return nil
+end
+
+local function door_snapshot(id)
+  local st = db and db.storage and db.storage[id]
+  local ph = st and st.ph_door
+  local act = ph and ph.door_action
+  local obj = get_door_obj(id)
+  local dp = db and db.level_doors and db.level_doors[id]
+  local dst = act and act.st
+  local ang = get_door_angle(act)
+  local is_blk = obj and safe_call(obj, 'is_door_blocked_by_npc')
+  local is_lck_npc = obj and safe_call(obj, 'is_door_locked_for_npc')
+  local phys_closed = act and safe_call(act, 'is_closed')
+  local phys_open = act and safe_call(act, 'is_open')
+  local info_val = nil
+  if fix and type(fix.watch_info) == 'string' and db and db.actor then
+    info_val = safe_call(db.actor, 'has_info', fix.watch_info) == true
+  end
+  local ig_dyn = nil
+  if dst and dst.__ignore_dynamics ~= nil then
+    ig_dyn = dst.__ignore_dynamics == true
+  else
+    ig_dyn = ig_dyn_tracked[id] == true
+  end
+  local rec = {
+    door_id = id,
+    name = obj and safe_call(obj, 'name') or nil,
+    ini = st and st.ini_filename or nil,
+    section = st and st.active_section or nil,
+    visual = obj and safe_call(obj, 'get_visual_name') or nil,
+    pos = vec_tbl(dp or (obj and safe_call(obj, 'position'))),
+    angle_rad = ang,
+    low_lim = act and act.low_limits or nil,
+    hi_lim = act and act.hi_limits or nil,
+    phys_closed = phys_closed,
+    phys_open = phys_open,
+    is_blocked = is_blk,
+    is_locked_for_npc = is_lck_npc,
+    ignore_dynamics = ig_dyn,
+    last_toggle_tg = dst and dst.__last_toggle_tg or nil,
+    watch_info = info_val,
+  }
+  if dst then
+    rec.st_closed = dst.closed
+    rec.st_locked = dst.locked
+    rec.not_for_npc = dst.not_for_npc
+    rec.no_force = dst.no_force
+  end
+  if act then
+    rec.block_flag = act.block
+  end
+  return rec
+end
+
+local function is_tracked(id)
+  for _, tid in ipairs(tracked_doors) do
+    if tid == id then return true end
+  end
+  return false
+end
+
+local function install_door_hooks()
+  if hooks_installed or not (ph_door and ph_door.action_door) then return end
+  hooks_installed = true
+  local ad = ph_door.action_door
+
+  local orig_open = ad.open_door
+  ad.open_door = function(self, disable_snd)
+    local id = self.object and safe_call(self.object, 'id')
+    if id and is_tracked(id) then
+      local was_fixed = false
+      pcall(function()
+        local ps = self.object:get_physics_shell()
+        local el = ps and ps:get_element_by_bone_name('door')
+        was_fixed = el and el:is_fixed() or false
+      end)
+      if was_fixed or (self.st and self.st.__ignore_dynamics) then
+        ig_dyn_tracked[id] = true
+      end
+      door_stats.opens = door_stats.opens + 1
+      emit('door_open', {
+        door_id = id, name = safe_call(self.object, 'name'),
+        disable_snd = disable_snd == true, was_fixed = was_fixed,
+        st_closed = self.st and self.st.closed, st_locked = self.st and self.st.locked,
+        angle_rad = get_door_angle(self),
+        ignore_dynamics = ig_dyn_tracked[id] == true,
+      })
+    end
+    return orig_open(self, disable_snd)
+  end
+
+  local orig_close = ad.close_door
+  ad.close_door = function(self, disable_snd)
+    local id = self.object and safe_call(self.object, 'id')
+    if id and is_tracked(id) then
+      ig_dyn_tracked[id] = true
+      door_stats.closes = door_stats.closes + 1
+      emit('door_close', {
+        door_id = id, name = safe_call(self.object, 'name'),
+        disable_snd = disable_snd == true,
+        st_closed = self.st and self.st.closed, st_locked = self.st and self.st.locked,
+        angle_rad = get_door_angle(self),
+      })
+    end
+    return orig_close(self, disable_snd)
+  end
+
+  local orig_close_action = ad.close_action
+  ad.close_action = function(self)
+    local id = self.object and safe_call(self.object, 'id')
+    if id and is_tracked(id) then
+      ig_dyn_tracked[id] = false
+      emit('door_close_action', {
+        door_id = id, name = safe_call(self.object, 'name'),
+        angle_rad = get_door_angle(self),
+      })
+    end
+    return orig_close_action(self)
+  end
+
+  local orig_open_fc = ad.open_fastcall
+  ad.open_fastcall = function(self)
+    local res = orig_open_fc(self)
+    if res == true then
+      local id = self.object and safe_call(self.object, 'id')
+      if id and is_tracked(id) then
+        ig_dyn_tracked[id] = false
+        door_stats.fastcall_opened = door_stats.fastcall_opened + 1
+        emit('door_fastcall_open_done', {
+          door_id = id, name = safe_call(self.object, 'name'),
+          angle_rad = get_door_angle(self),
+        })
+      end
+    end
+    return res
+  end
+
+  local orig_fc = ad.fastcall
+  ad.fastcall = function(self)
+    local res = orig_fc(self)
+    if res == true then
+      local id = self.object and safe_call(self.object, 'id')
+      if id and is_tracked(id) then
+        door_stats.fastcall_closed = door_stats.fastcall_closed + 1
+        emit('door_fastcall_close_done', {
+          door_id = id, name = safe_call(self.object, 'name'),
+          angle_rad = get_door_angle(self),
+        })
+      end
+    end
+    return res
+  end
+
+  local orig_try_switch = ad.try_switch
+  ad.try_switch = function(self)
+    local id = self.object and safe_call(self.object, 'id')
+    local before_closed = self.st and self.st.closed
+    local res = orig_try_switch(self)
+    if id and is_tracked(id) then
+      if res then
+        door_stats.try_switch_true = door_stats.try_switch_true + 1
+      else
+        door_stats.try_switch_false = door_stats.try_switch_false + 1
+      end
+      emit('door_try_switch', {
+        door_id = id, name = safe_call(self.object, 'name'),
+        ok = res == true,
+        before_closed = before_closed,
+        after_closed = self.st and self.st.closed,
+      })
+    end
+    return res
+  end
+
+  local orig_use = ad.use_callback
+  ad.use_callback = function(self, door, who)
+    local id = self.object and safe_call(self.object, 'id')
+    local before_closed = self.st and self.st.closed
+    local before_last = self.st and self.st.__last_toggle_tg
+    local who_id = who and safe_call(who, 'id')
+    local actor_id = db and db.actor and safe_call(db.actor, 'id')
+    local is_actor = (who_id ~= nil and actor_id ~= nil and who_id == actor_id)
+    local res = orig_use(self, door, who)
+    if id and is_tracked(id) then
+      local after_closed = self.st and self.st.closed
+      if is_actor then door_stats.actor_uses = door_stats.actor_uses + 1 end
+      if before_closed == after_closed and not is_actor then
+        door_stats.guard_blocks = door_stats.guard_blocks + 1
+        emit('door_guard_block', {
+          door_id = id, name = safe_call(self.object, 'name'),
+          who_id = who_id, who_name = who and safe_call(who, 'name') or nil,
+          dt_ms = type(before_last) == 'number' and (now() - before_last) or nil,
+          st_closed = after_closed, st_locked = self.st and self.st.locked,
+          not_for_npc = self.st and self.st.not_for_npc,
+        })
+      else
+        emit('door_use_callback', {
+          door_id = id, name = safe_call(self.object, 'name'),
+          is_actor = is_actor, who_id = who_id,
+          who_name = who and safe_call(who, 'name') or nil,
+          before_closed = before_closed, after_closed = after_closed,
+          dt_ms = type(before_last) == 'number' and (now() - before_last) or nil,
+          angle_rad = get_door_angle(self),
+        })
+      end
+    end
+    return res
+  end
+
+  local orig_hit = ad.hit_callback
+  ad.hit_callback = function(self, obj, amount, local_dir, who, bone_index)
+    local id = self.object and safe_call(self.object, 'id')
+    local before_sec = id and db and db.storage and db.storage[id] and db.storage[id].active_section
+    local res = orig_hit(self, obj, amount, local_dir, who, bone_index)
+    if id and is_tracked(id) then
+      local after_sec = db and db.storage and db.storage[id] and db.storage[id].active_section
+      door_stats.hits = door_stats.hits + 1
+      emit('door_hit', {
+        door_id = id, name = safe_call(self.object, 'name'),
+        amount = amount, bone_index = bone_index,
+        who_id = who and safe_call(who, 'id') or nil,
+        who_name = who and safe_call(who, 'name') or nil,
+        before_section = before_sec, after_section = after_sec,
+        st_closed = self.st and self.st.closed,
+      })
+    end
+    return res
+  end
+
+  if type(ph_door.try_to_open_door) == 'function' then
+    local orig_t_open = ph_door.try_to_open_door
+    ph_door.try_to_open_door = function(npc, opened_doors)
+      door_stats.npc_open_attempts = door_stats.npc_open_attempts + 1
+      return orig_t_open(npc, opened_doors)
+    end
+  end
+
+  if type(ph_door.try_to_close_door) == 'function' then
+    local orig_t_close = ph_door.try_to_close_door
+    ph_door.try_to_close_door = function(npc, doors)
+      door_stats.npc_close_attempts = door_stats.npc_close_attempts + 1
+      return orig_t_close(npc, doors)
+    end
+  end
+
+  emit('door_hooks_installed', {tracked = tracked_doors})
+end
+
+local function find_valid_vertex_near(target_pos, max_dist, ref_vid)
+  -- Probe multiple Y offsets around door center (handles both top-pivoted and mid-centered doors/decks like Skadovsk!)
+  local ref_y = door_center and door_center.y or target_pos.y
+  if level and type(level.vertex_id) == 'function' then
+    for _, dy in ipairs({-1.0, -0.5, -1.5, 0, -2.0, 0.5, -2.5}) do
+      local v = vector()
+      v:set(target_pos.x, target_pos.y + dy, target_pos.z)
+      local ok, vid = pcall(level.vertex_id, v)
+      if ok and type(vid) == 'number' and vid >= 0 and vid < 4294967295 and level.valid_vertex(vid) then
+        local vp = vec_tbl(level.vertex_position(vid))
+        if vp and dist2_xz(vp, target_pos) <= (max_dist * max_dist) and math.abs(vp.y - (ref_y - 0.9)) <= 2.4 then
+          return vid, vp
+        end
+      end
+    end
+  end
+  -- Fallback: probe via vertex_in_direction from ref_vid
+  if ref_vid and level and type(level.vertex_in_direction) == 'function' and level.valid_vertex(ref_vid) then
+    local rp = vec_tbl(level.vertex_position(ref_vid))
+    if rp then
+      local dir = vector()
+      dir:set(target_pos.x - rp.x, 0, target_pos.z - rp.z)
+      if dir:magnitude() > 0.1 then
+        dir:normalize()
+        local dist = math.sqrt((target_pos.x - rp.x)^2 + (target_pos.z - rp.z)^2)
+        local ok, vid = pcall(level.vertex_in_direction, ref_vid, dir, dist)
+        if ok and type(vid) == 'number' and vid >= 0 and vid < 4294967295 and level.valid_vertex(vid) then
+          local vp = vec_tbl(level.vertex_position(vid))
+          if vp and math.abs(vp.y - (ref_y - 0.9)) <= 2.4 then
+            return vid, vp
+          end
+        end
+      end
+    end
+  end
+  return nil, nil
+end
+
+local function find_server_door_pos()
+  local sim = alife()
+  if not sim then return nil, nil end
+  local graph = game_graph()
+  local cur_lid = graph:vertex(sim:actor().m_game_vertex_id):level_id()
+  local match_substr = fix and fix.door_match and fix.door_match:lower()
+  local match_ini = fix and fix.door_ini_match and fix.door_ini_match:lower()
+  for id = 1, 65534 do
+    local se = sim:object(id)
+    if se then
+      local gv = safe_prop(se, 'm_game_vertex_id')
+      if type(gv) == 'number' and graph:valid_vertex_id(gv) and graph:vertex(gv):level_id() == cur_lid then
+        local nm = (safe_call(se, 'name') or ''):lower()
+        local cfg_str = ''
+        pcall(function()
+          local ini = se:spawn_ini()
+          if ini and ini:section_exist('logic') then
+            cfg_str = (ini:r_string_ex('logic', 'cfg') or ''):lower()
+          end
+        end)
+        local matched = false
+        if match_substr and nm:find(match_substr, 1, true) then
+          matched = true
+        elseif match_ini and cfg_str:find(match_ini, 1, true) then
+          matched = true
+        elseif not match_substr and not match_ini then
+          if cfg_str:find('unlocked', 1, true) and not nm:find('shkaf', 1, true) and not nm:find('cabinet', 1, true) and not nm:find('stol', 1, true) and not nm:find('tumba', 1, true) and not nm:find('shelf', 1, true) and not nm:find('freezer', 1, true) then
+            matched = true
+          end
+        end
+        if matched then
+          local sp = vec_tbl(safe_prop(se, 'position'))
+          if sp then
+            return sp, {id = id, name = safe_call(se, 'name'), cfg = cfg_str}
+          end
+        end
+      end
+    end
+  end
+  return nil, nil
+end
+
+local function discover_doors()
+  all_door_ids = {}
+  local inv = {}
+  local match_substr = fix and fix.door_match
+  local match_ini = fix and fix.door_ini_match
+  local candidates = {}
+
+  for id, dpos in pairs(db and db.level_doors or {}) do
+    all_door_ids[#all_door_ids + 1] = id
+    local snap = door_snapshot(id)
+    inv[#inv + 1] = snap
+    local matched = false
+    if match_substr and type(snap.name) == 'string' and snap.name:lower():find(match_substr:lower(), 1, true) then
+      matched = true
+    elseif match_ini and type(snap.ini) == 'string' and snap.ini:lower():find(match_ini:lower(), 1, true) then
+      matched = true
+    elseif not match_substr and not match_ini then
+      if snap.not_for_npc == false and snap.st_locked ~= true then
+        matched = true
+      end
+    end
+    if matched and snap.pos then
+      candidates[#candidates + 1] = {id = id, pos = snap.pos, name = snap.name or '', ini = snap.ini or ''}
+    end
+  end
+  table.sort(candidates, function(a, b) return a.id < b.id end)
+  if #candidates > 0 and fix.pair_same_doorway and #candidates < 2 and approach_wait_ms and (now() - approach_wait_ms < 15000) then
+    return false, 'waiting_for_sibling_door'
+  end
+  if not fix._inv_emitted or #candidates > 0 then
+    fix._inv_emitted = true
+    emit('door_inventory', {level = level.name(), total = #inv, matched = #candidates, doors = inv})
+  end
+  if #candidates == 0 then
+    return false, 'no_matching_doors_found'
+  end
+
+  tracked_doors = {}
+  if fix.door_ids and type(fix.door_ids) == 'table' and #fix.door_ids > 0 then
+    for _, want_id in ipairs(fix.door_ids) do
+      for _, c in ipairs(candidates) do
+        if c.id == want_id then tracked_doors[#tracked_doors + 1] = c.id end
+      end
+      if not is_tracked(want_id) and db.level_doors[want_id] then
+        tracked_doors[#tracked_doors + 1] = want_id
+      end
+    end
+  elseif fix.pair_same_doorway then
+    -- Pick first candidate (or fix.door_index) and find closest sibling within 3.6m
+    local idx = fix.door_index or 1
+    local first = candidates[idx] or candidates[1]
+    tracked_doors[1] = first.id
+    local best_id, best_d2 = nil, 3.6 * 3.6
+    for _, c in ipairs(candidates) do
+      if c.id ~= first.id and math.abs(c.pos.y - first.pos.y) <= 1.2 then
+        local d2 = dist2_xz(c.pos, first.pos)
+        if d2 < best_d2 and d2 > 0.25 then
+          best_d2, best_id = d2, c.id
+        end
+      end
+    end
+    if best_id then tracked_doors[2] = best_id end
+  else
+    local idx = fix.door_index or 1
+    local chosen = candidates[idx] or candidates[1]
+    tracked_doors[1] = chosen.id
+    -- Optionally also include nearby paired door if within 2.5m and same ini
+    if fix.include_sibling ~= false then
+      for _, c in ipairs(candidates) do
+        if c.id ~= chosen.id and c.ini == chosen.ini and math.abs(c.pos.y - chosen.pos.y) <= 1.2 then
+          if dist2_xz(c.pos, chosen.pos) <= 3.6 * 3.6 then
+            tracked_doors[#tracked_doors + 1] = c.id
+            break
+          end
+        end
+      end
+    end
+  end
+
+  if #tracked_doors == 0 then return false, 'no_tracked_doors_selected' end
+
+  -- Compute doorway center
+  local cx, cy, cz = 0, 0, 0
+  local n = 0
+  for _, tid in ipairs(tracked_doors) do
+    local dp = vec_tbl(db.level_doors[tid])
+    if dp then cx = cx + dp.x; cy = cy + dp.y; cz = cz + dp.z; n = n + 1 end
+  end
+  if n == 0 then return false, 'missing_door_positions' end
+  door_center = {x = cx / n, y = cy / n, z = cz / n}
+  if fix.center_pos then
+    door_center = {x = fix.center_pos.x, y = fix.center_pos.y, z = fix.center_pos.z}
+  end
+
+  -- Determine doorway normal
+  local ref_vid = db.actor and safe_call(db.actor, 'level_vertex_id')
+  local spawn_dist = fix.spawn_dist_m or 6.0
+  local cand_normals = {}
+  if fix.normal then
+    local nl = math.sqrt(fix.normal.x^2 + fix.normal.z^2)
+    if nl > 0.01 then cand_normals[#cand_normals + 1] = {x = fix.normal.x / nl, z = fix.normal.z / nl} end
+  end
+  if #tracked_doors >= 2 then
+    local p1 = vec_tbl(db.level_doors[tracked_doors[1]])
+    local p2 = vec_tbl(db.level_doors[tracked_doors[2]])
+    if p1 and p2 then
+      local dx, dz = p2.x - p1.x, p2.z - p1.z
+      local dl = math.sqrt(dx * dx + dz * dz)
+      if dl > 0.2 then
+        -- Perpendicular to hinge line goes straight through the doorway!
+        cand_normals[#cand_normals + 1] = {x = -dz / dl, z = dx / dl}
+      end
+    end
+  end
+  -- Add 8 fallback compass normals
+  for i = 0, 7 do
+    local ang = i * math.pi / 4
+    cand_normals[#cand_normals + 1] = {x = math.cos(ang), z = math.sin(ang)}
+  end
+
+  if fix.side_a_vertex and fix.side_b_vertex then
+    vid_a, vid_b = fix.side_a_vertex, fix.side_b_vertex
+    pos_a = vec_tbl(level.vertex_position(vid_a))
+    pos_b = vec_tbl(level.vertex_position(vid_b))
+    local dx, dz = pos_a.x - door_center.x, pos_a.z - door_center.z
+    local dl = math.sqrt(dx * dx + dz * dz)
+    door_normal = dl > 0.1 and {x = dx / dl, z = dz / dl} or {x = 1, z = 0}
+  else
+    -- Try requested spawn_dist first, then fallback distances for tight interiors (e.g. Skadovsk bulkhead)
+    local dist_tries = {spawn_dist}
+    for _, dd in ipairs({7.0, 5.0, 4.2, 3.5, 8.0}) do
+      if math.abs(dd - spawn_dist) > 0.3 then dist_tries[#dist_tries + 1] = dd end
+    end
+    for _, sd in ipairs(dist_tries) do
+      for _, nm in ipairs(cand_normals) do
+        local ta = {x = door_center.x + nm.x * sd, y = door_center.y, z = door_center.z + nm.z * sd}
+        local tb = {x = door_center.x - nm.x * sd, y = door_center.y, z = door_center.z - nm.z * sd}
+        local va, pa = find_valid_vertex_near(ta, 3.5, ref_vid)
+        local vb, pb = find_valid_vertex_near(tb, 3.5, ref_vid)
+        if va and vb and pa and pb and va ~= vb then
+          local dot_a = (pa.x - door_center.x) * nm.x + (pa.z - door_center.z) * nm.z
+          local dot_b = (pb.x - door_center.x) * nm.x + (pb.z - door_center.z) * nm.z
+          if dot_a > 1.5 and dot_b < -1.5 then
+            vid_a, pos_a, vid_b, pos_b, door_normal = va, pa, vb, pb, nm
+            break
+          end
+        end
+      end
+      if vid_a and vid_b then break end
+    end
+  end
+
+  if not (vid_a and vid_b) then
+    emit('vertex_probe_failed', {center = door_center, spawn_dist = spawn_dist, ref_vid = ref_vid})
+    return false, 'could_not_find_opposite_side_vertices'
+  end
+
+  -- For peaceful transit, also try finding deeper clear-zone goal vertices (>= 7.5m past door so NPCs exit CLEAR_RADIUS_M=6.0m!)
+  local clear_a_vid, clear_b_vid = vid_a, vid_b
+  local clear_dist = (fix and fix.clear_goal_dist_m) or 9.0
+  local cva = find_valid_vertex_near({x = door_center.x + door_normal.x * clear_dist, y = door_center.y, z = door_center.z + door_normal.z * clear_dist}, 3.5, vid_a)
+  local cvb = find_valid_vertex_near({x = door_center.x - door_normal.x * clear_dist, y = door_center.y, z = door_center.z - door_normal.z * clear_dist}, 3.5, vid_b)
+  if cva then clear_a_vid = cva end
+  if cvb then clear_b_vid = cvb end
+  fix._goal_a_vid = clear_a_vid
+  fix._goal_b_vid = clear_b_vid
+
+  -- Build spread vertex lists for crowds on side A and side B
+  local function build_spread(base_vid, base_pos, count)
+    local vids = {base_vid}
+    local perp = {x = -door_normal.z, z = door_normal.x}
+    local offsets = {
+      {0, 0}, {1.2, 0}, {-1.2, 0}, {0, 1.4}, {1.2, 1.4}, {-1.2, 1.4},
+      {0, -1.4}, {2.2, 0.7}, {-2.2, 0.7}, {0, 2.6}, {1.4, 2.6}, {-1.4, 2.6},
+    }
+    local sign = ((base_pos.x - door_center.x) * door_normal.x + (base_pos.z - door_center.z) * door_normal.z) >= 0 and 1 or -1
+    for i = 2, count do
+      local off = offsets[((i - 1) % #offsets) + 1]
+      local tp = {
+        x = base_pos.x + perp.x * off[1] + door_normal.x * (off[2] * sign),
+        y = base_pos.y,
+        z = base_pos.z + perp.z * off[1] + door_normal.z * (off[2] * sign),
+      }
+      local v = find_valid_vertex_near(tp, 2.5, base_vid)
+      vids[#vids + 1] = v or base_vid
+    end
+    return vids
+  end
+  spawn_a_vids = build_spread(vid_a, pos_a, 12)
+  spawn_b_vids = build_spread(vid_b, pos_b, 12)
+
+  local tracked_snaps = {}
+  for _, tid in ipairs(tracked_doors) do
+    tracked_snaps[#tracked_snaps + 1] = door_snapshot(tid)
+  end
+  emit('door_selected', {
+    tracked_ids = tracked_doors,
+    center = door_center,
+    normal = door_normal,
+    side_a_vertex = vid_a, side_a_pos = pos_a,
+    side_b_vertex = vid_b, side_b_pos = pos_b,
+    doors = tracked_snaps,
+  })
+  return true
+end
+
+local function isolate_arena_npcs()
+  -- Safe isolation: do not release squads mid-combat inside actor frame to avoid dangling C++ refs
+  if fix.isolate_arena == false then return end
+  emit('arena_isolated', {removed_squads = 0, skipped_safe = true})
+end
+
+local function spawn_squad_members(section, vids, max_count, side_label, target_side)
+  local sim = alife()
+  local graph = game_graph()
+  local lvid = vids[1]
+  local pos_vec = level.vertex_position(lvid)
+  local gvid = nil
+  local actor_gv = sim:actor().m_game_vertex_id
+  local cur_lid = graph:vertex(actor_gv):level_id()
+  local best_d2 = 1e18
+  for gv = 0, 6000 do
+    if not graph:valid_vertex_id(gv) then break end
+    local v = graph:vertex(gv)
+    if v:level_id() == cur_lid then
+      local vp = vec_tbl(v:level_point())
+      if vp then
+        local d2 = dist2_xz(vp, vec_tbl(pos_vec))
+        if d2 < best_d2 then best_d2, gvid = d2, gv end
+      end
+    end
+  end
+  gvid = gvid or actor_gv
+  -- Check server objects and spawn directly at valid lvid (NO teleport_object / remove_npc segfaults!)
+  local sq = sim:create(section, pos_vec, lvid, gvid)
+  assert(sq and IsSquad(sq), 'failed to create squad: ' .. tostring(section))
+  sq:create_npc(nil, pos_vec, lvid, gvid)
+  local members = {}
+  for m in sq:squad_members() do
+    local se = m and (m.object or (m.id and sim:object(m.id)))
+    if se and m.id then
+      members[#members + 1] = m.id
+      SIMBOARD:setup_squad_and_group(se)
+      local dst_vid = target_side == 'B' and (fix._goal_b_vid or vid_b) or (target_side == 'A' and (fix._goal_a_vid or vid_a) or nil)
+      spawned_npcs[#spawned_npcs + 1] = m.id
+      npc_meta[m.id] = {
+        id = m.id, squad_id = sq.id, faction = safe_call(sq, 'get_squad_community'),
+        side = side_label, target_side = target_side, target_vid = dst_vid,
+        spawn_vid = lvid, name = safe_call(se, 'name'),
+      }
+    end
+  end
+  spawned_squads[#spawned_squads + 1] = sq.id
+  return sq.id, members
+end
+
+local function spawn_group(section, vids, total_count, side_label, target_side)
+  local created = 0
+  local sq_idx = 0
+  while created < total_count and sq_idx < 4 do
+    sq_idx = sq_idx + 1
+    local sv = vids[((sq_idx - 1) % #vids) + 1]
+    local _, mems = spawn_squad_members(section, {sv}, total_count - created, side_label, target_side)
+    created = created + #mems
+    if #mems == 0 then break end
+  end
+end
+
+local function place_actor_observer()
+  if not db.actor then return end
+  -- Place actor safely outside CLEAR_RADIUS_M (6m), APPROACH_RADIUS_M (9m), and COMBAT_HOLD_RADIUS_M (12m)
+  -- In cinematic mode, stand 7.2m straight back along normal (+ slight lateral offset) so doorway & auto-close are clearly framed!
+  local perp = {x = -door_normal.z, z = door_normal.x}
+  local dist_side = fix.test_kind == 'actor_use' and 1.8 or (fix.observer_dist_m or 15.0)
+  local ox, oy, oz
+  if fix.test_kind == 'actor_use' then
+    ox = door_center.x + door_normal.x * dist_side
+    oy = door_center.y - 0.8
+    oz = door_center.z + door_normal.z * dist_side
+  elseif cfg and cfg.cinematic then
+    local cam_back = fix.cam_dist_m or 7.2
+    local cam_lat = fix.cam_lat_m or 1.4
+    ox = door_center.x + door_normal.x * cam_back + perp.x * cam_lat
+    oy = door_center.y - 0.9
+    oz = door_center.z + door_normal.z * cam_back + perp.z * cam_lat
+  else
+    ox = door_center.x + perp.x * dist_side + door_normal.x * 2.5
+    oy = door_center.y + 0.2
+    oz = door_center.z + perp.z * dist_side + door_normal.z * 2.5
+  end
+  local v = vector()
+  v:set(ox, oy, oz)
+  pcall(function() db.actor:set_actor_position(v) end)
+  if cfg and cfg.cinematic then
+    local ldx = door_center.x - ox
+    local ldz = door_center.z - oz
+    -- X-Ray set_actor_direction takes -yaw where heading 0 points along +Z
+    local yaw = -math.atan2(ldx, ldz)
+    pcall(function() db.actor:set_actor_direction(yaw) end)
+  end
+  if cfg and cfg.cinematic then
+    pcall(function()
+      local c = get_console()
+      c:execute('hud_draw off')
+      c:execute('hud_weapon off')
+      c:execute('hud_info off')
+      c:execute('hud_crosshair off')
+      if cfg.video_fps and cfg.video_fps > 0 and not video_recording then
+        c:execute('demo_video_fps ' .. tostring(cfg.video_fps))
+        video_recording = true
+      end
+    end)
+  end
+  emit('observer_placed', {pos = {x = ox, y = oy, z = oz}, test_kind = fix.test_kind, video = video_recording})
+end
+
+local function neutralize_third_parties(tk)
+  -- Safely pacify resident NPCs within 55m (NO remove_squad segfault!) and keep actor neutral to QA squads
+  if not (db and db.storage and door_center) then return end
+  local is_peaceful = (tk == 'peaceful_small' or tk == 'peaceful_crowd' or tk == 'bidirectional' or tk == 'actor_use' or tk == 'negative_safety')
+  local r2 = 55.0 * 55.0
+  local qa_objs = {}
+  for _, mid in ipairs(spawned_npcs) do
+    local o = get_door_obj(mid)
+    if o and safe_call(o, 'alive') == true then
+      qa_objs[mid] = o
+      if db.actor and o.set_relation then
+        pcall(function() o:set_relation(game_object.neutral, db.actor) end)
+        pcall(function() o:enable_memory_object(db.actor, false) end)
+      end
+    end
+  end
+  if is_peaceful then
+    -- Keep QA NPCs neutral to each other too
+    for id1, o1 in pairs(qa_objs) do
+      for id2, o2 in pairs(qa_objs) do
+        if id1 ~= id2 then
+          pcall(function() o1:set_relation(game_object.neutral, o2) end)
+        end
+      end
+    end
+  end
+  -- Pacify any nearby non-QA living stalkers so they neither interrupt peaceful tests nor steal firefight kills
+  for oid, ost in pairs(db.storage) do
+    if oid ~= 0 and not npc_meta[oid] and type(ost) == 'table' and ost.object then
+      local other = ost.object
+      if IsStalker(other) and safe_call(other, 'alive') == true then
+        local op = vec_tbl(safe_call(other, 'position'))
+        if op and dist2_xz(op, door_center) <= r2 then
+          if db.actor then
+            pcall(function() other:set_relation(game_object.neutral, db.actor) end)
+            pcall(function() other:enable_memory_object(db.actor, false) end)
+          end
+          for _, qo in pairs(qa_objs) do
+            pcall(function() other:set_relation(game_object.neutral, qo) end)
+            pcall(function() qo:set_relation(game_object.neutral, other) end)
+            pcall(function() other:enable_memory_object(qo, false) end)
+            pcall(function() qo:enable_memory_object(other, false) end)
+          end
+        end
+      end
+    end
+  end
+  -- In firefight mode, ensure opposing QA squads stay explicitly hostile to each other
+  if tk == 'firefight' then
+    for id1, o1 in pairs(qa_objs) do
+      for id2, o2 in pairs(qa_objs) do
+        if id1 ~= id2 and npc_meta[id1].side ~= npc_meta[id2].side then
+          pcall(function() o1:set_relation(game_object.enemy, o2) end)
+        end
+      end
+    end
+  end
+end
+
+local last_pacify_ms = 0
+local function steer_peaceful_npc(npc, meta)
+  if not (npc and meta and meta.target_vid) then return end
+  local np = vec_tbl(safe_call(npc, 'position'))
+  if not np then return end
+  local tpos = vec_tbl(level.vertex_position(meta.target_vid))
+  if not tpos then return end
+  local d_goal = dist2_xz(np, tpos)
+  if d_goal <= 2.0 * 2.0 then
+    meta.arrived = true
+    -- Hold arrived peaceful NPCs near clear-zone goal so smart-terrain jobs don't pull them back inside CLEAR_RADIUS_M=6m!
+    pcall(function() npc:set_dest_level_vertex_id(meta.target_vid) end)
+    return
+  end
+  pcall(function()
+    if npc.movement_enabled then npc:movement_enabled(true) end
+    if not meta._anims_cleared and npc.clear_animations then
+      npc:clear_animations()
+      meta._anims_cleared = true
+    end
+    npc:set_path_type(game_object.level_path)
+    npc:set_detail_path_type(move.line)
+    npc:set_body_state(move.standing)
+    npc:set_mental_state(anim.free)
+    npc:set_movement_type(fix.move_type == 'walk' and move.walk or move.run)
+    npc:set_dest_level_vertex_id(meta.target_vid)
+  end)
+end
+
+local function on_npc_hit(npc, amount, local_dir, who, bone_index)
+  if not (npc and who) then return end
+  local nid = safe_call(npc, 'id')
+  local wid = safe_call(who, 'id')
+  local nm = npc_meta[nid]
+  local wm = npc_meta[wid]
+  door_stats.opponent_hits = door_stats.opponent_hits or 0
+  door_stats.third_party_hits = door_stats.third_party_hits or 0
+  if not (nm and wm) then
+    if nm or wm then
+      door_stats.third_party_hits = door_stats.third_party_hits + 1
+      emit('third_party_hit', {
+        victim_id = nid, victim_side = nm and nm.side or 'resident',
+        attacker_id = wid, attacker_side = wm and wm.side or 'resident',
+        amount = amount, bone_index = bone_index,
+      })
+    end
+    return
+  end
+  if nm.side == wm.side then
+    door_stats.same_side_hits = door_stats.same_side_hits + 1
+  else
+    door_stats.opponent_hits = door_stats.opponent_hits + 1
+  end
+  emit('npc_hit', {
+    victim_id = nid, victim_side = nm.side,
+    attacker_id = wid, attacker_side = wm.side,
+    same_side = nm.side == wm.side,
+    amount = amount, bone_index = bone_index,
+  })
+end
+
+local function any_door_closed()
+  for _, tid in ipairs(tracked_doors) do
+    local st = db and db.storage and db.storage[tid]
+    local act = st and st.ph_door and st.ph_door.door_action
+    if act and act.st and act.st.closed == true then return true end
+  end
+  return false
+end
+
+local function side_of_pos(p)
+  if not (p and door_center and door_normal) then return 'unknown' end
+  local signed = (p.x - door_center.x) * door_normal.x + (p.z - door_center.z) * door_normal.z
+  if math.abs(signed) <= 1.2 then return 'threshold' end
+  return signed > 0 and 'A' or 'B'
+end
+
+local function sample_state()
+  local door_snaps = {}
+  for _, tid in ipairs(tracked_doors) do
+    local snap = door_snapshot(tid)
+    door_snaps[#door_snaps + 1] = snap
+    local prev = last_door_state[tid]
+    if prev ~= snap.st_closed then
+      local ev_sc = {
+        door_id = tid, name = snap.name,
+        angle_rad = snap.angle_rad, ignore_dynamics = snap.ignore_dynamics,
+      }
+      if prev ~= nil then ev_sc.from_closed = prev end
+      if snap.st_closed ~= nil then ev_sc.to_closed = snap.st_closed end
+      emit('door_state_change', ev_sc)
+      last_door_state[tid] = snap.st_closed
+    end
+  end
+
+  local npc_snaps = {}
+  local any_in_transit = false
+  local alive_a, alive_b = 0, 0
+  for _, id in ipairs(spawned_npcs) do
+    local meta = npc_meta[id]
+    local obj = get_door_obj(id)
+    local alive = obj and safe_call(obj, 'alive') == true
+    local p = obj and vec_tbl(safe_call(obj, 'position'))
+    local d_door = p and dist3(p, door_center) or nil
+    local side = side_of_pos(p)
+    local enemy = obj and safe_call(obj, 'best_enemy')
+    local enemy_id = enemy and safe_call(enemy, 'id')
+    if alive then
+      if meta.side == 'A' then alive_a = alive_a + 1 else alive_b = alive_b + 1 end
+      if meta.target_side and side ~= meta.target_side and not meta.arrived then
+        any_in_transit = true
+      end
+      -- Track shots via magazine drop
+      local wpn = safe_call(obj, 'active_item')
+      local ammo = wpn and safe_call(wpn, 'get_ammo_in_magazine')
+      if type(ammo) == 'number' then
+        if type(last_ammo[id]) == 'number' and ammo < last_ammo[id] then
+          local delta = last_ammo[id] - ammo
+          door_stats.shots_fired = door_stats.shots_fired + delta
+          local closed_now = any_door_closed()
+          if closed_now then
+            door_stats.shots_into_closed_door = door_stats.shots_into_closed_door + delta
+          end
+          emit('npc_shot', {
+            id = id, side = meta.side, rounds = delta,
+            door_closed = closed_now, enemy_id = enemy_id,
+            dist_to_door = d_door,
+          })
+        end
+        last_ammo[id] = ammo
+      end
+    end
+    npc_snaps[#npc_snaps + 1] = {
+      id = id, name = meta.name, side = meta.side, target_side = meta.target_side,
+      alive = alive == true, online = obj ~= nil,
+      pos = p, zone = side, dist_to_door = d_door,
+      enemy_id = enemy_id, arrived = meta.arrived == true,
+      scheme = db.storage[id] and db.storage[id].active_scheme or nil,
+    }
+  end
+
+  -- In cinematic mode, aim camera smoothly at doorway center each sample
+  if cfg and cfg.cinematic and db.actor and door_center then
+    local ap = vec_tbl(safe_call(db.actor, 'position'))
+    if ap then
+      local yaw = -math.atan2(door_center.x - ap.x, door_center.z - ap.z)
+      pcall(function() db.actor:set_actor_direction(yaw) end)
+    end
+  end
+  emit('sample', {
+    phase = phase,
+    doors = door_snaps,
+    npcs = npc_snaps,
+    alive_a = alive_a,
+    alive_b = alive_b,
+  })
+  return any_in_transit, alive_a, alive_b
+end
+
+local function finish(verdict, reason)
+  if finished then return end
+  finished = true
+  if video_recording then
+    pcall(function() get_console():execute('demo_video_fps 0') end)
+    video_recording = false
+  end
+  if cfg and cfg.cinematic then
+    pcall(function()
+      local c = get_console()
+      c:execute('hud_draw on')
+      c:execute('hud_weapon on')
+      c:execute('hud_info on')
+      c:execute('hud_crosshair on')
+    end)
+  end
+  pcall(function() UnregisterScriptCallback('npc_on_hit_callback', on_npc_hit) end)
+  local summary = {
+    run_id = cfg.run_id,
+    mode = MODE,
+    scene = cfg.scene,
+    test_kind = fix and fix.test_kind or nil,
+    level_name = level.name(),
+    verdict = verdict,
+    reason = reason,
+    elapsed_ms = elapsed(),
+    tracked_doors = tracked_doors,
+    door_center = door_center,
+    door_normal = door_normal,
+    side_a_vertex = vid_a,
+    side_b_vertex = vid_b,
+    stats = door_stats,
+    actor_use_checks = actor_use_checks,
+    paths = paths,
+  }
+  emit('complete', summary)
+  if out then pcall(function() out:close() end); out = nil end
+  local f = io.open(SUMMARY_PATH, 'wb')
+  if f then
+    f:write(json_val(summary) .. '\n')
+    f:close()
+  end
+  if god_before ~= nil then
+    pcall(function() get_console():execute(god_before and 'g_god on' or 'g_god off') end)
+  end
+  if ignore_actor_before ~= nil then
+    pcall(function() get_console():execute(ignore_actor_before and 'ai_ignore_actor on' or 'ai_ignore_actor off') end)
+  end
+  get_console():execute('quit')
+end
+
+local function tick()
+  if finished then return end
+  local tg = now()
+  if prev_tg and tg < prev_tg then return end
+  prev_tg = tg
+
+  if not started then
+    local actor = db and db.actor
+    local dev = device()
+    if not actor or not actor:alive() or dev.precache_frame > 1 or dev:is_paused() then
+      return
+    end
+    if not approach_wait_ms then
+      local ok_try, err_try = discover_doors()
+      if ok_try then
+        started = true
+      elseif err_try == 'no_matching_doors_found' then
+        local sp, info = find_server_door_pos()
+        if not sp then
+          finish('INCONCLUSIVE', 'no_matching_doors_in_alife')
+          return
+        end
+        local v = vector()
+        v:set(sp.x, sp.y + 0.5, sp.z + 5.0)
+        pcall(function() db.actor:set_actor_position(v) end)
+        approach_wait_ms = tg
+        emit('approaching_offline_door', {door = info, pos = sp})
+        return
+      else
+        finish('INCONCLUSIVE', err_try)
+        return
+      end
+    elseif tg - approach_wait_ms < 2500 then
+      return
+    else
+      local ok, err = discover_doors()
+      if not ok then
+        if err == 'waiting_for_sibling_door' then return end
+        if tg - approach_wait_ms < 10000 then return end
+        finish('INCONCLUSIVE', err)
+        return
+      end
+      started = true
+    end
+    base_ms = tg
+    phase_start_ms = tg
+    deadline_ms = tg + (cfg.duration_ms or 75000)
+    next_sample_ms = tg
+    install_door_hooks()
+    isolate_arena_npcs()
+    place_actor_observer()
+    local tk = fix.test_kind or 'peaceful_crowd'
+    local sec_a = fix.side_a_squad or 'csky_sim_squad_advanced'
+    local sec_b = fix.side_b_squad or 'varyag_sim_squad_advanced'
+    if tk == 'peaceful_small' then
+      spawn_group(sec_a, spawn_a_vids, fix.count_a or 2, 'A', 'B')
+    elseif tk == 'peaceful_crowd' then
+      spawn_group(sec_a, spawn_a_vids, fix.count_a or 8, 'A', 'B')
+    elseif tk == 'bidirectional' then
+      spawn_group(sec_a, spawn_a_vids, fix.count_a or 4, 'A', 'B')
+      spawn_group(sec_a, spawn_b_vids, fix.count_b or 4, 'B', 'A')
+    elseif tk == 'firefight' then
+      spawn_group(sec_a, spawn_a_vids, fix.count_a or 3, 'A', nil)
+      spawn_group(sec_b, spawn_b_vids, fix.count_b or 3, 'B', nil)
+    elseif tk == 'negative_safety' then
+      spawn_group(sec_a, spawn_a_vids, fix.count_a or 4, 'A', 'B')
+    elseif tk == 'actor_use' then
+      spawn_group(sec_a, spawn_a_vids, fix.count_a or 2, 'A', nil)
+      actor_use_next_ms = tg + 3000
+    end
+    RegisterScriptCallback('npc_on_hit_callback', on_npc_hit)
+    emit('spawn_complete', {
+      test_kind = tk,
+      spawned_squads = spawned_squads,
+      spawned_count = #spawned_npcs,
+    })
+    phase = 'running'
+    return
+  end
+
+  if tg >= deadline_ms then
+    finish('EXERCISED', 'duration_completed')
+    return
+  end
+
+  -- Drive peaceful steering continuously so GOAP doesn't pull NPCs elsewhere
+  local tk = fix.test_kind or 'peaceful_crowd'
+  if tg - last_pacify_ms >= 1000 then
+    last_pacify_ms = tg
+    neutralize_third_parties(tk)
+  end
+    if tk == 'peaceful_small' or tk == 'peaceful_crowd' or tk == 'bidirectional' or tk == 'negative_safety' then
+    if tg - phase_start_ms >= 2000 then
+      for _, id in ipairs(spawned_npcs) do
+        local obj = get_door_obj(id)
+        local meta = npc_meta[id]
+        if obj and safe_call(obj, 'alive') == true and meta then
+          steer_peaceful_npc(obj, meta)
+        end
+      end
+    end
+  elseif tk == 'actor_use' and tg >= actor_use_next_ms then
+    local tid = tracked_doors[1]
+    local st = db and db.storage and db.storage[tid]
+    local act = st and st.ph_door and st.ph_door.door_action
+    if act and act.st then
+      actor_use_step = actor_use_step + 1
+      local before = act.st.closed
+      if actor_use_step == 1 then
+        act:use_callback(act.object, db.actor)
+        local after = act.st.closed
+        actor_use_checks[#actor_use_checks + 1] = {step = 'open_by_actor', before = before, after = after, toggled = (before ~= after)}
+        actor_use_next_ms = tg + 300
+      elseif actor_use_step == 2 then
+        -- Immediate 300ms follow-up toggle MUST bypass cooldown for actor!
+        act:use_callback(act.object, db.actor)
+        local after = act.st.closed
+        actor_use_checks[#actor_use_checks + 1] = {step = 'immediate_retoggle_300ms', before = before, after = after, toggled = (before ~= after)}
+        actor_use_next_ms = tg + 3000
+      else
+        finish('EXERCISED', 'actor_use_completed')
+        return
+      end
+    end
+  end
+
+  if tg >= next_sample_ms then
+    next_sample_ms = tg + (fix.sample_period_ms or 250)
+    local any_in_transit, alive_a, alive_b = sample_state()
+    if tk == 'peaceful_small' or tk == 'peaceful_crowd' or tk == 'bidirectional' then
+      local any_alive = (alive_a + alive_b) > 0
+      if tg - phase_start_ms >= 5000 and any_alive and not any_in_transit then
+        if not settle_start_ms then
+          settle_start_ms = tg
+          emit('all_arrived', {elapsed_ms = elapsed(), alive = alive_a + alive_b})
+        elseif tg - settle_start_ms >= (fix.settle_ms or 20000) then
+          finish('EXERCISED', 'all_arrived_and_settled')
+          return
+        end
+      end
+    elseif tk == 'firefight' then
+      if tg - phase_start_ms >= 8000 and (alive_a == 0 or alive_b == 0) then
+        if not settle_start_ms then
+          settle_start_ms = tg
+        elseif tg - settle_start_ms >= 5000 then
+          finish('EXERCISED', 'firefight_decided')
+          return
+        end
+      end
+    end
+  end
+end
+
+local function on_frame()
+  if finished then return end
+  local ok, err = pcall(tick)
+  if not ok then
+    door_stats.lua_errors = door_stats.lua_errors + 1
+    emit('qa_error', {error = tostring(err)})
+    finish('ERROR', tostring(err))
+  end
+end
+
+local function initialize()
+  local fs = getFS()
+  if not fs:exist('$game_scripts$', 'zz_native_battle_qa_config.script') then return end
+  local config = _G.zz_native_battle_qa_config
+  if type(config) ~= 'table' or config.mode ~= MODE then return end
+  cfg = config
+  fix = type(cfg.fixture) == 'table' and cfg.fixture or {}
+  paths = {
+    app_data_root = fs:update_path('$app_data_root$', ''):gsub('[/\\]+$', ''),
+    game_saves = fs:update_path('$game_saves$', ''):gsub('[/\\]+$', ''),
+    game_scripts = fs:update_path('$game_scripts$', ''):gsub('[/\\]+$', ''),
+  }
+  out = assert(io.open(EVENT_PATH, 'wb'))
+  god_before = get_console():get_bool('g_god')
+  ignore_actor_before = get_console():get_bool('ai_ignore_actor')
+  get_console():execute('g_god on')
+  get_console():execute('ai_ignore_actor on')
+  if event_bus and type(event_bus.subscribe) == 'function' then
+    frame_sub = event_bus.subscribe('level_on_frame', on_frame)
+    callback_driver = 'level_on_frame'
+  else
+    RegisterScriptCallback('actor_on_update', on_frame)
+    callback_driver = 'actor_on_update'
+  end
+  emit('initialized', {run_id = cfg.run_id, scene = cfg.scene, test_kind = fix.test_kind, callback_driver = callback_driver})
+end
+
+function on_game_start()
+  if finished then return end
+  local ok, err = pcall(initialize)
+  if not ok then
+    printf('[native_door_qa] init failed: %s', tostring(err))
+  end
+end

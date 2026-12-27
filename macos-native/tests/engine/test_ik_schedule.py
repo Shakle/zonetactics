@@ -6,7 +6,14 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parents[3]
-source = Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'build-source/src/xrGame/CharacterPhysicsSupport.cpp'
+default_engine = root / 'macos-native/engine-src/src/xrGame/CharacterPhysicsSupport.cpp'
+if not default_engine.is_file():
+    default_engine = Path('/Users/Shared/GlobalWarNative-502/3490178010/build-source/src/xrGame/CharacterPhysicsSupport.cpp')
+source = Path(sys.argv[1]) if len(sys.argv) > 1 else (
+    root / 'build-source/src/xrGame/CharacterPhysicsSupport.cpp'
+    if (root / 'build-source/src/xrGame/CharacterPhysicsSupport.cpp').is_file()
+    else default_engine
+)
 
 
 def function(text, signature):
@@ -81,7 +88,7 @@ int main(){CActor actor;world.current=&actor;CAI_Stalker npc;npc.pos.x=10;
 '''
 with tempfile.TemporaryDirectory(prefix='gw-ik-schedule-') as folder:
     cpp, binary = Path(folder) / 'ik.cpp', Path(folder) / 'ik'
-    policy = Path(sys.argv[2]) if len(sys.argv) > 2 else root / 'build-source/src/xrGame/npc_surface_alignment.h'
+    policy = Path(sys.argv[2]) if len(sys.argv) > 2 else source.parent / 'npc_surface_alignment.h'
     cpp.write_text('#include "' + str(policy.resolve()) + '"\n' + fixture + methods + checks)
     subprocess.run(['clang++', '-std=c++17', '-O1', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
                     str(cpp), '-o', str(binary)], check=True)

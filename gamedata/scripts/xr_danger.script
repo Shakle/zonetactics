@@ -522,7 +522,7 @@ local function get_defense_leash(npc)
 end
 
 local function clamp_danger_vertex(npc, vid, flee_from_pos)
-  if not vid then
+  if not vid or vid >= (MAX_U32_TYPE_SIZE or 4294967295) then
     return nil
   end
   local home_pos, leash_sqr = get_defense_leash(npc)
@@ -822,7 +822,7 @@ function danger_in_radius(npc, best_danger, bd_type, npc_pos, danger_pos, tg)
 end
 
 local function is_corpse_danger(npc, best_danger_object, npc_comm, npc_pos, best_danger, bd_type, danger_pos, tg)
-  if is_service_or_explorer(npc) then
+  if is_service_or_explorer(npc) or (type(npc.is_talking) == "function" and npc:is_talking()) then
     return false
   end
 
@@ -1071,10 +1071,14 @@ local function eval_danger(self)
     danger_object, danger_object_id, dependent_object = get_danger_object_and_id(danger)
   end
 
+  local talking = type(npc.is_talking) == "function" and npc:is_talking() == true or false
+  local talking_changed = (self._last_eval_talking ~= talking)
+  self._last_eval_talking = talking
+
   -- Повторное использование результата при той же опасности (350 ms) — снижает пики при массовом числе NPC
   local DANGER_EVAL_REUSE_MS = 350
   if
-    (self.a.last_danger_type == bd_type and self.a.last_danger_object_id == danger_object_id and
+    (not talking_changed and self.a.last_danger_type == bd_type and self.a.last_danger_object_id == danger_object_id and
       self.a.last_eval_time ~= nil and
       (tg - self.a.last_eval_time) < DANGER_EVAL_REUSE_MS and
       self.a.last_eval_result ~= nil)
@@ -1083,6 +1087,13 @@ local function eval_danger(self)
   end
 
   local is_srv = is_service_or_explorer(npc)
+
+  -- Во время разговора снимаем только пассивную инерцию от трупа; реальные угрозы сохраняем.
+  if talking and self.a.type == DANGER_TYPE_ENTITY_CORPSE then
+    self.a.danger_time = nil
+    self.a.inertion = nil
+    self.a.type = nil
+  end
 
   if (self.a.inertion and self.a.danger_time) then
     if (self.a.type ~= bd_type and danger_time > self.a.danger_time) then
@@ -1153,8 +1164,9 @@ function evaluator_danger:evaluate()
     return false
   end
   local tg = time_global()
+  local cur_talking = type(npc.is_talking) == "function" and npc:is_talking() == true or false
   local ttl = self.a.__danger_eval_ttl
-  if ttl and ttl.expire and tg < ttl.expire then
+  if ttl and ttl.expire and tg < ttl.expire and ttl.talking == cur_talking then
     db.storage[npc_id].danger_flag = ttl.result
     return ttl.result
   end
@@ -1167,7 +1179,7 @@ function evaluator_danger:evaluate()
     end
   end
   local danger = eval_danger(self) or false
-  self.a.__danger_eval_ttl = {result = danger, expire = tg + ttl_ms}
+  self.a.__danger_eval_ttl = {result = danger, expire = tg + ttl_ms, talking = cur_talking}
   db.storage[npc_id].danger_flag = danger
   return danger
 end
@@ -1434,6 +1446,12 @@ end
 local function script_action_danger_corpse(npc, st, bd, best_danger_object, dependent_object, bd_type)
   --alun_utils.debug_write("script_action_danger_corpse")
   -- In this case corpse is best_danger_object; dependent_object should be killer or it's probably nil
+  if type(npc.is_talking) == "function" and npc:is_talking() then
+    if type(npc.set_movement_type) == "function" and move and move.stand ~= nil then
+      npc:set_movement_type(move.stand)
+    end
+    return
+  end
   if is_service_or_explorer(npc) then
     state_mgr.set_state(npc, "hide_na")
     st.lvid = utils.send_to_nearest_accessible_vertex(npc, npc:level_vertex_id())
@@ -1750,6 +1768,17 @@ local function eval_script_danger_inner(self)
   local bd_type = bd_snapshot and bd_snapshot.type or bd:type()
   local danger_time = bd_snapshot and bd_snapshot.time or get_danger_time(bd, self.object)
   local danger_object_id = bd_snapshot and bd_snapshot.resolved_id or select(2, get_danger_object_and_id(bd))
+  local talking = type(self.object.is_talking) == "function" and self.object:is_talking() == true or false
+
+  if talking and bd_type == DANGER_TYPE_ENTITY_CORPSE then
+    self.a.last_script_danger_type = bd_type
+    self.a.last_script_danger_time = danger_time
+    self.a.last_script_danger_object_id = danger_object_id
+    self.a.last_script_eval_time = tg
+    self.a.last_script_eval_result = false
+    self.a.last_script_eval_talking = true
+    return false
+  end
 
   if (can_use_danger_snapshot(self.a, tg, bd_type, danger_time, danger_object_id)) then
     local snapshot = self.a.__danger_snapshot
@@ -1767,12 +1796,14 @@ local function eval_script_danger_inner(self)
       self.a.last_script_danger_object_id = danger_object_id
       self.a.last_script_eval_time = tg
       self.a.last_script_eval_result = true
+      self.a.last_script_eval_talking = talking
       return true
     end
   end
 
   if
-    (self.a.last_script_danger_type == bd_type and self.a.last_script_danger_object_id == danger_object_id and
+    (self.a.last_script_eval_talking == talking and
+      self.a.last_script_danger_type == bd_type and self.a.last_script_danger_object_id == danger_object_id and
       self.a.last_script_eval_time ~= nil and
       (tg - self.a.last_script_eval_time) < 150 and
       self.a.last_script_eval_result ~= nil)
@@ -1786,6 +1817,7 @@ local function eval_script_danger_inner(self)
     self.a.last_script_danger_object_id = danger_object_id
     self.a.last_script_eval_time = tg
     self.a.last_script_eval_result = false
+    self.a.last_script_eval_talking = talking
     return false
   end
 
@@ -1795,6 +1827,7 @@ local function eval_script_danger_inner(self)
     self.a.last_script_danger_object_id = danger_object_id
     self.a.last_script_eval_time = tg
     self.a.last_script_eval_result = true
+    self.a.last_script_eval_talking = talking
     return true
   end
 
@@ -1805,6 +1838,7 @@ local function eval_script_danger_inner(self)
     self.a.last_script_danger_object_id = danger_object_id
     self.a.last_script_eval_time = tg
     self.a.last_script_eval_result = false
+    self.a.last_script_eval_talking = talking
     return false
   end
 
@@ -1817,6 +1851,7 @@ local function eval_script_danger_inner(self)
     self.a.last_script_danger_object_id = danger_object_id
     self.a.last_script_eval_time = tg
     self.a.last_script_eval_result = false
+    self.a.last_script_eval_talking = talking
     return false
   end
 
@@ -1825,6 +1860,7 @@ local function eval_script_danger_inner(self)
   self.a.last_script_danger_object_id = danger_object_id
   self.a.last_script_eval_time = tg
   self.a.last_script_eval_result = true
+  self.a.last_script_eval_talking = talking
   return true
 end
 
@@ -1841,8 +1877,9 @@ function evaluator_check_danger:evaluate()
     return false
   end
   local tg = time_global()
+  local cur_talking = type(self.object.is_talking) == "function" and self.object:is_talking() == true or false
   local ttl = self.a.__script_danger_eval_ttl
-  if ttl and ttl.expire and tg < ttl.expire then
+  if ttl and ttl.expire and tg < ttl.expire and ttl.talking == cur_talking then
     return ttl.result
   end
 
@@ -1854,7 +1891,7 @@ function evaluator_check_danger:evaluate()
     end
   end
   local result = eval_script_danger_inner(self)
-  self.a.__script_danger_eval_ttl = {result = result, expire = tg + ttl_ms}
+  self.a.__script_danger_eval_ttl = {result = result, expire = tg + ttl_ms, talking = cur_talking}
   return result
 end
 class "position_node"

@@ -212,9 +212,14 @@ function make_callback(name, ...)
   if not bucket then
     return
   end
-  -- Lua 5.1: "..." is not visible inside nested functions; pack and unpack.
-  local argv = { ... }
+  -- Lua 5.1: "..." is not visible inside nested functions; fast-path 0..4 args without allocating a table.
   local argc = select("#", ...)
+  local a1, a2, a3, a4, argv
+  if argc <= 4 then
+    a1, a2, a3, a4 = ...
+  else
+    argv = { ... }
+  end
   local ab_prof = rawget(_G, "ACTOR_BINDER_PROFILE")
   local ab_begin = rawget(_G, "actor_binder_profile_begin")
   local ab_end = rawget(_G, "actor_binder_profile_end")
@@ -246,7 +251,19 @@ function make_callback(name, ...)
       -- luabind method is type "function" on userdata/table once resolved.
       local ok, err = xpcall(function()
         if type(func_or_userdata) == "function" then
-          func_or_userdata(unpack(argv, 1, argc))
+          if argc == 0 then
+            func_or_userdata()
+          elseif argc == 1 then
+            func_or_userdata(a1)
+          elseif argc == 2 then
+            func_or_userdata(a1, a2)
+          elseif argc == 3 then
+            func_or_userdata(a1, a2, a3)
+          elseif argc == 4 then
+            func_or_userdata(a1, a2, a3, a4)
+          else
+            func_or_userdata(unpack(argv, 1, argc))
+          end
           return
         end
         if type(func_or_userdata) ~= "table" and type(func_or_userdata) ~= "userdata" then
@@ -254,7 +271,19 @@ function make_callback(name, ...)
         end
         local fn = func_or_userdata[name]
         if type(fn) == "function" then
-          fn(func_or_userdata, unpack(argv, 1, argc))
+          if argc == 0 then
+            fn(func_or_userdata)
+          elseif argc == 1 then
+            fn(func_or_userdata, a1)
+          elseif argc == 2 then
+            fn(func_or_userdata, a1, a2)
+          elseif argc == 3 then
+            fn(func_or_userdata, a1, a2, a3)
+          elseif argc == 4 then
+            fn(func_or_userdata, a1, a2, a3, a4)
+          else
+            fn(func_or_userdata, unpack(argv, 1, argc))
+          end
         end
       end, function(e)
         return debug and type(debug.traceback) == "function" and debug.traceback(tostring(e), 2) or tostring(e)

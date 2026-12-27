@@ -168,7 +168,16 @@ case('the autoheal timeout still heals a living wounded NPC',function()
  a:execute()
  T=T+90001
  a:execute()
- assert(n.health==1 and not n.vars.begin_wounded)
+ -- Without a medkit in inventory, xr_wounded raises health to 0.45 (above wounded threshold) and clears begin_wounded.
+ assert(n.health>=0.45 and not n.vars.begin_wounded)
+ -- With a medkit in inventory, autoheal consumes it and restores full health (1.0).
+ n.health=.1;w.wound_manager:update();start_wound()
+ local mk=item(n,'medkit')
+ w.autoheal,w.use_medkit=true,true
+ a:execute()
+ T=T+90001
+ a:execute()
+ assert(n.health==1 and not n.vars.begin_wounded and n:object('medkit')==nil and mk~=nil)
 end)
 case('custom scripted wound greeting retains priority over the generic medkit greeting',function()
  w.help_start_dialog='quest_wounded_dialog';a:initialize();meet:update();M.process_npc_usability(n)

@@ -504,6 +504,7 @@ print("arriving at own point: " .. fmt_roles(c))
 assert(c.hold == 3, "defends with the garrison")
 W.position = vec(13020, -150)
 for _, n in ipairs(ws) do n.pos = vec(n.pos.x, -150) end
+r1.pos, r2.pos = vec(13020, -80), vec(13030, -80)
 T = T + 11000
 step(ws, 1600)
 c = count_roles(ws)

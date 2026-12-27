@@ -49,7 +49,7 @@ for step=1,120 do
       crossed=true
     end
   end
-  assert(entrants<=1,'the gate keeps its single entrant')
+  assert(entrants<=2,'the gate keeps at most two pair entrants (R18 entry + entry2)')
   if crossed then break end
 end
 assert(cautious,'this is an outnumbered assault, not a superior-force test')

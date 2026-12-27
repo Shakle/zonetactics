@@ -8,7 +8,7 @@ local name='D10_everybody_deploys_and_spreads'
 for i=1,#name do seed=(seed*131+name:byte(i))%2147483647 end
 math.randomseed(seed)
 local hid=F.fresh_id()
-F.smarts[hid]={id=hid,is_smart=true,owning_faction='csky',position=F.vec(12000,15),m_game_vertex_id=1,name=function() return 'def_pt' end}
+F.smarts[hid]={id=hid,is_smart=true,owning_faction='csky',props={base=1},position=F.vec(12000,15),m_game_vertex_id=1,name=function() return 'def_pt' end}
 local _,def=F.squad('def',12000,15,2,1,hid)
 local _,att=F.squad('att',12000,0,4,0)
 local _,foes=F.enemies(12000,90,1);F.engage(def,foes);F.engage(att,foes)
@@ -33,7 +33,8 @@ for step=1,120 do
   for _,m in ipairs(att) do if F.M.get_role(m:id())=='move' then mover=m; break end end
   if ovid and mover then
    local opos=utils.level_vertex_position(ovid)
-   mover.pos=F.vec(opos.x,opos.z)
+   owner.pos=F.vec(opos.x-0.48,opos.z+0.35)
+   mover.pos=F.vec(opos.x+0.48,opos.z-0.35)
    F.callbacks.npc_on_hit_callback(mover,0.1,nil,foes[1],1)
   end
  end

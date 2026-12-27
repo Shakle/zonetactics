@@ -337,9 +337,10 @@ check("weapon ranges, needs advance, and configured rifle override", function()
   Q.configure(ini_file())
   local n, e = man(0, 0, "friend"), man(0, 10, "enemy")
   n.see = function() return true end
-  local checks = {{1,65}, {2,35}, {3,40}, {4,90}, {5,65}}
+  local checks = {{1,65,"wpn_ak74"}, {2,35,"wpn_pm"}, {3,40,"wpn_bm16"}, {4,90,"wpn_svd"}, {5,65,"wpn_lr300"}}
   for _, pair in ipairs(checks) do
     n.wpn.clsid = function() return pair[1] end
+    n.wpn.section = function() return pair[3] end
     assert(Q.firing_range(n.wpn) == pair[2], "wrong weapon range")
     e.pos = vec(0, pair[2]); assert(not Q.needs_advance(n, e, e.pos, T), "must hold at range")
     e.pos = vec(0, pair[2] + 1); assert(Q.needs_advance(n, e, e.pos, T), "must advance beyond range")

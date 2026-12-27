@@ -8,6 +8,7 @@ from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 import zipfile
@@ -39,6 +40,33 @@ INCLUDE_EXACT = {
     "configs/game_maps_single.ltx",
     "configs/misc/simulation_objects_props.ltx",
     "configs/misc/sound/script_sound_axr.ltx",
+    # 1.0.5 bug-fixed trader/stash/scope/weapon/silencer/ammo configs
+    "configs/misc/secret_jupiter.ltx",
+    "configs/misc/secret_zaton.ltx",
+    "configs/misc/trade/profiles/base.ltx",
+    "configs/misc/trade/profiles/outfits.ltx",
+    "configs/misc/trade/trade_alfa_wpn.ltx",
+    "configs/misc/trade/trade_angel.ltx",
+    "configs/misc/trade/trade_darkstalker.ltx",
+    "configs/misc/trade/trade_military.ltx",
+    "configs/misc/trade/trade_monolith.ltx",
+    "configs/misc/trade/trade_nimble.ltx",
+    "configs/misc/trade/trade_owl.ltx",
+    "configs/misc/trade/trade_spore.ltx",
+    "configs/misc/trade/trade_veter.ltx",
+    "configs/plugins/nimble_orders.ltx",
+    "configs/weapons/ar/w_rpk.ltx",
+    "configs/weapons/smg/w_kiparis_m2.ltx",
+    "configs/weapons/smg/w_storm.ltx",
+    "configs/weapons/weapon_ammo.ltx",
+    "configs/weapons/weapon_scopes.ltx",
+    "configs/weapons/weapon_silencers.ltx",
+    # 1.0.5 cleanly bug-fixed armament configs (other armament/*.ltx remain excluded)
+    "configs/misc/armament/alfa.ltx",
+    "configs/misc/armament/killer.ltx",
+    "configs/misc/armament/monolith.ltx",
+    "configs/misc/armament/velhan.ltx",
+    "configs/misc/armament/vgr.ltx",
 }
 
 
@@ -60,6 +88,8 @@ def classify(rel_posix: str) -> str:
 
     if name == ".ds_store" or low in EXCLUDE_LOCAL_USER_EXACT:
         return "EXCLUDE_LOCAL_USER"
+    if low in INCLUDE_EXACT:
+        return "INCLUDE_ADDON"
     if (low.startswith("configs/misc/armament/") and low.endswith(".ltx")) or low == "configs/misc/squad_descr/csky_default_squads.ltx":
         return "EXCLUDE_ARMAMENT"
     if low.startswith("configs/gameplay/character_desc_") and low.endswith(".xml"):
@@ -68,8 +98,6 @@ def classify(rel_posix: str) -> str:
         return "EXCLUDE_SAVE_BREAKING"
     if low.startswith("shaders/gl/") or low.startswith("textures/"):
         return "MACOS_ONLY"
-    if low in INCLUDE_EXACT:
-        return "INCLUDE_ADDON"
     if low.startswith("scripts/") and low.endswith(".script"):
         return "INCLUDE_ADDON"
     if low.startswith("configs/ai_tweaks/") and low.endswith(".ltx"):
@@ -260,6 +288,15 @@ def extract_files(game_root: Path, dest: Path, buckets: dict[str, list[dict]]) -
         dst = macos_dst / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
+
+    # Preserve macOS Cyrillic font overlay (matching prepare-resources.py:19) above gamedata/configs/fonts.ltx.
+    fonts_src = include_dst / "configs/fonts.ltx"
+    if fonts_src.is_file():
+        fonts_dst = macos_dst / "configs/fonts.ltx"
+        fonts_dst.parent.mkdir(parents=True, exist_ok=True)
+        fonts_raw = fonts_src.read_bytes()
+        fonts_mac = re.sub(rb"(name\s*=\s*)(Graffiti1CTT|RobotoCondensed)\b", rb"\1Arial", fonts_raw)
+        fonts_dst.write_bytes(fonts_mac)
 
 
 def verify_dest(dest: Path) -> list[str]:

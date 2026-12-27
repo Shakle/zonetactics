@@ -114,6 +114,7 @@ function evaluator_combat_enemy:evaluate()
   ) or false
   local best_enemy = npc:alive() and npc:best_enemy() or nil
   local has_best_enemy = best_enemy ~= nil
+  local talking = type(npc.is_talking) == "function" and npc:is_talking() == true or false
 
   if not has_best_enemy then
     local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
@@ -129,7 +130,7 @@ function evaluator_combat_enemy:evaluate()
   end
 
   if cache and cache.expire_time and tg < cache.expire_time and cache.danger_flag == current_danger_flag and
-      cache.order_active == order_active and cache.best_enemy == has_best_enemy then
+      cache.order_active == order_active and cache.best_enemy == has_best_enemy and cache.talking == talking then
     return cache.result
   end
 
@@ -149,7 +150,8 @@ function evaluator_combat_enemy:evaluate()
       expire_time = cache_ttl,
       danger_flag = current_danger_flag,
       best_enemy = false,
-      order_active = order_active
+      order_active = order_active,
+      talking = talking
     }
     return false
   end
@@ -160,13 +162,26 @@ function evaluator_combat_enemy:evaluate()
       expire_time = cache_ttl,
       danger_flag = current_danger_flag,
       best_enemy = false,
-      order_active = order_active
+      order_active = order_active,
+      talking = talking
     }
     return false
   end
 
   if (best_enemy and self.st.timer) then
     self.st.timer = nil
+  end
+
+  if best_enemy == nil and talking then
+    self.st.eval_cache = {
+      result = false,
+      expire_time = cache_ttl,
+      danger_flag = current_danger_flag,
+      best_enemy = false,
+      order_active = order_active,
+      talking = true
+    }
+    return false
   end
 
   if best_enemy == nil and order_active then
@@ -180,7 +195,8 @@ function evaluator_combat_enemy:evaluate()
       expire_time = cache_ttl,
       danger_flag = current_danger_flag,
       best_enemy = false,
-      order_active = true
+      order_active = true,
+      talking = talking
     }
     return false
   end
@@ -192,7 +208,8 @@ function evaluator_combat_enemy:evaluate()
       expire_time = cache_ttl,
       danger_flag = current_danger_flag,
       best_enemy = false,
-      order_active = order_active
+      order_active = order_active,
+      talking = talking
     }
     return false
   end
@@ -217,7 +234,8 @@ function evaluator_combat_enemy:evaluate()
       expire_time = cache_ttl,
       danger_flag = current_danger_flag,
       best_enemy = has_best_enemy,
-      order_active = order_active
+      order_active = order_active,
+      talking = talking
     }
     return result
   end
@@ -228,7 +246,8 @@ function evaluator_combat_enemy:evaluate()
       expire_time = cache_ttl,
       danger_flag = current_danger_flag,
       best_enemy = has_best_enemy,
-      order_active = order_active
+      order_active = order_active,
+      talking = talking
     }
     return false
   end
@@ -239,7 +258,8 @@ function evaluator_combat_enemy:evaluate()
       expire_time = cache_ttl,
       danger_flag = current_danger_flag,
       best_enemy = has_best_enemy,
-      order_active = order_active
+      order_active = order_active,
+      talking = talking
     }
     return true
   end
@@ -250,7 +270,8 @@ function evaluator_combat_enemy:evaluate()
       expire_time = cache_ttl,
       danger_flag = current_danger_flag,
       best_enemy = has_best_enemy,
-      order_active = order_active
+      order_active = order_active,
+      talking = talking
     }
     return false
   end
@@ -263,7 +284,8 @@ function evaluator_combat_enemy:evaluate()
     expire_time = cache_ttl,
     danger_flag = current_danger_flag,
     best_enemy = has_best_enemy,
-    order_active = order_active
+    order_active = order_active,
+    talking = talking
   }
   return result
 end
@@ -305,6 +327,13 @@ function action_post_combat_wait:execute()
   end
 
   local npc = self.object
+  if type(npc.is_talking) == "function" and npc:is_talking() and
+      (type(npc.best_enemy) ~= "function" or npc:best_enemy() == nil) then
+    if type(npc.set_movement_type) == "function" and move and move.stand ~= nil then
+      npc:set_movement_type(move.stand)
+    end
+    return
+  end
   if (npc:in_smart_cover()) then
     --alun_utils.debug_write("action_post_combat_wait:execute end 5")
     return

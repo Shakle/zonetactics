@@ -130,7 +130,7 @@ get_object_story_id=function(i)if i==legacy_squad.id then return 'story_squad' e
 assert(F.M.wounded_movement_allowed(ln,le),'story squads keep their authored combat')
 get_object_story_id=gs
 local section=legacy_squad.section_name;legacy_squad.section_name=function()return 'x_sim_squad_medic'end
-assert(F.M.wounded_movement_allowed(ln,le),'service staff keep their authored combat')
+assert(not F.M.wounded_movement_allowed(ln,le),'1.0.3: service staff never chase wounded enemies')
 legacy_squad.section_name=section
 local covering=ln.in_smart_cover;ln.in_smart_cover=function()return true end
 assert(F.M.wounded_movement_allowed(ln,le),'native smart cover keeps its authored combat')

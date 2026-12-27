@@ -133,10 +133,12 @@ case('assigned reinforcements reserve local defense slots',function()
  for _=1,4 do local coming=squad(base,5);coming.current_action=0;coming.assigned_target_id=1 end
  defend(base);assert(#created==0 and not defense_timers[1],'a full set of incoming squads reserves the slots')
 end)
-case('defense can be produced during a siege with free local capacity',function()
+case('attacked single base defers defense without consuming timer; safe alt base redirects',function()
  local base=point(1,'base',0);squad(base,5)
  local hostile=squad(base,3,'army');hostile.position,hostile.m_game_vertex_id,hostile.assigned_target_id=pos(12),1,base.id
- defend(base);assert(#created==1,'an enemy consumes a local slot but must not block remaining slots')
+ defend(base);assert(#created==0,'1.0.4: actively attacked single base defers direct defense spawn')
+ local safe=point(2,'base',1000)
+ defend(base);assert(#created==1 and created[1].from==safe.id and created[1].target==base.id,'1.0.4: attacked base redirects defense spawn to safe own base on same level')
 end)
 case('refusals of the player faction are logged with a reason',function()
  local camp=point(1,'camp',0);for _=1,4 do squad(camp,5) end

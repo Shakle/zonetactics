@@ -1527,10 +1527,85 @@ index 49c210c..363d17b 100644
      IC u64 mask_signature() const;
      static IC u64 mask_hash(u32 vertex_id);
 diff --git a/src/xrAICore/Navigation/level_graph_inline.h b/src/xrAICore/Navigation/level_graph_inline.h
-index 0bb97f6..2f723e1 100644
+index 0bb97f6..2c0b260 100644
 --- a/src/xrAICore/Navigation/level_graph_inline.h
 +++ b/src/xrAICore/Navigation/level_graph_inline.h
-@@ -291,6 +291,36 @@ IC bool CLevelGraph::is_accessible(const u32 vertex_id) const
+@@ -7,8 +7,74 @@
+ ////////////////////////////////////////////////////////////////////////////
+ 
+ #pragma once
++#include <algorithm>
++#include <cmath>
+ #include "xrCore/_fbox2.h"
+ 
++namespace LevelGraph::detail
++{
++// Cycle + step-count guard for straight-line level-graph walkers.
++// Keeps choose_point()'s +EPS_L untouched (needed for exact 45-degree diagonal corner steps)
++// while breaking 2..32-vertex cycles (e.g. stacked-XZ twin sheets with asymmetric back-links)
++// on the first revisit and bounding any longer cycle or degenerate input with zero heap alloc.
++struct DirectionWalkGuard
++{
++    static constexpr u32 kRecentCapacity = 32u;
++
++    u32 recent[kRecentCapacity]{};
++    u32 recent_count{0u};
++    u32 recent_pos{0u};
++    u32 steps{0u};
++    u32 max_steps{0u};
++
++    DirectionWalkGuard(u32 start_vertex_id, float distance_xz, float cell_size, u32 vertex_count) noexcept
++    {
++        recent[0] = start_vertex_id;
++        recent_count = 1u;
++        recent_pos = 1u;
++        max_steps = compute_max_steps(distance_xz, cell_size, vertex_count);
++    }
++
++    static u32 compute_max_steps(float distance_xz, float cell_size, u32 vertex_count) noexcept
++    {
++        if (vertex_count == 0u || !std::isfinite(distance_xz) || distance_xz < 0.f)
++            return 0u;
++        const float safe_cell = (std::isfinite(cell_size) && cell_size > EPS_L) ? cell_size : EPS_L;
++        const double scaled = static_cast<double>(distance_xz) / static_cast<double>(safe_cell) * 4.0 + 64.0;
++        const double limit = static_cast<double>(vertex_count);
++        if (!(scaled > 0.0))
++            return 0u;
++        if (scaled >= limit)
++            return vertex_count;
++        const u32 computed = static_cast<u32>(scaled);
++        const u32 floored = computed < 64u ? 64u : computed;
++        return floored < vertex_count ? floored : vertex_count;
++    }
++
++    IC bool visited(u32 vertex_id) const noexcept
++    {
++        for (u32 i = 0u; i < recent_count; ++i)
++        {
++            if (recent[i] == vertex_id)
++                return true;
++        }
++        return false;
++    }
++
++    IC bool try_advance(u32 next_vertex_id) noexcept
++    {
++        if (steps >= max_steps)
++            return false;
++        ++steps;
++        recent[recent_pos] = next_vertex_id;
++        recent_pos = (recent_pos + 1u) & (kRecentCapacity - 1u);
++        if (recent_count < kRecentCapacity)
++            ++recent_count;
++        return true;
++    }
++};
++} // namespace LevelGraph::detail
++
+ IC CLevelGraph::const_vertex_iterator CLevelGraph::begin() const { return (m_nodes->begin()); }
+ IC CLevelGraph::const_vertex_iterator CLevelGraph::end() const { return (m_nodes->end()); }
+ IC const CLevelGraph::CHeader& CLevelGraph::header() const { return (*m_header); }
+@@ -291,6 +357,36 @@ IC bool CLevelGraph::is_accessible(const u32 vertex_id) const
      return (valid_vertex_id(vertex_id) && m_access_mask[vertex_id]);
  }
  
@@ -1567,17 +1642,44 @@ index 0bb97f6..2f723e1 100644
  IC void CLevelGraph::set_invalid_vertex(u32& vertex_id, CLevelVertex** vertex) const
  {
      vertex_id = u32(-1);
-@@ -357,6 +387,7 @@ IC bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& s
+@@ -312,10 +408,10 @@ IC bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& s
+     const Fvector2& finish_point, xr_vector<T>& tpaOutputPoints, const T& example, bool bAddFirstPoint,
+     bool bClearPath) const
+ {
+-    if (!valid_vertex_position(v3d(finish_point)))
++    if (!valid_vertex_id(start_vertex_id) || !valid_vertex_position(v3d(finish_point)))
+         return (false);
+ 
+-    u32 cur_vertex_id = start_vertex_id, prev_vertex_id = start_vertex_id;
++    u32 cur_vertex_id = start_vertex_id;
+     Fbox2 box;
+     Fvector2 identity, start, dest, dir;
+     T path_node = example;
+@@ -324,6 +420,9 @@ IC bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& s
+     start = start_point;
+     dest = finish_point;
+     dir.sub(dest, start);
++    const float fDistance = start.distance_to(dest);
++    if (!_valid(fDistance) || fDistance < 0.f)
++        return (false);
+     u32 dest_xz = vertex_position(v3d(dest)).xz();
+     Fvector2 temp;
+     Fvector pos3d;
+@@ -357,6 +456,8 @@ IC bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& s
          return (true);
      }
  
 +    const bool start_on_island = is_sheer_island(start_vertex_id);
++    LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
      float cur_sqr = _sqr(temp.x - dest.x) + _sqr(temp.y - dest.y);
      for (;;)
      {
-@@ -368,6 +399,11 @@ IC bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& s
+@@ -366,8 +467,13 @@ IC bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& s
+         for (; I != E; ++I)
+         {
              u32 next_vertex_id = value(cur_vertex_id, I);
-             if ((next_vertex_id == prev_vertex_id) || !valid_vertex_id(next_vertex_id))
+-            if ((next_vertex_id == prev_vertex_id) || !valid_vertex_id(next_vertex_id))
++            if (!valid_vertex_id(next_vertex_id) || guard.visited(next_vertex_id))
                  continue;
 +            if (is_sheer_link_blocked(cur_vertex_id, I))
 +            {
@@ -1587,63 +1689,209 @@ index 0bb97f6..2f723e1 100644
              CLevelVertex* v = vertex(next_vertex_id);
              unpack_xz(v, temp.x, temp.y);
              box.min = box.max = temp;
+@@ -459,8 +565,9 @@ IC bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& s
+                     tpaOutputPoints.push_back(path_node);
+                     return (true);
+                 }
++                if (!guard.try_advance(next_vertex_id))
++                    return (false);
+                 found = true;
+-                prev_vertex_id = cur_vertex_id;
+                 cur_vertex_id = next_vertex_id;
+ #ifdef DEBUG
+                 if (tpaOutputPoints.size() > 100000)
 diff --git a/src/xrAICore/Navigation/level_graph_vertex.cpp b/src/xrAICore/Navigation/level_graph_vertex.cpp
-index 5bab2d4..f8f2db3 100644
+index 5bab2d4..9b00b75 100644
 --- a/src/xrAICore/Navigation/level_graph_vertex.cpp
 +++ b/src/xrAICore/Navigation/level_graph_vertex.cpp
-@@ -173,6 +173,7 @@ float CLevelGraph::mark_nodes_in_direction(u32 start_vertex_id, const Fvector& s
+@@ -111,12 +111,18 @@ void CLevelGraph::choose_point(const Fvector& start_point, const Fvector& finish
+ float CLevelGraph::check_position_in_direction(
+     u32 start_vertex_id, const Fvector& start_position, const Fvector& finish_position, const float max_distance) const
+ {
++    if (!valid_vertex_id(start_vertex_id))
++        return (max_distance);
++
+     SContour _contour;
+     const_iterator I, E;
+-    int saved_index, iPrevIndex = -1, iNextNode;
++    int saved_index;
+     Fvector start_point = start_position, temp_point = start_position, finish_point = finish_position;
+     float fCurDistance = 0.f, fDistance = start_position.distance_to_xz(finish_position);
++    if (!_valid(fDistance) || fDistance < 0.f)
++        return (max_distance);
+     u32 dwCurNode = start_vertex_id;
++    LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
+ 
+     while (!inside(vertex(dwCurNode), finish_position) && (fCurDistance < (fDistance + EPS_L)))
+     {
+@@ -125,16 +131,18 @@ float CLevelGraph::check_position_in_direction(
+         contour(_contour, dwCurNode);
+         for (; I != E; ++I)
+         {
+-            iNextNode = value(dwCurNode, I);
+-            if (valid_vertex_id(iNextNode) && (iPrevIndex != iNextNode))
+-                choose_point(start_point, finish_point, _contour, iNextNode, temp_point, saved_index);
++            const u32 next_node = value(dwCurNode, I);
++            if (valid_vertex_id(next_node) && !guard.visited(next_node))
++                choose_point(start_point, finish_point, _contour, static_cast<int>(next_node), temp_point, saved_index);
+         }
+ 
+         if (saved_index > -1)
+         {
++            const u32 next_vertex_id = static_cast<u32>(saved_index);
++            if (!guard.try_advance(next_vertex_id))
++                return (max_distance);
+             fCurDistance = start_point.distance_to_xz(temp_point);
+-            iPrevIndex = dwCurNode;
+-            dwCurNode = saved_index;
++            dwCurNode = next_vertex_id;
+         }
+         else
+             return (max_distance);
+@@ -167,12 +175,19 @@ float CLevelGraph::mark_nodes_in_direction(u32 start_vertex_id, const Fvector& s
+ float CLevelGraph::mark_nodes_in_direction(u32 start_vertex_id, const Fvector& start_point, const Fvector& finish_point,
+     xr_vector<u32>& tpaStack, xr_vector<bool>* tpaMarks) const
+ {
++    if (!valid_vertex_id(start_vertex_id))
++        return (0.f);
++
+     SContour _contour;
+     const_iterator I, E;
+-    int saved_index, iPrevIndex = -1, iNextNode;
++    int saved_index;
      Fvector temp_point = start_point;
-     float fDistance = start_point.distance_to(finish_point), fCurDistance = 0.f;
+-    float fDistance = start_point.distance_to(finish_point), fCurDistance = 0.f;
++    float fDistance = start_point.distance_to_xz(finish_point), fCurDistance = 0.f;
++    if (!_valid(fDistance) || fDistance < 0.f)
++        return (0.f);
      u32 dwCurNode = start_vertex_id;
 +    const bool start_on_island = is_sheer_island(start_vertex_id);
++    LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
  
      while (!inside(vertex(dwCurNode), finish_point) && (fCurDistance < (fDistance + EPS_L)))
      {
-@@ -182,6 +183,12 @@ float CLevelGraph::mark_nodes_in_direction(u32 start_vertex_id, const Fvector& s
+@@ -181,16 +196,24 @@ float CLevelGraph::mark_nodes_in_direction(u32 start_vertex_id, const Fvector& s
+         contour(_contour, dwCurNode);
          for (; I != E; ++I)
          {
-             iNextNode = value(dwCurNode, I);
+-            iNextNode = value(dwCurNode, I);
+-            if (valid_vertex_id(iNextNode) && (iPrevIndex != iNextNode))
+-                choose_point(start_point, finish_point, _contour, iNextNode, temp_point, saved_index);
++            const u32 next_node = value(dwCurNode, I);
 +            if (is_sheer_link_blocked(dwCurNode, I))
 +            {
-+                if (!start_on_island || !valid_vertex_id(iNextNode) ||
-+                    vertex_plane_y(iNextNode) >= vertex_plane_y(dwCurNode))
++                if (!start_on_island || !valid_vertex_id(next_node) ||
++                    vertex_plane_y(next_node) >= vertex_plane_y(dwCurNode))
 +                    continue;
 +            }
-             if (valid_vertex_id(iNextNode) && (iPrevIndex != iNextNode))
-                 choose_point(start_point, finish_point, _contour, iNextNode, temp_point, saved_index);
++            if (valid_vertex_id(next_node) && !guard.visited(next_node))
++                choose_point(start_point, finish_point, _contour, static_cast<int>(next_node), temp_point, saved_index);
          }
-@@ -212,6 +219,7 @@ float CLevelGraph::farthest_vertex_in_direction(u32 start_vertex_id, const Fvect
+ 
+         if (saved_index > -1)
+         {
++            const u32 next_vertex_id = static_cast<u32>(saved_index);
++            if (!guard.try_advance(next_vertex_id))
++                return (fCurDistance);
+             fCurDistance = start_point.distance_to_xz(temp_point);
+-            iPrevIndex = dwCurNode;
+-            dwCurNode = saved_index;
++            dwCurNode = next_vertex_id;
+         }
+         else
+             return (fCurDistance);
+@@ -206,12 +229,19 @@ float CLevelGraph::mark_nodes_in_direction(u32 start_vertex_id, const Fvector& s
+ float CLevelGraph::farthest_vertex_in_direction(u32 start_vertex_id, const Fvector& start_point,
+     const Fvector& finish_point, u32& finish_vertex_id, xr_vector<bool>* tpaMarks, bool check_accessability) const
+ {
++    if (!valid_vertex_id(start_vertex_id))
++        return (0.f);
++
+     SContour _contour;
+     const_iterator I, E;
+-    int saved_index, iPrevIndex = -1, iNextNode;
++    int saved_index;
      Fvector temp_point = start_point;
-     float fDistance = start_point.distance_to(finish_point), fCurDistance = 0.f;
+-    float fDistance = start_point.distance_to(finish_point), fCurDistance = 0.f;
++    float fDistance = start_point.distance_to_xz(finish_point), fCurDistance = 0.f;
++    if (!_valid(fDistance) || fDistance < 0.f)
++        return (0.f);
      u32 dwCurNode = start_vertex_id;
 +    const bool start_on_island = is_sheer_island(start_vertex_id);
++    LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
  
      while (!inside(vertex(dwCurNode), finish_point) && (fCurDistance < (fDistance + EPS_L)))
      {
-@@ -221,6 +229,12 @@ float CLevelGraph::farthest_vertex_in_direction(u32 start_vertex_id, const Fvect
+@@ -220,19 +250,28 @@ float CLevelGraph::farthest_vertex_in_direction(u32 start_vertex_id, const Fvect
+         contour(_contour, dwCurNode);
          for (; I != E; ++I)
          {
-             iNextNode = value(dwCurNode, I);
+-            iNextNode = value(dwCurNode, I);
+-            if (valid_vertex_id(iNextNode) && (iPrevIndex != iNextNode))
+-                choose_point(start_point, finish_point, _contour, iNextNode, temp_point, saved_index);
++            const u32 next_node = value(dwCurNode, I);
 +            if (is_sheer_link_blocked(dwCurNode, I))
 +            {
-+                if (!start_on_island || !valid_vertex_id(iNextNode) ||
-+                    vertex_plane_y(iNextNode) >= vertex_plane_y(dwCurNode))
++                if (!start_on_island || !valid_vertex_id(next_node) ||
++                    vertex_plane_y(next_node) >= vertex_plane_y(dwCurNode))
 +                    continue;
 +            }
-             if (valid_vertex_id(iNextNode) && (iPrevIndex != iNextNode))
-                 choose_point(start_point, finish_point, _contour, iNextNode, temp_point, saved_index);
++            if (valid_vertex_id(next_node) && !guard.visited(next_node))
++                choose_point(start_point, finish_point, _contour, static_cast<int>(next_node), temp_point, saved_index);
          }
-@@ -269,6 +283,7 @@ u32 CLevelGraph::check_position_in_direction_slow(
+ 
+         if (saved_index > -1)
+         {
+-            if (check_accessability && !is_accessible(saved_index))
++            const u32 next_vertex_id = static_cast<u32>(saved_index);
++            if (check_accessability && !is_accessible(next_vertex_id))
++                return (fCurDistance);
++
++            if (!guard.try_advance(next_vertex_id))
+                 return (fCurDistance);
+ 
+             fCurDistance = start_point.distance_to_xz(temp_point);
+-            iPrevIndex = dwCurNode;
+-            dwCurNode = saved_index;
++            dwCurNode = next_vertex_id;
+         }
+         else
+             return (fCurDistance);
+@@ -254,10 +293,10 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector& start
+ u32 CLevelGraph::check_position_in_direction_slow(
+     u32 start_vertex_id, const Fvector2& start_position, const Fvector2& finish_position) const
+ {
+-    if (!valid_vertex_position(v3d(finish_position)))
++    if (!valid_vertex_id(start_vertex_id) || !valid_vertex_position(v3d(finish_position)))
+         return (u32(-1));
+ 
+-    u32 cur_vertex_id = start_vertex_id, prev_vertex_id = u32(-1);
++    u32 cur_vertex_id = start_vertex_id;
+     Fbox2 box;
+     Fvector2 identity, start, dest, dir;
+ 
+@@ -265,10 +304,15 @@ u32 CLevelGraph::check_position_in_direction_slow(
+     start = start_position;
+     dest = finish_position;
+     dir.sub(dest, start);
++    const float fDistance = start.distance_to(dest);
++    if (!_valid(fDistance) || fDistance < 0.f)
++        return (u32(-1));
+     u32 dest_xz = vertex_position(v3d(dest)).xz();
      Fvector2 temp;
      unpack_xz(vertex(start_vertex_id), temp.x, temp.y);
  
 +    const bool start_on_island = is_sheer_island(start_vertex_id);
++    LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
      float cur_sqr = _sqr(temp.x - dest.x) + _sqr(temp.y - dest.y);
      for (;;)
      {
-@@ -280,6 +295,11 @@ u32 CLevelGraph::check_position_in_direction_slow(
+@@ -278,8 +322,13 @@ u32 CLevelGraph::check_position_in_direction_slow(
+         for (; I != E; ++I)
+         {
              u32 next_vertex_id = value(cur_vertex_id, I);
-             if ((next_vertex_id == prev_vertex_id) || !valid_vertex_id(next_vertex_id))
+-            if ((next_vertex_id == prev_vertex_id) || !valid_vertex_id(next_vertex_id))
++            if (!valid_vertex_id(next_vertex_id) || guard.visited(next_vertex_id))
                  continue;
 +            if (is_sheer_link_blocked(cur_vertex_id, I))
 +            {
@@ -1653,17 +1901,53 @@ index 5bab2d4..f8f2db3 100644
              CLevelVertex* v = vertex(next_vertex_id);
              unpack_xz(v, temp.x, temp.y);
              box.min = box.max = temp;
-@@ -329,6 +349,7 @@ bool CLevelGraph::check_vertex_in_direction_slow(
+@@ -300,9 +349,11 @@ u32 CLevelGraph::check_position_in_direction_slow(
+                 if (!is_accessible(next_vertex_id))
+                     return (u32(-1));
+ 
++                if (!guard.try_advance(next_vertex_id))
++                    return (u32(-1));
++
+                 cur_sqr = dist;
+                 found = true;
+-                prev_vertex_id = cur_vertex_id;
+                 cur_vertex_id = next_vertex_id;
+                 break;
+             }
+@@ -317,8 +368,11 @@ u32 CLevelGraph::check_position_in_direction_slow(
+ bool CLevelGraph::check_vertex_in_direction_slow(
+     u32 start_vertex_id, const Fvector2& start_position, u32 finish_vertex_id) const
+ {
++    if (!valid_vertex_id(start_vertex_id) || !valid_vertex_id(finish_vertex_id))
++        return (false);
++
+     Fvector finish_position = vertex_position(finish_vertex_id);
+-    u32 cur_vertex_id = start_vertex_id, prev_vertex_id = u32(-1);
++    u32 cur_vertex_id = start_vertex_id;
+     Fbox2 box;
+     Fvector2 identity, start, dest, dir;
+ 
+@@ -326,9 +380,14 @@ bool CLevelGraph::check_vertex_in_direction_slow(
+     start = start_position;
+     dest.set(finish_position.x, finish_position.z);
+     dir.sub(dest, start);
++    const float fDistance = start.distance_to(dest);
++    if (!_valid(fDistance) || fDistance < 0.f)
++        return (false);
      Fvector2 temp;
      unpack_xz(vertex(start_vertex_id), temp.x, temp.y);
  
 +    const bool start_on_island = is_sheer_island(start_vertex_id);
++    LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
      float cur_sqr = _sqr(temp.x - dest.x) + _sqr(temp.y - dest.y);
      for (;;)
      {
-@@ -340,6 +361,11 @@ bool CLevelGraph::check_vertex_in_direction_slow(
+@@ -338,8 +397,13 @@ bool CLevelGraph::check_vertex_in_direction_slow(
+         for (; I != E; ++I)
+         {
              u32 next_vertex_id = value(cur_vertex_id, I);
-             if ((next_vertex_id == prev_vertex_id) || !valid_vertex_id(next_vertex_id))
+-            if ((next_vertex_id == prev_vertex_id) || !valid_vertex_id(next_vertex_id))
++            if (!valid_vertex_id(next_vertex_id) || guard.visited(next_vertex_id))
                  continue;
 +            if (is_sheer_link_blocked(cur_vertex_id, I))
 +            {
@@ -1673,17 +1957,57 @@ index 5bab2d4..f8f2db3 100644
              unpack_xz(vertex(next_vertex_id), temp.x, temp.y);
              box.min = box.max = temp;
              box.grow(identity);
-@@ -407,6 +433,7 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& star
+@@ -359,9 +423,11 @@ bool CLevelGraph::check_vertex_in_direction_slow(
+                 if (!is_accessible(next_vertex_id))
+                     return (false);
+ 
++                if (!guard.try_advance(next_vertex_id))
++                    return (false);
++
+                 cur_sqr = dist;
+                 found = true;
+-                prev_vertex_id = cur_vertex_id;
+                 cur_vertex_id = next_vertex_id;
+                 break;
+             }
+@@ -378,10 +444,10 @@ IC Fvector2 v2d(const Fvector& vector3d) { return (Fvector2().set(vector3d.x, ve
+ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& start_point, const Fvector2& finish_point,
+     xr_vector<Fvector>& tpaOutputPoints, xr_vector<u32>& tpaOutputNodes, bool bAddFirstPoint, bool bClearPath) const
+ {
+-    if (!valid_vertex_position(v3d(finish_point)))
++    if (!valid_vertex_id(start_vertex_id) || !valid_vertex_position(v3d(finish_point)))
+         return (false);
+ 
+-    u32 cur_vertex_id = start_vertex_id, prev_vertex_id = start_vertex_id;
++    u32 cur_vertex_id = start_vertex_id;
+     Fbox2 box;
+     Fvector2 identity, start, dest, dir;
+ 
+@@ -389,6 +455,9 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& star
+     start = start_point;
+     dest = finish_point;
+     dir.sub(dest, start);
++    const float fDistance = start.distance_to(dest);
++    if (!_valid(fDistance) || fDistance < 0.f)
++        return (false);
+     u32 dest_xz = vertex_position(v3d(dest)).xz();
+     Fvector2 temp;
+     Fvector pos3d;
+@@ -407,6 +476,8 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& star
          tpaOutputNodes.push_back(start_vertex_id);
      }
  
 +    const bool start_on_island = is_sheer_island(start_vertex_id);
++    LevelGraph::detail::DirectionWalkGuard guard(start_vertex_id, fDistance, header().cell_size(), header().vertex_count());
      float cur_sqr = _sqr(temp.x - dest.x) + _sqr(temp.y - dest.y);
      for (;;)
      {
-@@ -418,6 +445,11 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& star
+@@ -416,8 +487,13 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& star
+         for (; I != E; ++I)
+         {
              u32 next_vertex_id = value(cur_vertex_id, I);
-             if ((next_vertex_id == prev_vertex_id) || !valid_vertex_id(next_vertex_id))
+-            if ((next_vertex_id == prev_vertex_id) || !valid_vertex_id(next_vertex_id))
++            if (!valid_vertex_id(next_vertex_id) || guard.visited(next_vertex_id))
                  continue;
 +            if (is_sheer_link_blocked(cur_vertex_id, I))
 +            {
@@ -1693,6 +2017,23 @@ index 5bab2d4..f8f2db3 100644
              CLevelVertex* v = vertex(next_vertex_id);
              unpack_xz(v, temp.x, temp.y);
              box.min = box.max = temp;
+@@ -471,6 +547,8 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& star
+                     next1.y, next2.x, next2.y, &tIntersectPoint.x, &tIntersectPoint.z);
+                 if (!dwIntersect)
+                     continue;
++                if (!guard.try_advance(next_vertex_id))
++                    return (false);
+                 tIntersectPoint.y = vertex_plane_y(vertex(cur_vertex_id), tIntersectPoint.x, tIntersectPoint.z);
+ 
+                 tpaOutputPoints.push_back(tIntersectPoint);
+@@ -481,7 +559,6 @@ bool CLevelGraph::create_straight_path(u32 start_vertex_id, const Fvector2& star
+ 
+                 cur_sqr = dist;
+                 found = true;
+-                prev_vertex_id = cur_vertex_id;
+                 cur_vertex_id = next_vertex_id;
+                 break;
+             }
 diff --git a/src/xrCDB/xrCDB_ray.cpp b/src/xrCDB/xrCDB_ray.cpp
 index d451600..85f769e 100644
 --- a/src/xrCDB/xrCDB_ray.cpp
@@ -2394,6 +2735,99 @@ index 96f0e73..a5599f3 100644
      return true;
  }
  } // namespace xray::hw::detail
+diff --git a/src/xrCore/Profiling/PerfMetrics.cpp b/src/xrCore/Profiling/PerfMetrics.cpp
+index c15823a..76e53c4 100644
+--- a/src/xrCore/Profiling/PerfMetrics.cpp
++++ b/src/xrCore/Profiling/PerfMetrics.cpp
+@@ -28,16 +28,16 @@
+ 
+ namespace xray::perf
+ {
+-XRCORE_API int  g_perf_metrics = 7;
++XRCORE_API int  g_perf_metrics = 0;
+ XRCORE_API bool g_perf_metrics_active = false;
+ XRCORE_API bool g_perf_hide_hot_zones = false;
+ XRCORE_API std::atomic<std::thread::id> g_main_tid{};
+ XRCORE_API std::atomic<std::thread::id> g_game_tid{};
+ XRCORE_API std::atomic<std::thread::id> g_game_overlap_tid{};
+ XRCORE_API int g_overlap_hazard_probe = 0;
+-// 50n-frame-spike-report.md: on by default in the measurement builds (a call of a marked place longer than 50 ms goes to
+-// the log with its object), off in the others (the marks are not compiled there)
+-XRCORE_API int g_perf_spike_us = XR_PERF_METRICS ? 50000 : 0;
++// 50n-frame-spike-report.md: off by default so players incur zero spike-logger overhead and zero [perf-spike] log spam;
++// enable on demand via console command `perf_spike_us <us>` (e.g. 50000).
++XRCORE_API int g_perf_spike_us = 0;
+ XRCORE_API int g_perf_spike_cpu = 0;
+ XRCORE_API int g_perf_spike_lines = 40;
+ XRCORE_API u64 g_perf_spike_ticks = 0;
+@@ -289,6 +289,9 @@ XRCORE_API double TicksToMilliseconds(u64 ticks) noexcept { return TicksToMs(tic
+ 
+ XRCORE_API void AddSlow(Metric m, u64 v) noexcept
+ {
++    if (!g_perf_metrics_active)
++        return;
++
+     const size_t idx = static_cast<size_t>(m);
+     if (idx >= kNumMetrics)
+         return;
+@@ -330,6 +333,9 @@ XRCORE_API void SetGauge(Metric m, s64 v) noexcept
+ 
+ XRCORE_API void UpdateMax(Metric m, s64 v) noexcept
+ {
++    if (!g_perf_metrics_active)
++        return;
++
+     const size_t idx = static_cast<size_t>(m);
+     if (idx >= kNumMetrics)
+         return;
+@@ -551,15 +557,23 @@ void SpikeReport(const SpikeScope& scope, u64 wall, u64 cpu_ticks) noexcept
+         scope.describe(scope.ctx, detail, sizeof(detail));
+ 
+     // outer marked scopes of this thread, innermost first: "in=ucl<level/objects" etc.
+-    string256 outer{};
++    string512 outer{};
++    size_t outer_len = 0;
+     u32 depth = 0;
+     for (const SpikeScope* p = scope.parent; p && depth < 6; p = p->parent, ++depth)
+     {
+         if (p->site >= kMaxSpikeSites)
+             continue;
+-        if (outer[0])
+-            xr_strcat(outer, "<");
+-        xr_strcat(outer, s_spike_sites[p->site].name);
++        const pcstr name = s_spike_sites[p->site].name;
++        const size_t name_len = xr_strlen(name);
++        const size_t sep_len = outer_len ? 1u : 0u;
++        if (outer_len + sep_len + name_len >= sizeof(outer))
++            break;
++        if (sep_len)
++            outer[outer_len++] = '<';
++        CopyMemory(outer + outer_len, name, name_len);
++        outer_len += name_len;
++        outer[outer_len] = 0;
+     }
+ 
+     Msg("! [perf-spike] %s %lluus cpu=%s %s%sthread=%s#%u frame=%u in=%s", s_spike_sites[scope.site].name,
+@@ -1754,8 +1768,18 @@ XRCORE_API void Flush() noexcept
+     const bool tracy_plots_enabled = (g_perf_metrics & 1) != 0;
+     const bool logging_enabled = (g_perf_metrics & 2) != 0;
+ 
+-    if (!g_perf_metrics_active && !was_active)
++    if (!g_perf_metrics_active)
++    {
++        if (was_active)
++        {
++            xray::ini_stats::WindowReport(false);
++            s_window_start_ms = 0;
++            s_window_frames = 0;
++            std::memset(s_window_deltas, 0, sizeof(s_window_deltas));
++            std::memset(s_window_max_frame, 0, sizeof(s_window_max_frame));
++        }
+         return;
++    }
+ 
+     UpdateTicksCalibration();
+ 
 diff --git a/src/xrCore/Threading/Event.cpp b/src/xrCore/Threading/Event.cpp
 index 25314d2..804cb1a 100644
 --- a/src/xrCore/Threading/Event.cpp
@@ -3313,6 +3747,247 @@ index d78b973..2dcbfcc 100644
  }
  
  template <typename... Args>
+diff --git a/src/xrCore/log.cpp b/src/xrCore/log.cpp
+index 2499767..1d773ac 100644
+--- a/src/xrCore/log.cpp
++++ b/src/xrCore/log.cpp
+@@ -28,10 +28,13 @@ constexpr pcstr kSessionMarkerTail = " ==========";
+ 
+ constexpr u32 kDefaultLogHistory = 5;
+ constexpr u32 kMaxLogHistory = 50;
+-
+-// History is bounded by the number of runs only. There is deliberately no byte limit: a size cap
+-// makes the feature unreliable exactly when it matters, because a long session or a chatty build
+-// produces the biggest and most interesting logs.
++// Cap carried-over history to 8 MiB (newest tail) so startup never allocates, reads, or rewrites
++// huge legacy/verbose logs (e.g. 100+ MB on a drive with limited free space).
++constexpr size_t kMaxLogHistoryBytes = 8 * 1024 * 1024;
++// Bound in-memory LogFile (used only for the in-game console; disk logging writes directly to
++// LogWriter). Trim in batches so AddOne() stays amortized O(1) while keeping console RAM < ~1 MB.
++constexpr size_t kLogFileMaxLines = 8192;
++constexpr size_t kLogFileTrimTarget = 4096;
+ 
+ void FormatLogTimestamp(pstr buffer, size_t bufferSize)
+ {
+@@ -129,15 +132,13 @@ void ReadPreviousSessions(pcstr path, u32 keep, LogHistory& out)
+         return;
+     }
+ 
+-    // 64-bit offsets: with no size cap the file can outgrow what ftell reports.
++    // 64-bit offsets: seek directly to the capped tail when the previous log exceeds kMaxLogHistoryBytes.
+ #if defined(XR_PLATFORM_WINDOWS)
+     _fseeki64(file, 0, SEEK_END);
+     const s64 size = _ftelli64(file);
+-    _fseeki64(file, 0, SEEK_SET);
+ #else
+     fseeko(file, 0, SEEK_END);
+     const s64 size = static_cast<s64>(ftello(file));
+-    fseeko(file, 0, SEEK_SET);
+ #endif
+ 
+     if (size <= 0)
+@@ -148,18 +149,25 @@ void ReadPreviousSessions(pcstr path, u32 keep, LogHistory& out)
+         return; // an empty previous log is normal and needs no message
+     }
+ 
+-    // Not a policy limit, just the addressable range: on a 32-bit build size_t cannot hold this.
+-    if (static_cast<u64>(size) > static_cast<u64>(type_max<size_t>))
++    const bool capped = size > static_cast<s64>(kMaxLogHistoryBytes);
++    const size_t byteCount = capped ? kMaxLogHistoryBytes : static_cast<size_t>(size);
++    const s64 readOffset = capped ? (size - static_cast<s64>(byteCount)) : 0;
++
++#if defined(XR_PLATFORM_WINDOWS)
++    const int seekRes = _fseeki64(file, readOffset, SEEK_SET);
++#else
++    const int seekRes = fseeko(file, static_cast<off_t>(readOffset), SEEK_SET);
++#endif
++    if (seekRes != 0)
+     {
+         std::fclose(file);
+-        Msg("~ [log] history: previous log is %lld bytes, too large to load on this build", size);
++        Msg("~ [log] history: cannot seek previous log [%s]", openPath);
+         return;
+     }
+ 
+     // Deliberately not xr_string: the engine allocator returns null instead of throwing, and
+     // std::basic_string does not check that, so a failed allocation would be a null write inside
+     // CreateLog. A raw nothrow block is checked here and costs exactly one allocation.
+-    const size_t byteCount = static_cast<size_t>(size);
+     void* block = Memory.mem_alloc(byteCount, std::nothrow);
+     if (!block)
+     {
+@@ -181,11 +189,13 @@ void ReadPreviousSessions(pcstr path, u32 keep, LogHistory& out)
+     const size_t markerLength = xr_strlen(kSessionStartMarker);
+ 
+     // Offset of the oldest session to keep. Scanning backwards stops as soon as enough are found,
+-    // so a long history is not walked in full.
++    // so a long history is not walked in full. When reading a capped tail (readOffset > 0), skip
++    // index 0 because we do not know whether the preceding byte in the file was '\n'.
++    const size_t minScanIdx = capped ? 1 : 0;
+     size_t offset = 0;
+     bool found = false;
+     u32 seen = 0;
+-    for (size_t i = read; i-- > 0;)
++    for (size_t i = read; i-- > minScanIdx;)
+     {
+         if (!IsSessionStartAt(data, read, i, markerLength))
+             continue;
+@@ -196,13 +206,37 @@ void ReadPreviousSessions(pcstr path, u32 keep, LogHistory& out)
+             break;
+     }
+ 
++    if (!found && capped)
++    {
++        // Even the single newest session exceeded kMaxLogHistoryBytes: align the kept tail to the
++        // first complete line boundary so we never start mid-line.
++        const void* nl = std::memchr(data, '\n', read);
++        if (!nl)
++        {
++            Memory.mem_free(block);
++            Msg("~ [log] history: previous log (%lld bytes) exceeds %zu-byte cap with no newline in tail; dropping",
++                static_cast<long long>(size), kMaxLogHistoryBytes);
++            return;
++        }
++        offset = static_cast<size_t>(static_cast<pcstr>(nl) - data) + 1;
++        if (offset >= read)
++        {
++            Memory.mem_free(block);
++            return;
++        }
++    }
++
+     out.block = block;
+     out.text = data + offset;
+     out.size = read - offset;
+     out.needsHeader = !found;
+ 
+     if (found)
+-        Msg("~ [log] history: carrying over %u previous session(s), %zu bytes", seen, out.size);
++        Msg("~ [log] history: carrying over %u previous session(s), %zu bytes%s", seen, out.size,
++            capped ? " (capped to 8 MiB tail)" : "");
++    else if (capped)
++        Msg("~ [log] history: previous log (%lld bytes) exceeds %zu-byte cap, carrying over newest %zu bytes",
++            static_cast<long long>(size), kMaxLogHistoryBytes, out.size);
+     else
+         Msg("~ [log] history: previous log has no session markers, carrying it over as one session, %zu bytes",
+             out.size);
+@@ -223,6 +257,9 @@ LogCallback LogCB = nullptr;
+ 
+ bool ForceFlushLog = false;
+ IWriter* LogWriter = nullptr;
++// Set once CreateLog() finishes handing initial buffered lines over to LogWriter (or in -nolog mode).
++// Protected by logCS; before this point LogFile holds pre-CreateLog lines waiting to be flushed to disk.
++static bool LogCreated = false;
+ // 50z1: -log_time - every line of the log file starts with the seconds since the process started ("[+12.345] ").
+ // Only the file: the console and the log callbacks get the lines as they are. Set under logCS with LogWriter.
+ static bool LogTimePrefix = false;
+@@ -240,6 +277,15 @@ void FlushLog()
+         LogWriter->flush();
+ }
+ 
++void ClearLog()
++{
++    ScopeLock scope{ &logCS };
++    LogFile.clear();
++}
++
++void LockLog() { logCS.Enter(); }
++void UnlockLog() { logCS.Leave(); }
++
+ void AddOne(pcstr split)
+ {
+     // P19b (plans/optimization_mt/14-spike-instrumentation.md): every log line - log/lines, log/add (with the logCS wait)
+@@ -252,17 +298,31 @@ void AddOne(pcstr split)
+     PERF_SCOPE_BY_THREAD(log_add_main, log_add_game, log_add_worker);
+     PERF_INC(log_lines);
+ #if defined(XR_PLATFORM_WINDOWS) && XR_PERF_METRICS
+-    xray::perf::SetGauge(xray::perf::Metric::log_debugger, IsDebuggerPresent() ? 1 : 0);
++    if (xray::perf::g_perf_metrics_active)
++        xray::perf::SetGauge(xray::perf::Metric::log_debugger, IsDebuggerPresent() ? 1 : 0);
+ #endif
+     ScopeLock scope{ &logCS };
+ 
+     {
+         ZoneNamedN(log_ods_zone, "Log::OutputDebugString", tracy_zones);
++#if defined(XR_PLATFORM_WINDOWS)
++        if (IsDebuggerPresent())
++        {
++            OutputDebugString(split);
++            OutputDebugString("\n");
++        }
++#else
+         OutputDebugString(split);
+         OutputDebugString("\n");
++#endif
+     }
+ 
+     LogFile.push_back(split);
++    if (LogCreated && LogFile.size() > kLogFileMaxLines)
++    {
++        const size_t drop = LogFile.size() - kLogFileTrimTarget;
++        LogFile.erase(LogFile.begin(), LogFile.begin() + drop);
++    }
+ 
+     // exec CallBack
+     if (LogExecCB && LogCB)
+@@ -461,7 +521,11 @@ void CreateLog(bool nl)
+         FS.update_path(log_file_name, "$logs$", log_file_name);
+ 
+     if (no_log)
++    {
++        ScopeLock scope{ &logCS };
++        LogCreated = true;
+         return;
++    }
+ 
+     // With -unique_logs every run already has its own file, so there is nothing to carry over.
+     LogHistory history;
+@@ -504,6 +568,17 @@ void CreateLog(bool nl)
+ 
+         LogTimePrefix = nullptr != strstr(Core.Params, "-log_time"); // the lines above (before the log) have no time
+         LogWriter = w;
++        LogCreated = true;
++        if (LogFile.size() > kLogFileMaxLines)
++        {
++            const size_t drop = LogFile.size() - kLogFileTrimTarget;
++            LogFile.erase(LogFile.begin(), LogFile.begin() + drop);
++        }
++    }
++    else
++    {
++        ScopeLock scope{ &logCS };
++        LogCreated = true;
+     }
+     s_log_tracy_zones.store(true, std::memory_order_relaxed);
+ 
+@@ -531,4 +606,5 @@ void CloseLog(void)
+     }
+ 
+     LogFile.clear();
++    LogCreated = false;
+ }
+diff --git a/src/xrCore/log.h b/src/xrCore/log.h
+index e643aa0..189db69 100644
+--- a/src/xrCore/log.h
++++ b/src/xrCore/log.h
+@@ -43,6 +43,17 @@ LogCallback XRCORE_API SetLogCB(const LogCallback& cb);
+ void XRCORE_API CreateLog(bool no_log = false);
+ void CloseLog();
+ void XRCORE_API FlushLog();
++void XRCORE_API ClearLog();
++void XRCORE_API LockLog();
++void XRCORE_API UnlockLog();
++
++struct LogScopeLock
++{
++    LogScopeLock() { LockLog(); }
++    ~LogScopeLock() { UnlockLog(); }
++    LogScopeLock(const LogScopeLock&) = delete;
++    LogScopeLock& operator=(const LogScopeLock&) = delete;
++};
+ 
+ extern XRCORE_API xr_vector<xr_string> LogFile;
+ extern XRCORE_API bool LogExecCB;
 diff --git a/src/xrCore/xrCore.cpp b/src/xrCore/xrCore.cpp
 index 91ca375..c9cbc80 100644
 --- a/src/xrCore/xrCore.cpp
@@ -3694,18 +4369,31 @@ index cd79682..8fb6e4c 100644
  }
  };
 diff --git a/src/xrEngine/IGame_Level.cpp b/src/xrEngine/IGame_Level.cpp
-index 7a5382e..c41aa1f 100644
+index 7a5382e..7ae8c4a 100644
 --- a/src/xrEngine/IGame_Level.cpp
 +++ b/src/xrEngine/IGame_Level.cpp
-@@ -18,6 +18,7 @@
+@@ -18,6 +18,10 @@
  
  ENGINE_API IGame_Level* g_pGameLevel = NULL;
  extern bool g_bLoaded;
 +void ReleasePrecacheLight(pcstr reason); // device.cpp
++#ifndef MASTER_GOLD
++int g_dump_level_textures = 0; // rs_dump_level_textures (default off; manual stat_textures / dump_resources stay active)
++#endif
  
  IGame_Level::IGame_Level()
      : ObjectSpace(&g_pGamePersistent->SpatialSpace)
-@@ -41,6 +42,9 @@ IGame_Level::~IGame_Level()
+@@ -33,7 +37,8 @@ IGame_Level::IGame_Level()
+     Sound = GEnv.Sound->create_scene();
+     DefaultSoundScene = Sound;
+ #ifndef MASTER_GOLD
+-    GEnv.Render->ResourcesDumpMemoryUsage();
++    if (g_dump_level_textures && GEnv.Render)
++        GEnv.Render->ResourcesDumpMemoryUsage();
+ #endif
+ }
+ 
+@@ -41,6 +46,9 @@ IGame_Level::~IGame_Level()
  {
      ZoneScoped;
  
@@ -3715,6 +4403,16 @@ index 7a5382e..c41aa1f 100644
      if (strstr(Core.Params, "-nes_texture_storing"))
          GEnv.Render->ResourcesStoreNecessaryTextures();
      xr_delete(pLevel);
+@@ -56,7 +64,8 @@ IGame_Level::~IGame_Level()
+     DefaultSoundScene = g_pGamePersistent->m_pSound;
+     GEnv.Sound->destroy_scene(Sound);
+ #ifndef MASTER_GOLD
+-    GEnv.Render->ResourcesDumpMemoryUsage();
++    if (g_dump_level_textures && GEnv.Render)
++        GEnv.Render->ResourcesDumpMemoryUsage();
+ #endif
+ 
+     u64 m_base = 0, m_lmaps = 0;
 diff --git a/src/xrEngine/Render.h b/src/xrEngine/Render.h
 index 90952bf..09192f6 100644
 --- a/src/xrEngine/Render.h
@@ -3728,6 +4426,131 @@ index 90952bf..09192f6 100644
              xray::perf::AddTimeSlow(xray::perf::Metric::texrepl_lock_hold, xray::perf::Ticks() - t_hold0);
          lock.Leave();
      }
+diff --git a/src/xrEngine/Text_Console.cpp b/src/xrEngine/Text_Console.cpp
+index f9af323..5416393 100644
+--- a/src/xrEngine/Text_Console.cpp
++++ b/src/xrEngine/Text_Console.cpp
+@@ -254,40 +254,45 @@ void CTextConsole::DrawLog(HDC hDC, RECT* pRect)
+     TextOut(hDC, xb, Height - tm.tmHeight - 3, s_edt, xr_strlen(s_edt));
+ 
+     SetTextColor(hDC, RGB(205, 205, 225));
+-    u32 log_line = LogFile.size() - 1;
+-    string16 q, q2;
+-    xr_itoa(log_line, q, 10);
+-    xr_strcpy(q2, sizeof(q2), "[");
+-    xr_strcat(q2, sizeof(q2), q);
+-    xr_strcat(q2, sizeof(q2), "]");
+-    u32 qn = xr_strlen(q2);
+-
+-    TextOut(hDC, Width - 8 * qn, Height - tm.tmHeight - tm.tmHeight, q2, qn);
+-
+-    int ypos = Height - tm.tmHeight - tm.tmHeight;
+-    for (int i = LogFile.size() - 1 - scroll_delta; i >= 0; --i)
+     {
+-        ypos -= tm.tmHeight;
+-        if (ypos < y_top_max)
++        LogScopeLock log_lock;
++        const u32 log_line = LogFile.empty() ? 0u : static_cast<u32>(LogFile.size() - 1);
++        string16 q, q2;
++        xr_itoa(log_line, q, 10);
++        xr_strcpy(q2, sizeof(q2), "[");
++        xr_strcat(q2, sizeof(q2), q);
++        xr_strcat(q2, sizeof(q2), "]");
++        u32 qn = xr_strlen(q2);
++
++        TextOut(hDC, Width - 8 * qn, Height - tm.tmHeight - tm.tmHeight, q2, qn);
++
++        int ypos = Height - tm.tmHeight - tm.tmHeight;
++        const int log_count = static_cast<int>(LogFile.size());
++        const int start_idx = scroll_delta > 0 ? (log_count - 1 - scroll_delta) : (log_count - 1);
++        for (int i = start_idx; i >= 0; --i)
+         {
+-            break;
+-        }
+-        pcstr ls = LogFile[i].c_str();
+-
+-        if (!ls)
+-        {
+-            continue;
+-        }
+-        Console_mark cm = (Console_mark)ls[0];
+-        COLORREF c2 = (COLORREF)bgr2rgb(get_mark_color(cm));
+-        SetTextColor(hDC, c2);
+-        u8 b = (is_mark(cm)) ? 2 : 0;
+-        pcstr pOut = ls + b;
+-
+-        bool res = !!TextOut(hDC, 10, ypos, pOut, xr_strlen(pOut));
+-        if (!res)
+-        {
+-            R_ASSERT2(0, "TextOut(..) return NULL");
++            ypos -= tm.tmHeight;
++            if (ypos < y_top_max)
++            {
++                break;
++            }
++            const auto& entry = LogFile[i];
++            if (entry.empty())
++            {
++                continue;
++            }
++            pcstr ls = entry.c_str();
++            Console_mark cm = (Console_mark)ls[0];
++            COLORREF c2 = (COLORREF)bgr2rgb(get_mark_color(cm));
++            SetTextColor(hDC, c2);
++            const size_t b = (is_mark(cm) && entry.size() >= 2) ? 2 : 0;
++            pcstr pOut = ls + b;
++
++            bool res = !!TextOut(hDC, 10, ypos, pOut, xr_strlen(pOut));
++            if (!res)
++            {
++                R_ASSERT2(0, "TextOut(..) return NULL");
++            }
+         }
+     }
+ 
+diff --git a/src/xrEngine/XR_IOConsole.cpp b/src/xrEngine/XR_IOConsole.cpp
+index 12e5b6d..4f706e0 100644
+--- a/src/xrEngine/XR_IOConsole.cpp
++++ b/src/xrEngine/XR_IOConsole.cpp
+@@ -256,7 +256,7 @@ void CConsole::OnFrame()
+     {
+         ImGui::SetCursorPosY(padding.y); // since we have disabled padding
+ 
+-        const size_t amount = LogFile.size();
++        size_t amount = 0;
+         const float footer_height_to_reserve = ImGui::GetStyle().ItemSpacing.y + ImGui::GetFrameHeightWithSpacing();
+ 
+         static float prev_scroll_max = ImGui::GetScrollMaxY();
+@@ -264,6 +264,8 @@ void CConsole::OnFrame()
+         // Log subwindow
+         if (ImGui::BeginChild("Log", { 0, -footer_height_to_reserve }))
+         {
++            LogScopeLock log_lock;
++            amount = LogFile.size();
+             ImGuiListClipper clipper;
+             clipper.Begin(static_cast<int>(amount));
+             while (clipper.Step())
+@@ -271,7 +273,7 @@ void CConsole::OnFrame()
+                 for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; i++)
+                 {
+                     const auto& line = LogFile[i];
+-                    if (!line.c_str())
++                    if (line.empty())
+                         continue;
+                     const auto& color = get_mark_color(static_cast<Console_mark>(line[0]));
+                     ImGui::PushStyleColor(ImGuiCol_Text, reinterpret_cast<const ImVec4&>(color));
+@@ -282,6 +284,11 @@ void CConsole::OnFrame()
+             if (ImGui::GetScrollY() >= prev_scroll_max)
+                 ImGui::SetScrollHereY();
+         }
++        else
++        {
++            LogScopeLock log_lock;
++            amount = LogFile.size();
++        }
+         prev_scroll_max = ImGui::GetScrollMaxY();
+         ImGui::EndChild();
+ 
 diff --git a/src/xrEngine/device.cpp b/src/xrEngine/device.cpp
 index 036901c..081fd37 100644
 --- a/src/xrEngine/device.cpp
@@ -3851,6 +4674,72 @@ index 4e8485f..5177a8a 100644
                      ++urgent_creatures;
              }
          }
+diff --git a/src/xrEngine/xr_efflensflare.cpp b/src/xrEngine/xr_efflensflare.cpp
+index b0be1b6..a515e7c 100644
+--- a/src/xrEngine/xr_efflensflare.cpp
++++ b/src/xrEngine/xr_efflensflare.cpp
+@@ -332,23 +332,29 @@ IC bool material_callback(collide::rq_result& result, LPVOID params)
+     {
+         vis = 0.f;
+         IKinematics* K = PKinematics(result.O->GetRenderData().visual);
+-        if (K && (result.element > 0))
++        if (K && result.element > 0 && static_cast<u32>(result.element) < K->LL_BoneCount())
+         {
+-            const auto& bone_data = K->LL_GetData(u16(result.element));
++            const auto& bone_data = K->LL_GetData(static_cast<u16>(result.element));
+             vis = GMLib.GetMaterialByIdx(bone_data.game_mtl_idx)->fVisTransparencyFactor;
+         }
+     }
+     else
+     {
+-        CDB::TRI* T = g_pGameLevel->ObjectSpace.GetStaticTris() + result.element;
+-        vis = GMLib.GetMaterialByIdx(T->material)->fVisTransparencyFactor;
+-        if (fis_zero(vis))
++        const CDB::MODEL* model = g_pGameLevel->ObjectSpace.GetStaticModel();
++        const CDB::TRI* tris = g_pGameLevel->ObjectSpace.GetStaticTris();
++        const u32 count = model ? model->get_tris_count() : 0u;
++        if (tris && result.element >= 0 && static_cast<u32>(result.element) < count)
+         {
+-            Fvector* V = g_pGameLevel->ObjectSpace.GetStaticVerts();
+-            fp->pray_cache->set(fp->P, fp->D, fp->f, true);
+-            fp->pray_cache->verts[0].set(V[T->verts[0]]);
+-            fp->pray_cache->verts[1].set(V[T->verts[1]]);
+-            fp->pray_cache->verts[2].set(V[T->verts[2]]);
++            const CDB::TRI* T = tris + result.element;
++            vis = GMLib.GetMaterialByIdx(T->material)->fVisTransparencyFactor;
++            if (fis_zero(vis))
++            {
++                Fvector* V = g_pGameLevel->ObjectSpace.GetStaticVerts();
++                fp->pray_cache->set(fp->P, fp->D, fp->f, true);
++                fp->pray_cache->verts[0].set(V[T->verts[0]]);
++                fp->pray_cache->verts[1].set(V[T->verts[1]]);
++                fp->pray_cache->verts[2].set(V[T->verts[2]]);
++            }
+         }
+     }
+     fp->vis *= vis;
+diff --git a/src/xrEngine/xr_ioc_cmd.cpp b/src/xrEngine/xr_ioc_cmd.cpp
+index 4d695d8..1234c45 100644
+--- a/src/xrEngine/xr_ioc_cmd.cpp
++++ b/src/xrEngine/xr_ioc_cmd.cpp
+@@ -798,6 +798,9 @@ ENGINE_API shared_str current_player_hud_sect{};
+ 
+ extern int ps_fps_limit;
+ extern int ps_fps_limit_in_menu;
++#ifndef MASTER_GOLD
++extern int g_dump_level_textures;
++#endif
+ 
+ void CCC_Register()
+ {
+@@ -868,6 +871,7 @@ void CCC_Register()
+     CMD3(CCC_Mask, "rs_render_dynamics", &psDeviceFlags, rsDrawDynamic);
+     CMD3(CCC_Mask, "rs_render_particles", &psDeviceFlags, rsDrawParticles);
+     CMD3(CCC_Mask, "rs_wireframe", &psDeviceFlags, rsWireframe);
++    CMD4(CCC_IntegerNotSavedE, "rs_dump_level_textures", &g_dump_level_textures, 0, 1);
+ #endif
+ 
+     // Render device states
 diff --git a/src/xrGame/CharacterPhysicsSupport.cpp b/src/xrGame/CharacterPhysicsSupport.cpp
 index b35ed3b..1191ef6 100644
 --- a/src/xrGame/CharacterPhysicsSupport.cpp
@@ -4378,6 +5267,45 @@ index 9301483..fdc58e4 100644
          m_fDeltaPower -= hit_power * m_fPowerHitPart;
          break;
      default: { R_ASSERT2(0, "unknown hit type");
+diff --git a/src/xrGame/Explosive.cpp b/src/xrGame/Explosive.cpp
+index 02a6a48..d5d39cf 100644
+--- a/src/xrGame/Explosive.cpp
++++ b/src/xrGame/Explosive.cpp
+@@ -180,17 +180,30 @@ ICF static bool grenade_hit_callback(collide::rq_result& result, LPVOID params)
+         IKinematics* V = 0;
+         if (0 != (V = smart_cast<IKinematics*>(result.O->Visual())))
+         {
+-            CBoneData& B = V->LL_GetData((u16)result.element);
+-            mtl_idx = B.game_mtl_idx;
++            if (result.element >= 0 && static_cast<u32>(result.element) < V->LL_BoneCount())
++            {
++                CBoneData& B = V->LL_GetData(static_cast<u16>(result.element));
++                mtl_idx = B.game_mtl_idx;
++            }
+         }
+     }
+     else
+     {
+         //получить треугольник и узнать его материал
+-        CDB::TRI* T = Level().ObjectSpace.GetStaticTris() + result.element;
+-        mtl_idx = T->material;
++        const CDB::MODEL* model = Level().ObjectSpace.GetStaticModel();
++        const CDB::TRI* tris = Level().ObjectSpace.GetStaticTris();
++        const u32 count = model ? model->get_tris_count() : 0u;
++        if (tris && result.element >= 0 && static_cast<u32>(result.element) < count)
++        {
++            const CDB::TRI* T = tris + result.element;
++            mtl_idx = T->material;
++        }
+     }
++    if (mtl_idx == GAMEMTL_NONE_IDX)
++        return true;
+     SGameMtl* mtl = GMLib.GetMaterialByIdx(mtl_idx);
++    if (!mtl)
++        return true;
+     float shoot_factor = 1.f - mtl->fShootFactor;
+     ep.shoot_factor *= shoot_factor;
+ #ifdef DEBUG
 diff --git a/src/xrGame/ExplosiveItem.cpp b/src/xrGame/ExplosiveItem.cpp
 index 131a57e..5077466 100644
 --- a/src/xrGame/ExplosiveItem.cpp
@@ -4407,7 +5335,7 @@ index 55fddc0..09fda8f 100644
      virtual void UpdateCL();
      virtual void ChangeCondition(float fDeltaCondition) { CInventoryItem::ChangeCondition(fDeltaCondition); };
 diff --git a/src/xrGame/GameObject.cpp b/src/xrGame/GameObject.cpp
-index 3d5e1e7..1844f8e 100644
+index 3d5e1e7..6f39503 100644
 --- a/src/xrGame/GameObject.cpp
 +++ b/src/xrGame/GameObject.cpp
 @@ -42,6 +42,7 @@
@@ -4418,7 +5346,35 @@ index 3d5e1e7..1844f8e 100644
  #include "enemy_manager.h"
  #include "Actor.h"
  #include "xrEngine/xr_collide_form.h"
-@@ -1840,9 +1841,36 @@ void CGameObject::shedule_Update(u32 dt)
+@@ -1307,6 +1308,8 @@ void CGameObject::update_ai_locations(bool decrement_reference)
+         return;
+ 
+ #if XR_PERF_METRICS
++    const bool active = xray::perf::g_perf_metrics_active;
++    if (active || xray::perf::SpikeActive())
+     {
+         // 34: cross_ms of the [perf-spike] go/ai_locations line; 35: by part, the same lookup as below. The read of
+         // the cell is between two calls of Ticks() (opaque calls into xrCore: the load cannot move past them).
+@@ -1314,7 +1317,6 @@ void CGameObject::update_ai_locations(bool decrement_reference)
+         const CGameLevelCrossTable& cross_table = ai().cross_table();
+         const u64 t1 = xray::perf::Ticks();
+         const CGameLevelCrossTable::CCell& cell = cross_table.vertex(ai_location().level_vertex_id());
+-        const bool active = xray::perf::g_perf_metrics_active;
+         const int resident = active ? AiLocCrossPagesResident(&cell, sizeof(cell)) : -1;
+         const u64 t2 = xray::perf::Ticks();
+         const GameGraph::_GRAPH_ID game_vertex_id = cell.game_vertex_id();
+@@ -1337,6 +1339,10 @@ void CGameObject::update_ai_locations(bool decrement_reference)
+             PERF_ADD_IF(resident == 0, ai_cross_ws_miss, 1);
+         }
+     }
++    else
++    {
++        ai_location().game_vertex(ai().cross_table().vertex(ai_location().level_vertex_id()).game_vertex_id());
++    }
+ #else
+     ai_location().game_vertex(ai().cross_table().vertex(ai_location().level_vertex_id()).game_vertex_id());
+ #endif
+@@ -1840,9 +1846,36 @@ void CGameObject::shedule_Update(u32 dt)
  
          const u32 now_ms = Device.dwTimeGlobal;
  
@@ -4456,7 +5412,7 @@ index 3d5e1e7..1844f8e 100644
  
          // Per-object throttle: intervals from npc_perf_binder_near_interval_ms / npc_perf_binder_far_throttle_ms (user.ltx).
          const bool run_binder_timed = now_ms >= m_next_script_binder_update_time;
-@@ -1891,6 +1919,10 @@ void CGameObject::shedule_Update(u32 dt)
+@@ -1891,6 +1924,10 @@ void CGameObject::shedule_Update(u32 dt)
                      const u32 jitter = (u32(ID()) % 200);
                      m_next_script_binder_update_time = now_ms + npc_perf_binder_far_throttle_ms + jitter;
                  }
@@ -4467,6 +5423,15 @@ index 3d5e1e7..1844f8e 100644
                  else
                  {
                      const u32 jitter = (u32(ID()) % 120);
+@@ -2364,7 +2401,7 @@ bool CGameObject::use(IGameObject* obj)
+ {
+     VERIFY(obj);
+     CScriptGameObject* scriptObj = lua_game_object();
+-    if (scriptObj && scriptObj->m_door)
++    if (scriptObj && scriptObj->m_door && !obj->cast_actor())
+     {
+         doors::door* door = scriptObj->m_door;
+         if (door->is_blocked(doors::door_state_open) || door->is_blocked(doors::door_state_closed))
 diff --git a/src/xrGame/Grenade.cpp b/src/xrGame/Grenade.cpp
 index 1259ce6..ceeb5d5 100644
 --- a/src/xrGame/Grenade.cpp
@@ -4505,6 +5470,116 @@ index 1b9c1d2..9e3c6d7 100644
  
      virtual void Throw();
      virtual void Destroy();
+diff --git a/src/xrGame/Level.cpp b/src/xrGame/Level.cpp
+index f88155e..775df7e 100644
+--- a/src/xrGame/Level.cpp
++++ b/src/xrGame/Level.cpp
+@@ -865,6 +865,9 @@ void GameEventFrameBegin()
+ 
+ void GameEventFrameEnd()
+ {
++    if (!xray::perf::g_perf_metrics_active)
++        return;
++
+     using xray::perf::Metric;
+     xray::perf::SetGauge(Metric::ge_max_event_us,
+         static_cast<s64>(xray::perf::TicksToMilliseconds(s_ge_frame.max_ticks) * 1000.0));
+@@ -2892,7 +2895,7 @@ void CLevel::script_gc()
+     ZoneScoped;
+     AIStats.LuaGC.Begin();
+     lua_State* L = GEnv.ScriptEngine ? GEnv.ScriptEngine->lua() : nullptr;
+-    if (L)
++    if (L && xray::perf::g_perf_metrics_active)
+         xray::perf::SetGauge(xray::perf::Metric::lua_gc_kb, lua_gc(L, LUA_GCCOUNT, 0));
+ #if XR_PERF_METRICS
+     {
+diff --git a/src/xrGame/Level_Bullet_Manager.cpp b/src/xrGame/Level_Bullet_Manager.cpp
+index 434b690..ba89531 100644
+--- a/src/xrGame/Level_Bullet_Manager.cpp
++++ b/src/xrGame/Level_Bullet_Manager.cpp
+@@ -73,12 +73,12 @@ SBullet::SBullet(const Fvector& position, const Fvector& direction, float starti
+     bullet_material_idx = cartridge.bullet_material_idx;
+     VERIFY(u16(-1) != bullet_material_idx);
+ 
++    flags.allow_tracer = !!cartridge.m_flags.test(CCartridge::cfTracer);
+     //Alundaio: Tracer for every 5th bullet
+     if (flags.allow_tracer && cartridge.m_flags.test(CCartridge::cf4to1Tracer) && iShotNum % 5 != 0)
+         flags.allow_tracer = false;
+     //-Alundaio
+ 
+-    flags.allow_tracer = !!cartridge.m_flags.test(CCartridge::cfTracer);
+     flags.allow_ricochet = !!cartridge.m_flags.test(CCartridge::cfRicochet);
+     flags.explosive = !!cartridge.m_flags.test(CCartridge::cfExplosive);
+     flags.magnetic_beam = !!cartridge.m_flags.test(CCartridge::cfMagneticBeam);
+@@ -701,7 +701,12 @@ bool CBulletManager::firetrace_callback(collide::rq_result& result, LPVOID param
+     //статический объект
+     if (!result.O)
+     {
+-        CDB::TRI const& triangle = *(Level().ObjectSpace.GetStaticTris() + result.element);
++        const CDB::MODEL* const model = Level().ObjectSpace.GetStaticModel();
++        const CDB::TRI* const tris = Level().ObjectSpace.GetStaticTris();
++        const u32 count = model ? model->get_tris_count() : 0u;
++        if (!tris || result.element < 0 || static_cast<u32>(result.element) >= count)
++            return (FALSE);
++        CDB::TRI const& triangle = *(tris + result.element);
+         bullet_manager.RegisterEvent(EVENT_HIT, FALSE, &bullet, collide_position, result, triangle.material);
+         return (FALSE);
+     }
+@@ -709,10 +714,10 @@ bool CBulletManager::firetrace_callback(collide::rq_result& result, LPVOID param
+     //динамический объект
+     VERIFY(!(result.O->ID() == bullet.parent_id && bullet.fly_dist < parent_ignore_distance));
+     IKinematics* const kinematics = smart_cast<IKinematics*>(result.O->Visual());
+-    if (!kinematics)
++    if (!kinematics || result.element < 0 || static_cast<u32>(result.element) >= kinematics->LL_BoneCount())
+         return (FALSE);
+ 
+-    CBoneData const& bone_data = kinematics->LL_GetData((u16)result.element);
++    CBoneData const& bone_data = kinematics->LL_GetData(static_cast<u16>(result.element));
+     bullet_manager.RegisterEvent(EVENT_HIT, TRUE, &bullet, collide_position, result, bone_data.game_mtl_idx);
+     return (FALSE);
+ }
+diff --git a/src/xrGame/Level_bullet_manager_firetrace.cpp b/src/xrGame/Level_bullet_manager_firetrace.cpp
+index 0337442..9c19817 100644
+--- a/src/xrGame/Level_bullet_manager_firetrace.cpp
++++ b/src/xrGame/Level_bullet_manager_firetrace.cpp
+@@ -312,7 +312,7 @@ void CBulletManager::DynamicObjectHit(CBulletManager::_event& E)
+     // bone-space
+     IKinematics* V = smart_cast<IKinematics*>(E.R.O->Visual());
+ 
+-    if (V)
++    if (V && E.R.element >= 0 && static_cast<u32>(E.R.element) < V->LL_BoneCount())
+     {
+         VERIFY3(V->LL_GetBoneVisible(u16(E.R.element)), E.R.O->cNameVisual().c_str(), V->LL_BoneName_dbg(u16(E.R.element)));
+         Fmatrix& m_bone = (V->LL_GetBoneInstance(u16(E.R.element))).mTransform;
+diff --git a/src/xrGame/Missile.cpp b/src/xrGame/Missile.cpp
+index cfcc104..4abb161 100644
+--- a/src/xrGame/Missile.cpp
++++ b/src/xrGame/Missile.cpp
+@@ -450,13 +450,18 @@ void CMissile::setup_throw_params()
+     if (this == inventory_owner->inventory().ActiveItem())
+     {
+         CInventoryOwner* io = smart_cast<CInventoryOwner*>(H_Parent());
+-        if (NULL == io->inventory().ActiveItem())
++        if (io && NULL == io->inventory().ActiveItem())
+         {
+-            Log("current_state", GetState());
+-            Log("next_state", GetNextState());
+-            Log("state_time", m_dwStateTime);
+-            Log("item_sect", cNameSect().c_str());
+-            Log("H_Parent", H_Parent()->cNameSect().c_str());
++            static bool s_logged_no_active_item = false;
++            if (!s_logged_no_active_item)
++            {
++                s_logged_no_active_item = true;
++                Msg("! [CMissile::setup_throw_params] ActiveItem() == nullptr: id=%u sect=%s parent=%s state=%u next_state=%u state_time=%u",
++                    static_cast<unsigned>(ID()), cNameSect().size() ? cNameSect().c_str() : "<none>",
++                    H_Parent()->cNameSect().size() ? H_Parent()->cNameSect().c_str() : "<none>",
++                    static_cast<unsigned>(GetState()), static_cast<unsigned>(GetNextState()),
++                    static_cast<unsigned>(m_dwStateTime));
++            }
+         }
+ 
+         entity->g_fireParams(this, FirePos, FireDir);
 diff --git a/src/xrGame/PHMovementControl.cpp b/src/xrGame/PHMovementControl.cpp
 index 51123db..6f3845a 100644
 --- a/src/xrGame/PHMovementControl.cpp
@@ -4544,6 +5619,18 @@ index 51123db..6f3845a 100644
      dir.add(tangent, to_path_point);
      dir.normalize_safe();
  }
+diff --git a/src/xrGame/PhysicObject.h b/src/xrGame/PhysicObject.h
+index cd88d29..03d6469 100644
+--- a/src/xrGame/PhysicObject.h
++++ b/src/xrGame/PhysicObject.h
+@@ -98,6 +98,7 @@ public:
+     virtual ICollisionHitCallback* get_collision_hit_callback();
+     virtual void set_collision_hit_callback(ICollisionHitCallback* cc);
+     virtual bool is_ai_obstacle() const;
++    void set_ai_obstacle(bool value) { m_is_ai_obstacle = value ? 1 : 0; }
+ 
+     virtual void net_Export(NET_Packet& P);
+     virtual void net_Import(NET_Packet& P);
 diff --git a/src/xrGame/VisionBatch.cpp b/src/xrGame/VisionBatch.cpp
 index de7e8fc..6569f36 100644
 --- a/src/xrGame/VisionBatch.cpp
@@ -4666,17 +5753,99 @@ index de7e8fc..6569f36 100644
 +    g_cached_static_count = 0u;
  }
 diff --git a/src/xrGame/Weapon.cpp b/src/xrGame/Weapon.cpp
-index 8d08c3c..37b324f 100644
+index 8d08c3c..36eb6d3 100644
 --- a/src/xrGame/Weapon.cpp
 +++ b/src/xrGame/Weapon.cpp
-@@ -1195,12 +1195,21 @@ bool CWeapon::net_Spawn(CSE_Abstract* DC)
+@@ -796,8 +796,12 @@ void CWeapon::Load(LPCSTR section)
+     m_eSilencerStatus = (ALife::EWeaponAddonStatus)pSettings->r_s32(section, "silencer_status");
+     m_eGrenadeLauncherStatus = (ALife::EWeaponAddonStatus)pSettings->r_s32(section, "grenade_launcher_status");
+ 
+-    if (!bUseAttachmentSystem && pSettings->line_exist(section, "scopes") && xr_strcmp(pSettings->r_string(section, "scopes"), "") != 0 && xr_strcmp(pSettings->r_string(section, "scopes"), "none") != 0)
+-        m_eScopeStatus = ALife::EWeaponAddonStatus::eAddonAttachable;
++    if (!bUseAttachmentSystem && pSettings->line_exist(section, "scopes"))
++    {
++        pcstr scopes = pSettings->r_string(section, "scopes");
++        if (scopes && xr_strcmp(scopes, "") != 0 && xr_strcmp(scopes, "none") != 0)
++            m_eScopeStatus = ALife::EWeaponAddonStatus::eAddonAttachable;
++    }
+ 
+     m_zoom_params.m_bZoomEnabled = !!pSettings->r_bool(section, "zoom_enabled");
+     m_zoom_params.m_bZoomSecondEnabled = READ_IF_EXISTS(pSettings, r_bool, section, "use_alt_aim_hud", false);
+@@ -992,23 +996,27 @@ bool CWeapon::bLoadAltScopesParams(LPCSTR section)
+     if (!pSettings->line_exist(section, "scopes"))
+         return false;
+ 
+-    if (!xr_strcmp(pSettings->r_string(section, "scopes"), "none"))
++    pcstr scopes = pSettings->r_string(section, "scopes");
++    if (!scopes || !xr_strcmp(scopes, "none"))
+         return false;
+ 
+     if (m_eScopeStatus == ALife::eAddonAttachable && m_scopes.size() == 0)
+     {
+-        LPCSTR str = pSettings->r_string(section, "scopes");
+-        for (int i = 0, count = _GetItemCount(str); i < count; ++i)
++        for (int i = 0, count = _GetItemCount(scopes); i < count; ++i)
+         {
+             string128 scope_section;
+-            _GetItem(str, i, scope_section);
++            _GetItem(scopes, i, scope_section);
+             m_scopes.push_back(scope_section);
+-            if (pSettings->line_exist(section, "scope_name") && xr_strcmp(pSettings->r_string(section, "scope_name"), scope_section) == 0)
++            if (pSettings->line_exist(section, "scope_name"))
+             {
+-                m_cur_scope = u8(i);
+-                m_flagsAddOnState |= CSE_ALifeItemWeapon::eWeaponAddonScope;
+-                b_forceIconUpdate = true;
+-                UpdateAddonsOffset();
++                pcstr cfg_scope_name = pSettings->r_string(section, "scope_name");
++                if (cfg_scope_name && xr_strcmp(cfg_scope_name, scope_section) == 0)
++                {
++                    m_cur_scope = u8(i);
++                    m_flagsAddOnState |= CSE_ALifeItemWeapon::eWeaponAddonScope;
++                    b_forceIconUpdate = true;
++                    UpdateAddonsOffset();
++                }
+             }
+         }
+     }
+@@ -1067,16 +1075,22 @@ void CWeapon::LoadCurrentScopeParams(LPCSTR section)
+     if(bUseAttachmentSystem)
+     {
+         auto addon = GetAddonMainScope();
+-        if (addon.second && xr_strcmp(addon.second->addon_type.c_str(), "silencer") != 0 && xr_strcmp(addon.second->addon_type.c_str(), "attachment") != 0)
++        if (addon.second && addon.second->addon_type.size() &&
++            xr_strcmp(addon.second->addon_type.c_str(), "silencer") != 0 &&
++            xr_strcmp(addon.second->addon_type.c_str(), "attachment") != 0)
+             scope_name = addon.second->addon_item_name;
+     }
+     else if (IsScopeAttached())
+         scope_name = GetScopeName();
+ 
+-    if (pSettings->line_exist(scope_name, "scope_texture") && xr_strcmp(pSettings->r_string(scope_name.c_str(), "scope_texture"), "none") != 0)
++    if (pSettings->line_exist(scope_name, "scope_texture"))
+     {
+-        scope_tex_name = pSettings->r_string(scope_name.c_str(), "scope_texture");
+-        bScopeIsHasTexture = true;
++        pcstr cfg_scope_tex = pSettings->r_string(scope_name.c_str(), "scope_texture");
++        if (cfg_scope_tex && xr_strcmp(cfg_scope_tex, "none") != 0)
++        {
++            scope_tex_name = cfg_scope_tex;
++            bScopeIsHasTexture = true;
++        }
+     }
+ 
+     if(bUseAttachmentSystem)
+@@ -1195,12 +1209,21 @@ bool CWeapon::net_Spawn(CSE_Abstract* DC)
          SpawnDefaultAddons();
      }
  
 -    m_DefaultCartridge.Load(m_ammoTypes[m_ammoType].c_str(), m_ammoType);
 -    if (iAmmoElapsed)
 +    if (!m_ammoTypes.empty())
-+    {
+     {
+-        m_fCurrentCartirdgeDisp = m_DefaultCartridge.param_s.kDisp;
+-        for (int i = 0; i < iAmmoElapsed; ++i)
+-            m_magazine.push_back(m_DefaultCartridge);
 +        if (m_ammoType >= m_ammoTypes.size())
 +            m_ammoType = 0;
 +        m_DefaultCartridge.Load(m_ammoTypes[m_ammoType].c_str(), m_ammoType);
@@ -4688,15 +5857,12 @@ index 8d08c3c..37b324f 100644
 +        }
 +    }
 +    else
-     {
--        m_fCurrentCartirdgeDisp = m_DefaultCartridge.param_s.kDisp;
--        for (int i = 0; i < iAmmoElapsed; ++i)
--            m_magazine.push_back(m_DefaultCartridge);
++    {
 +        iAmmoElapsed = 0;
      }
  
      UpdateAltScope();
-@@ -1734,6 +1743,19 @@ bool CWeapon::NpcUclLite()
+@@ -1734,6 +1757,19 @@ bool CWeapon::NpcUclLite()
  
  bool CWeapon::NpcSoundsQuiet() { return NpcUclLite() && !m_sounds.AnyPlaying(); }
  
@@ -4716,7 +5882,7 @@ index 8d08c3c..37b324f 100644
  void CWeapon::UpdateCL()
  {
      bool skip_ucl;
-@@ -3289,6 +3311,8 @@ void CWeapon::SwitchState(u32 S)
+@@ -3289,6 +3325,8 @@ void CWeapon::SwitchState(u32 S)
  #endif // #ifndef MASTER_GOLD
  
      SetNextState(S);
@@ -4725,7 +5891,22 @@ index 8d08c3c..37b324f 100644
      if (CHudItem::object().Local() && !CHudItem::object().getDestroy() && m_pInventory && OnServer())
      {
          // !!! Just single entry for given state !!!
-@@ -3988,6 +4012,13 @@ void CWeapon::SetAmmoElapsed(int ammo_count)
+@@ -3336,8 +3374,12 @@ void CWeapon::reload(LPCSTR section)
+     m_eSilencerStatus = (ALife::EWeaponAddonStatus)pSettings->r_s32(section, "silencer_status");
+     m_eGrenadeLauncherStatus = (ALife::EWeaponAddonStatus)pSettings->r_s32(section, "grenade_launcher_status");
+ 
+-    if (pSettings->line_exist(section, "scopes") && xr_strcmp(pSettings->r_string(section, "scopes"), "") != 0 && xr_strcmp(pSettings->r_string(section, "scopes"), "none") != 0)
+-        m_eScopeStatus = ALife::EWeaponAddonStatus::eAddonAttachable;
++    if (pSettings->line_exist(section, "scopes"))
++    {
++        pcstr scopes = pSettings->r_string(section, "scopes");
++        if (scopes && xr_strcmp(scopes, "") != 0 && xr_strcmp(scopes, "none") != 0)
++            m_eScopeStatus = ALife::EWeaponAddonStatus::eAddonAttachable;
++    }
+ 
+     if (!bUseAttachmentSystem)
+         m_zoom_params.m_bZoomSecondEnabled = READ_IF_EXISTS(pSettings, r_bool, section, "use_alt_aim_hud", false);
+@@ -3988,6 +4030,13 @@ void CWeapon::SetAmmoElapsed(int ammo_count)
      {
          if (uAmmo > m_magazine.size())
          {
@@ -4739,7 +5920,7 @@ index 8d08c3c..37b324f 100644
              CCartridge l_cartridge;
              l_cartridge.Load(m_ammoTypes[m_ammoType].c_str(), m_ammoType);
              while (uAmmo > m_magazine.size())
-@@ -4153,6 +4184,8 @@ void CWeapon::OnStateSwitch(u32 S, u32 oldState)
+@@ -4153,6 +4202,8 @@ void CWeapon::OnStateSwitch(u32 S, u32 oldState)
  {
      inherited::OnStateSwitch(S, oldState);
      m_BriefInfo_CalcFrame = 0;
@@ -4839,7 +6020,7 @@ index 415bccb..393da7b 100644
 +    }
  }
 diff --git a/src/xrGame/WeaponMagazined.cpp b/src/xrGame/WeaponMagazined.cpp
-index c672a41..e5b6963 100644
+index c672a41..4fa50b0 100644
 --- a/src/xrGame/WeaponMagazined.cpp
 +++ b/src/xrGame/WeaponMagazined.cpp
 @@ -191,7 +191,8 @@ void CWeaponMagazined::FireStart()
@@ -4958,7 +6139,27 @@ index c672a41..e5b6963 100644
          m_DefaultCartridge.Load(m_ammoTypes[m_ammoType].c_str(), m_ammoType);
      CCartridge l_cartridge = m_DefaultCartridge;
      while (iAmmoElapsed < iMagSizeCurrent)
-@@ -717,6 +732,14 @@ void CWeaponMagazined::state_Fire(float dt)
+@@ -706,17 +721,29 @@ void CWeaponMagazined::state_Fire(float dt)
+         }
+ 
+         CInventoryOwner* io = smart_cast<CInventoryOwner*>(H_Parent());
+-        if (nullptr == io->inventory().ActiveItem())
++        if (!io || nullptr == io->inventory().ActiveItem())
+         {
+-            Log("current_state", GetState());
+-            Log("next_state", GetNextState());
+-            Log("item_sect", cNameSect().c_str());
+-            Log("H_Parent", H_Parent()->cNameSect().c_str());
++            if (!m_bLoggedNoActiveItem)
++            {
++                m_bLoggedNoActiveItem = true;
++                Msg("! [CWeaponMagazined::state_Fire] ActiveItem() == nullptr: id=%u sect=%s parent=%s state=%u next_state=%u",
++                    static_cast<unsigned>(ID()), cNameSect().size() ? cNameSect().c_str() : "<none>",
++                    H_Parent()->cNameSect().size() ? H_Parent()->cNameSect().c_str() : "<none>",
++                    static_cast<unsigned>(GetState()), static_cast<unsigned>(GetNextState()));
++            }
+             StopShooting();
+             return; //Alundaio: This is not supposed to happen but it does. GSC was aware but why no return here? Known to cause crash on game load if NPC immediately enters combat.
          }
  
          CEntity* E = smart_cast<CEntity*>(H_Parent());
@@ -4973,7 +6174,7 @@ index c672a41..e5b6963 100644
          if (fire_point_needed)
              E->g_fireParams(this, p1, d);
  #if XR_PERF_METRICS
-@@ -801,7 +824,8 @@ void CWeaponMagazined::state_Fire(float dt)
+@@ -801,7 +828,8 @@ void CWeaponMagazined::state_Fire(float dt)
  void CWeaponMagazined::state_Misfire(float dt)
  {
      OnEmptyClick();
@@ -4983,7 +6184,7 @@ index c672a41..e5b6963 100644
  
      bMisfire = true;
  
-@@ -890,6 +914,11 @@ void CWeaponMagazined::switch2_Idle()
+@@ -890,6 +918,11 @@ void CWeaponMagazined::switch2_Idle()
      m_iShotNum = 0;
      if (m_fOldBulletSpeed != 0.f)
          SetBulletSpeed(m_fOldBulletSpeed);
@@ -4995,7 +6196,7 @@ index c672a41..e5b6963 100644
  
      SetPending(false);
      PlayAnimIdle();
-@@ -931,9 +960,17 @@ void CWeaponMagazined::switch2_Fire()
+@@ -931,9 +964,17 @@ void CWeaponMagazined::switch2_Fire()
  #endif // DEBUG
  
      m_bStopedAfterQueueFired = false;
@@ -5014,7 +6215,7 @@ index c672a41..e5b6963 100644
      if ((OnClient() || Level().IsDemoPlay()) && !IsWorking())
          FireStart();
  }
-@@ -1123,6 +1160,9 @@ void CWeaponMagazined::switch2_Unmis()
+@@ -1123,6 +1164,9 @@ void CWeaponMagazined::switch2_Unmis()
          PlayHUDMotion("anm_reload_empty", true, this, state);
      else
          PlayHUDMotion("anm_reload", "anim_reload", true, this, state);
@@ -5024,7 +6225,7 @@ index c672a41..e5b6963 100644
  }
  
  void CWeaponMagazined::switch2_Hidden()
-@@ -1188,15 +1228,21 @@ bool CWeaponMagazined::Action(u16 cmd, u32 flags)
+@@ -1188,15 +1232,21 @@ bool CWeaponMagazined::Action(u16 cmd, u32 flags)
                  if (GetState() == eUnMisfire) // Rietmon: Запрещаем перезарядку, если играет анима передергивания затвора
                      return false;
  
@@ -5054,8 +6255,21 @@ index c672a41..e5b6963 100644
                  }
              }
  
+diff --git a/src/xrGame/WeaponMagazined.h b/src/xrGame/WeaponMagazined.h
+index fdc0f5d..e728f79 100644
+--- a/src/xrGame/WeaponMagazined.h
++++ b/src/xrGame/WeaponMagazined.h
+@@ -154,6 +154,8 @@ protected:
+     //переменная блокирует использование
+     //только разных типов патронов
+     bool m_bLockType;
++    // Log missing ActiveItem() at most once per weapon instance instead of every tick.
++    bool m_bLoggedNoActiveItem{false};
+ 
+ public:
+     virtual void OnZoomIn();
 diff --git a/src/xrGame/WeaponMagazinedWGrenade.cpp b/src/xrGame/WeaponMagazinedWGrenade.cpp
-index 2f09e76..e4a720b 100644
+index 2f09e76..a77b74d 100644
 --- a/src/xrGame/WeaponMagazinedWGrenade.cpp
 +++ b/src/xrGame/WeaponMagazinedWGrenade.cpp
 @@ -78,7 +78,12 @@ bool CWeaponMagazinedWGrenade::net_Spawn(CSE_Abstract* DC)
@@ -5072,7 +6286,63 @@ index 2f09e76..e4a720b 100644
  
      if (!IsGameTypeSingle())
      {
-@@ -950,11 +955,16 @@ void CWeaponMagazinedWGrenade::load(IReader& input_packet)
+@@ -357,12 +362,16 @@ void CWeaponMagazinedWGrenade::LaunchGrenade()
+         if (E)
+         {
+             CInventoryOwner* io = smart_cast<CInventoryOwner*>(H_Parent());
+-            if (NULL == io->inventory().ActiveItem())
++            if (io && NULL == io->inventory().ActiveItem())
+             {
+-                Log("current_state", GetState());
+-                Log("next_state", GetNextState());
+-                Log("item_sect", cNameSect().c_str());
+-                Log("H_Parent", H_Parent()->cNameSect().c_str());
++                if (!m_bLoggedNoActiveItem)
++                {
++                    m_bLoggedNoActiveItem = true;
++                    Msg("! [CWeaponMagazinedWGrenade::LaunchGrenade] ActiveItem() == nullptr: id=%u sect=%s parent=%s state=%u next_state=%u",
++                        static_cast<unsigned>(ID()), cNameSect().size() ? cNameSect().c_str() : "<none>",
++                        H_Parent()->cNameSect().size() ? H_Parent()->cNameSect().c_str() : "<none>",
++                        static_cast<unsigned>(GetState()), static_cast<unsigned>(GetNextState()));
++                }
+             }
+             E->g_fireParams(this, p1, d);
+         }
+@@ -533,7 +542,7 @@ bool CWeaponMagazinedWGrenade::CanAttach(PIItem pIItem)
+ 
+     if (pGrenadeLauncher && ALife::eAddonAttachable == m_eGrenadeLauncherStatus &&
+         0 == (m_flagsAddOnState & CSE_ALifeItemWeapon::eWeaponAddonGrenadeLauncher) &&
+-        !xr_strcmp(m_sGrenadeLauncherName.c_str(), pIItem->object().cNameSect()))
++        m_sGrenadeLauncherName.size() && m_sGrenadeLauncherName == pIItem->object().cNameSect())
+         return true;
+     else
+         return inherited::CanAttach(pIItem);
+@@ -543,6 +552,7 @@ bool CWeaponMagazinedWGrenade::CanDetach(LPCSTR item_section_name)
+ {
+     if (ALife::eAddonAttachable == m_eGrenadeLauncherStatus &&
+         0 != (m_flagsAddOnState & CSE_ALifeItemWeapon::eWeaponAddonGrenadeLauncher) &&
++        item_section_name && m_sGrenadeLauncherName.size() &&
+         !xr_strcmp(m_sGrenadeLauncherName.c_str(), item_section_name))
+         return true;
+     else
+@@ -555,7 +565,7 @@ bool CWeaponMagazinedWGrenade::Attach(PIItem pIItem, bool b_send_event)
+ 
+     if (pGrenadeLauncher && ALife::eAddonAttachable == m_eGrenadeLauncherStatus &&
+         0 == (m_flagsAddOnState & CSE_ALifeItemWeapon::eWeaponAddonGrenadeLauncher) &&
+-        !xr_strcmp(m_sGrenadeLauncherName.c_str(), pIItem->object().cNameSect()))
++        m_sGrenadeLauncherName.size() && m_sGrenadeLauncherName == pIItem->object().cNameSect())
+     {
+         m_flagsAddOnState |= CSE_ALifeItemWeapon::eWeaponAddonGrenadeLauncher;
+ 
+@@ -588,6 +598,7 @@ bool CWeaponMagazinedWGrenade::Detach(LPCSTR item_section_name, bool b_spawn_ite
+ {
+     if (ALife::eAddonAttachable == m_eGrenadeLauncherStatus &&
+         0 != (m_flagsAddOnState & CSE_ALifeItemWeapon::eWeaponAddonGrenadeLauncher) &&
++        item_section_name && m_sGrenadeLauncherName.size() &&
+         !xr_strcmp(m_sGrenadeLauncherName.c_str(), item_section_name))
+     {
+         m_flagsAddOnState &= ~CSE_ALifeItemWeapon::eWeaponAddonGrenadeLauncher;
+@@ -950,11 +961,16 @@ void CWeaponMagazinedWGrenade::load(IReader& input_packet)
      u32 sz = 0;
      load_data(sz, input_packet);
  
@@ -6180,7 +7450,7 @@ index d69fece..b63a82d 100644
      return (true);
  }
 diff --git a/src/xrGame/ai/stalker/ai_stalker_fire.cpp b/src/xrGame/ai/stalker/ai_stalker_fire.cpp
-index 064ac8b..74830bf 100644
+index 064ac8b..3aba442 100644
 --- a/src/xrGame/ai/stalker/ai_stalker_fire.cpp
 +++ b/src/xrGame/ai/stalker/ai_stalker_fire.cpp
 @@ -57,6 +57,8 @@
@@ -6208,7 +7478,7 @@ index 064ac8b..74830bf 100644
      if (!movement().path_completed())
      {
          if (movement().movement_type() == eMovementTypeWalk)
-@@ -713,39 +724,59 @@ public:
+@@ -713,39 +724,62 @@ public:
  IC bool ray_query_callback(collide::rq_result& result, LPVOID params)
  {
      ray_query_param* param = (ray_query_param*)params;
@@ -6263,8 +7533,11 @@ index 064ac8b..74830bf 100644
 -
 -        param->m_pick_distance = result.range;
 -        return (false);
-+        const CBoneData& B = V->LL_GetData(static_cast<u16>(result.element));
-+        mtl = GMLib.GetMaterialByIdx(B.game_mtl_idx);
++        if (result.element >= 0 && static_cast<u32>(result.element) < V->LL_BoneCount())
++        {
++            const CBoneData& B = V->LL_GetData(static_cast<u16>(result.element));
++            mtl = GMLib.GetMaterialByIdx(B.game_mtl_idx);
++        }
      }
  
 -    if (param->m_holder->is_relation_enemy(entity_alive))
@@ -6292,7 +7565,7 @@ index 064ac8b..74830bf 100644
      return (false);
  }
  } // namespace detail::stalker::fire
-@@ -784,7 +815,7 @@ IC bool ray_query_callback(collide::rq_result& result, LPVOID params)
+@@ -784,7 +818,7 @@ IC bool ray_query_callback(collide::rq_result& result, LPVOID params)
  //   What changes: a side ray that misses the enemy no longer stops at a friend (or another enemy) far behind it.
  //   The coarse sphere test before the bone shapes is CCF_Skeleton::_RayQuery's own (bv_sphere before BuildState).
  // The tunables, saved (console_commands.cpp, CCC_Integer):
@@ -6301,7 +7574,7 @@ index 064ac8b..74830bf 100644
  int npc_ff_pick_cache_frames = 2; // the most frames in a row served from the cache
  int npc_ff_pick_cache_actor_dist = 4; // m: the actor nearer to the line of fire -> a real pick
  int npc_ff_pick_cut_behind = 5; // m: how far behind the enemy the rays still see objects
-@@ -797,7 +828,7 @@ constexpr float stalker_ff_side_angle = PI_DIV_8 * .125f;
+@@ -797,7 +831,7 @@ constexpr float stalker_ff_side_angle = PI_DIV_8 * .125f;
  // The candidate cone: wider than the side rays, its apex behind the muzzle and its far end past the ray range, so it
  // holds every bounding sphere one of the rays may cross
  constexpr float stalker_ff_cone_angle = stalker_ff_side_angle * 1.5f;
@@ -6310,7 +7583,7 @@ index 064ac8b..74830bf 100644
  constexpr float stalker_ff_far_margin = 1.f;
  // A precise hit may lie a little outside the object's bounding sphere (a bone shape vs the spatial sphere): an object
  // is tested this much before the ray enters its sphere, so its hits are still handed over in distance order
-@@ -807,6 +838,7 @@ struct stalker_ff_candidate
+@@ -807,6 +841,7 @@ struct stalker_ff_candidate
  {
      ICollisionForm* cform;
      Fsphere sphere; // the spatial sphere, the one q_ray tests
@@ -6318,7 +7591,7 @@ index 064ac8b..74830bf 100644
  };
  
  struct stalker_ff_entry
-@@ -900,7 +932,7 @@ void stalker_ff_gather(
+@@ -900,7 +935,7 @@ void stalker_ff_gather(
              continue;
          if (object == actor)
              ctx.actor_index = u32(ctx.candidates.size());
@@ -6327,7 +7600,7 @@ index 064ac8b..74830bf 100644
      }
      ctx.spatial.clear();
  
-@@ -911,7 +943,7 @@ void stalker_ff_gather(
+@@ -911,7 +946,7 @@ void stalker_ff_gather(
          if (cform && cform->Type() == cftObject && (actor->GetSpatialData().type & STYPE_COLLIDEABLE))
          {
              ctx.actor_index = u32(ctx.candidates.size());
@@ -6336,7 +7609,7 @@ index 064ac8b..74830bf 100644
          }
      }
      PERF_ADD(npc_ff_candidates, ctx.candidates.size());
-@@ -1070,7 +1102,7 @@ void CAI_Stalker::can_kill_entity_from(const Fvector& position, Fvector directio
+@@ -1070,7 +1105,7 @@ void CAI_Stalker::can_kill_entity_from(const Fvector& position, Fvector directio
  
  IC float CAI_Stalker::start_pick_distance() const
  {
@@ -6345,7 +7618,7 @@ index 064ac8b..74830bf 100644
      if (!memory().enemy().selected())
          return (result);
  
-@@ -1147,7 +1179,32 @@ void CAI_Stalker::update_can_kill_info()
+@@ -1147,7 +1182,32 @@ void CAI_Stalker::update_can_kill_info()
              cut = position.distance_to(enemy->Position()) + float(npc_ff_pick_cut_behind);
      }
      stalker_ff_gather(this, position, direction, distance, cut);
@@ -6379,7 +7652,7 @@ index 064ac8b..74830bf 100644
      stalker_ff.candidates.clear();
  
      // G2a: the aim this pick was cast for
-@@ -1186,6 +1243,20 @@ bool CAI_Stalker::ff_pick_cache_reuse(const Fvector& position, const Fvector& di
+@@ -1186,6 +1246,20 @@ bool CAI_Stalker::ff_pick_cache_reuse(const Fvector& position, const Fvector& di
          PERF_INC(npc_ff_cache_miss_target);
          return false;
      }
@@ -6400,7 +7673,7 @@ index 064ac8b..74830bf 100644
  
      // The actor's fight and the actor near the line of fire always get a real pick
      if (this == Level().CurrentEntity() || this == Level().CurrentViewEntity())
-@@ -1403,6 +1474,13 @@ void CAI_Stalker::wounded(bool value)
+@@ -1403,6 +1477,13 @@ void CAI_Stalker::wounded(bool value)
      if (!m_wounded)
          return;
  
@@ -6414,7 +7687,7 @@ index 064ac8b..74830bf 100644
      character_physics_support()->RequestDestroyCharacter();
  
      if (!agent_manager().member().registered_in_combat(this))
-@@ -1527,7 +1605,9 @@ void CAI_Stalker::update_throw_params()
+@@ -1527,7 +1608,9 @@ void CAI_Stalker::update_throw_params()
  #else
      m_throw_position = Position();
  
@@ -6687,7 +7960,7 @@ index 2e8c4d5..6a0253c 100644
  }
  
 diff --git a/src/xrGame/console_commands.cpp b/src/xrGame/console_commands.cpp
-index a7a9f7f..52779bd 100644
+index a7a9f7f..ba9e203 100644
 --- a/src/xrGame/console_commands.cpp
 +++ b/src/xrGame/console_commands.cpp
 @@ -850,6 +850,23 @@ public:
@@ -6714,6 +7987,15 @@ index a7a9f7f..52779bd 100644
  class CCC_DemoPlay : public IConsole_Command
  {
  public:
+@@ -1347,7 +1364,7 @@ public:
+     CCC_ClearLog(LPCSTR N) : IConsole_Command(N) { bEmptyArgsHandled = true; };
+     virtual void Execute(LPCSTR)
+     {
+-        LogFile.clear();
++        ClearLog();
+         FlushLog();
+         Msg("* Log file has been cleaned successfully!");
+     }
 @@ -3246,6 +3263,7 @@ void CCC_RegisterCommands()
      CMD1(CCC_DemoPlay, "demo_play");
      CMD1(CCC_DemoRecord, "demo_record");
@@ -6723,7 +8005,7 @@ index a7a9f7f..52779bd 100644
  #ifndef MASTER_GOLD
      // ai
 diff --git a/src/xrGame/cover_manager.cpp b/src/xrGame/cover_manager.cpp
-index 19b88b4..efdfef0 100644
+index 19b88b4..37f72e5 100644
 --- a/src/xrGame/cover_manager.cpp
 +++ b/src/xrGame/cover_manager.cpp
 @@ -7,6 +7,7 @@
@@ -6743,12 +8025,13 @@ index 19b88b4..efdfef0 100644
              m_covers->insert(xr_new<CCoverPoint>(ai().level_graph().vertex_position(ai().level_graph().vertex(i)), i));
  
      VERIFY(!m_smart_covers_storage);
-@@ -139,8 +140,13 @@ void CCoverManager::clear()
+@@ -139,8 +140,14 @@ void CCoverManager::clear()
      covers().all(m_nearest);
      clear_covers(m_nearest);
      m_covers->clear();
 -    xr_delete(m_smart_covers_storage);
      m_smart_covers.clear();
++    clear_covers(m_retired_static_covers);
 +    for (Cover* cover : m_retired_smart_covers)
 +        xr_delete(cover);
 +    m_retired_smart_covers.clear();
@@ -6758,7 +8041,32 @@ index 19b88b4..efdfef0 100644
  }
  
  namespace smart_cover
-@@ -196,6 +202,20 @@ CCoverManager::Cover const* CCoverManager::add_smart_cover(LPCSTR table_name, sm
+@@ -170,14 +177,17 @@ void CCoverManager::remove_nearby_covers(smart_cover::cover const& cover, smart_
+ 
+         m_nearest.erase(
+             std::remove_if(m_nearest.begin(), m_nearest.end(), smart_cover::predicate(object)), m_nearest.end());
++        std::sort(m_nearest.begin(), m_nearest.end());
++        m_nearest.erase(std::unique(m_nearest.begin(), m_nearest.end()), m_nearest.end());
+ 
+-        typedef PointVector::const_iterator const_iterator;
+-        const_iterator i = m_nearest.begin();
+-        const_iterator e = m_nearest.end();
+-        for (; i != e; ++i)
+-            m_covers->remove(*i);
+-
+-        clear_covers(m_nearest);
++        // Stalker cover evaluators may retain raw static CCoverPoint* until level teardown.
++        // Remove them from the quadtree now and defer deletion to clear().
++        for (CCoverPoint* point : m_nearest)
++        {
++            m_covers->remove(point);
++            m_retired_static_covers.push_back(point);
++        }
++        m_nearest.clear();
+     }
+ }
+ 
+@@ -196,6 +206,20 @@ CCoverManager::Cover const* CCoverManager::add_smart_cover(LPCSTR table_name, sm
      return (smart_cover);
  }
  
@@ -6779,7 +8087,7 @@ index 19b88b4..efdfef0 100644
  class id_predicate_less
  {
  private:
-@@ -206,12 +226,12 @@ public:
+@@ -206,12 +230,12 @@ public:
      {
          VERIFY(lhs);
          VERIFY(rhs);
@@ -6795,20 +8103,21 @@ index 19b88b4..efdfef0 100644
  };
  
 diff --git a/src/xrGame/cover_manager.h b/src/xrGame/cover_manager.h
-index fd4674d..5989b2b 100644
+index fd4674d..35f611c 100644
 --- a/src/xrGame/cover_manager.h
 +++ b/src/xrGame/cover_manager.h
-@@ -50,6 +50,9 @@ protected:
+@@ -50,6 +50,10 @@ protected:
  private:
      Storage* m_smart_covers_storage;
      mutable SmartCovers m_smart_covers;
 +    // Cover evaluators may retain a CCoverPoint until the level ends. Keep retired points alive,
 +    // but remove them from both lookup indexes before their client object is destroyed.
++    mutable PointVector m_retired_static_covers;
 +    mutable SmartCovers m_retired_smart_covers;
      mutable bool m_smart_covers_actual;
  
  protected:
-@@ -85,6 +88,7 @@ public:
+@@ -85,6 +89,7 @@ public:
      IC void finalize(const CCoverPoint*) const;
      Cover const* add_smart_cover(LPCSTR table_name, smart_cover::object const& object, bool const& is_combat_cover,
          bool const& can_fire, luabind::adl::object const& loopholes) const;
@@ -6816,6 +8125,23 @@ index fd4674d..5989b2b 100644
      Cover* smart_cover(shared_str const& cover_id) const;
      // The same lookup without the VERIFY: nullptr for an unknown name (smart_cover dereferences end() in release)
      Cover* find_smart_cover(shared_str const& cover_id) const;
+diff --git a/src/xrGame/damage_manager.cpp b/src/xrGame/damage_manager.cpp
+index b22c90d..dce5db1 100644
+--- a/src/xrGame/damage_manager.cpp
++++ b/src/xrGame/damage_manager.cpp
+@@ -127,6 +127,12 @@ void CDamageManager::HitScale(const int element, float& hit_scale, float& wound_
+ 
+     IKinematics* V = smart_cast<IKinematics*>(m_object->Visual());
+     VERIFY(V);
++    if (!V || element < 0 || static_cast<u32>(element) >= V->LL_BoneCount())
++    {
++        hit_scale = 1.f * m_default_hit_factor;
++        wound_scale = 1.f * m_default_wound_factor;
++        return;
++    }
+     // get hit scale
+     float scale = 0.f;
+ 
 diff --git a/src/xrGame/detail_path_manager.cpp b/src/xrGame/detail_path_manager.cpp
 index c8d3606..f9dc9be 100644
 --- a/src/xrGame/detail_path_manager.cpp
@@ -6829,10 +8155,10 @@ index c8d3606..f9dc9be 100644
  
      result = path().back().position;
 diff --git a/src/xrGame/detail_path_manager_smooth.cpp b/src/xrGame/detail_path_manager_smooth.cpp
-index ddd7698..6ef4511 100644
+index ddd7698..0f827f6 100644
 --- a/src/xrGame/detail_path_manager_smooth.cpp
 +++ b/src/xrGame/detail_path_manager_smooth.cpp
-@@ -633,10 +633,13 @@ IC CDetailPathManager::STravelPoint CDetailPathManager::compute_better_key_point
+@@ -633,11 +633,17 @@ IC CDetailPathManager::STravelPoint CDetailPathManager::compute_better_key_point
      direction20.normalize();
      float cos_alpha = direction21.dot(direction20);
      clamp(cos_alpha, -.99999f, .99999f);
@@ -6841,12 +8167,16 @@ index ddd7698..6ef4511 100644
      direction20 = direction21;
      direction20.mul(-1.f);
      float a = 0.f, b = 1.f, c = 1.f, d = dist12 - dist02 / cos_alpha * .5f;
++    if (!_valid(d) || !_valid(direction20.x) || !_valid(direction20.y))
++        return (point1);
      u32 vertex_id;
 +    u32 const expected_target_vid = !reverse_order ? point2.vertex_id : point0.vertex_id;
  
++    u32 iter = 0;
      do
      {
-@@ -661,7 +664,7 @@ IC CDetailPathManager::STravelPoint CDetailPathManager::compute_better_key_point
+         direction21 = direction20;
+@@ -661,7 +667,7 @@ IC CDetailPathManager::STravelPoint CDetailPathManager::compute_better_key_point
              else
                  test_vertex_id =
                      ai().level_graph().check_position_in_direction(vertex_id, direction21, point0.position);
@@ -6855,10 +8185,13 @@ index ddd7698..6ef4511 100644
              {
                  b = c;
              }
-@@ -677,6 +680,31 @@ IC CDetailPathManager::STravelPoint CDetailPathManager::compute_better_key_point
+@@ -675,7 +681,32 @@ IC CDetailPathManager::STravelPoint CDetailPathManager::compute_better_key_point
+         else
+             b = c;
          c = (a + b) * .5f;
-     } while (!fsimilar(a, b, .01f));
- 
+-    } while (!fsimilar(a, b, .01f));
++    } while (!fsimilar(a, b, .01f) && ++iter < 64u);
++
 +    if (a > 0.f && result.vertex_id != point1.vertex_id)
 +    {
 +        float const safe_c = a * 0.80f;
@@ -6883,12 +8216,41 @@ index ddd7698..6ef4511 100644
 +            }
 +        }
 +    }
-+
+ 
      return (result);
  }
+@@ -731,10 +762,15 @@ void CDetailPathManager::build_path_via_key_points(STrajectoryPoint& start, STra
  
+         s = d;
+         VERIFY(m_path.size() > 1);
++        if (m_path.size() < 2)
++        {
++            m_path.clear();
++            return;
++        }
+         s.direction.sub(ai().level_graph().v2d(m_path[m_path.size() - 1].position),
+             ai().level_graph().v2d(m_path[m_path.size() - 2].position));
+ 
+-        while (fis_zero(s.direction.magnitude()))
++        while (m_path.size() > 2 && fis_zero(s.direction.magnitude()))
+         {
+             m_path.pop_back();
+             VERIFY(m_path.size() > 1);
+@@ -742,6 +778,12 @@ void CDetailPathManager::build_path_via_key_points(STrajectoryPoint& start, STra
+                 ai().level_graph().v2d(m_path[m_path.size() - 2].position));
+         }
+ 
++        if (fis_zero(s.direction.magnitude()))
++        {
++            m_path.clear();
++            return;
++        }
++
+         VERIFY(!fis_zero(s.direction.magnitude()));
+         s.direction.normalize();
+         m_path.pop_back();
 diff --git a/src/xrGame/doors_actor.cpp b/src/xrGame/doors_actor.cpp
-index 28c1662..2a89f05 100644
+index 28c1662..b2e638e 100644
 --- a/src/xrGame/doors_actor.cpp
 +++ b/src/xrGame/doors_actor.cpp
 @@ -68,7 +68,7 @@ CScriptGameObject* actor::lua_game_object() const
@@ -6900,9 +8262,57 @@ index 28c1662..2a89f05 100644
  class passed_doors_predicate
  {
  public:
-@@ -234,35 +234,8 @@ bool actor::update_doors(doors_type const& detected_doors, float const average_s
+@@ -147,34 +147,24 @@ bool actor::add_new_door(float const average_speed, door* const door, doors_type
+         if (g_debug_doors)
+             Msg("actor[%s] is waiting for the locked door[%s]", get_name(), door->get_name());
+ #endif // #ifdef DEBUG
+-        return false;
++        return true;
+     }
+ 
+     if (door->is_blocked(state))
+     {
+         doors_type::iterator const i = std::find(locked_doors.begin(), locked_doors.end(), door);
+-        if (i == locked_doors.end())
++        if (i != locked_doors.end())
+         {
+-#ifdef DEBUG
+-            if (g_debug_doors)
+-                Msg("actor[%s] is waiting for the door[%s] blocked by %s", get_name(), door->get_name(),
+-                    door->get_initiators_ids().c_str());
+-#endif // #ifdef DEBUG
+-            return false;
++            VERIFY(std::find(processed_doors.begin(), processed_doors.end(), door) == processed_doors.end());
++            locked_doors.erase(i);
++            door->change_state(this, state);
+         }
+-
+-        VERIFY(std::find(processed_doors.begin(), processed_doors.end(), door) == processed_doors.end());
+-        locked_doors.erase(i);
+-        door->change_state(this, state);
+-        if (door->is_blocked(state))
+-        {
+ #ifdef DEBUG
+-            if (g_debug_doors)
+-                Msg("actor[%s] is waiting for the door[%s] blocked by %s", get_name(), door->get_name(),
+-                    door->get_initiators_ids().c_str());
++        if (g_debug_doors && door->is_blocked(state))
++            Msg("actor[%s] is skipping door[%s] blocked by %s", get_name(), door->get_name(),
++                door->get_initiators_ids().c_str());
+ #endif // #ifdef DEBUG
+-            return false;
+-        }
++        return true;
+     }
+ 
+     if (std::find(processed_doors.begin(), processed_doors.end(), door) != processed_doors.end())
+@@ -233,41 +223,16 @@ bool actor::update_doors(doors_type const& detected_doors, float const average_s
+     doors_type::const_iterator e = detected_doors.end();
      for (; i != e; ++i)
      {
++        if ((*i)->is_locked(door_state_open))
++            continue;
++
          Fmatrix const& matrix = (*i)->get_matrix();
 -        float const distance_to_open =
 -            movement.is_going_through(matrix, (*i)->get_vector(door_state_open), check_distance);
@@ -6936,6 +8346,189 @@ index 28c1662..2a89f05 100644
          if (distance_to_closed < 0.f)
              continue;
  
+-        if (!add_new_door(average_speed, *i, m_open_doors, m_closed_doors, new_doors_to_open, door_state_open))
+-            return false;
++        add_new_door(average_speed, *i, m_open_doors, m_closed_doors, new_doors_to_open, door_state_open);
+     }
+ 
+     process_doors(average_speed, m_open_doors, new_doors_to_open, door_state_open, door_state_closed);
+diff --git a/src/xrGame/doors_door.cpp b/src/xrGame/doors_door.cpp
+index 07dab9b..27aaa4f 100644
+--- a/src/xrGame/doors_door.cpp
++++ b/src/xrGame/doors_door.cpp
+@@ -48,11 +48,18 @@ door::door(CPhysicObject* object)
+     : m_object(*object), m_state(door_state_open), m_previous_state(door_state_open), m_target_state(door_state_open),
+       m_registered_position(object->Position()), m_locked(false)
+ {
++    if (object->Visual())
++        object->Center(m_registered_position);
++
+     VERIFY(valid(m_state));
+     VERIFY(valid(m_target_state));
+     VERIFY(valid(m_previous_state));
+ 
+-    R_ASSERT(m_object.get_door_vectors(m_closed_vector, m_open_vector));
++    if (!m_object.get_door_vectors(m_closed_vector, m_open_vector))
++    {
++        m_closed_vector.set(1.f, 0.f, 0.f);
++        m_open_vector.set(0.f, 0.f, 1.f);
++    }
+ 
+     Fmatrix invert;
+     invert.invert(m_object.XFORM());
+@@ -63,6 +70,7 @@ door::door(CPhysicObject* object)
+     m_open_vector.mul(length);
+     m_closed_vector.mul(length);
+ 
++    m_object.set_ai_obstacle(false);
+     m_object.spatial.type |= STYPE_VISIBLEFORAI;
+ }
+ 
+@@ -144,7 +152,8 @@ void door::lock()
+     VERIFY(valid(m_target_state));
+     VERIFY(valid(m_previous_state));
+ 
+-    VERIFY(!m_locked);
++    if (m_locked)
++        return;
+     m_locked = true;
+ #ifdef DEBUG
+     if (g_debug_doors)
+@@ -158,7 +167,8 @@ void door::unlock()
+     VERIFY(valid(m_target_state));
+     VERIFY(valid(m_previous_state));
+ 
+-    VERIFY(m_locked);
++    if (!m_locked)
++        return;
+     m_locked = false;
+ #ifdef DEBUG
+     if (g_debug_doors)
+@@ -207,6 +217,24 @@ void door::change_state(actor* const initiator, door_state const start_state, do
+     VERIFY(valid(m_target_state));
+     VERIFY(valid(m_previous_state));
+ 
++    if (start_state == door_state_closed)
++    {
++        actors_type::iterator const found = std::find(m_initiators.begin(), m_initiators.end(), initiator);
++        if (found != m_initiators.end())
++        {
++#ifdef DEBUG
++            if (g_debug_doors)
++                Msg("door[%s] removed initiator[%s] to keep door %s", m_object.cName().c_str(), initiator->get_name(),
++                    m_target_state == door_state_open ? "open" : "closed");
++#endif // #ifdef DEBUG
++            m_initiators.erase(found);
++        }
++
++        if (m_initiators.empty())
++            m_target_state = m_state;
++        return;
++    }
++
+     if (m_initiators.empty())
+     {
+         m_initiators.push_back(initiator);
+@@ -216,10 +244,8 @@ void door::change_state(actor* const initiator, door_state const start_state, do
+             Msg("door[%s] added initiator[%s] to keep door %s", m_object.cName().c_str(), initiator->get_name(),
+                 m_target_state == door_state_open ? "open" : "closed");
+ #endif // #ifdef DEBUG
+-        //		if ( !xr_strcmp( "sim_default_duty_28212", initiator->get_name()) ) {
+-        //			int i=0; (void)i;
+-        //		}
+-        change_state(initiator); //Alundaio: Pass the initiator! We need to know who is trying to open door!
++        if (start_state == door_state_open && m_state != door_state_open)
++            change_state(initiator); //Alundaio: Pass the initiator! We need to know who is trying to open door!
+         return;
+     }
+ 
+@@ -230,17 +256,12 @@ void door::change_state(actor* const initiator, door_state const start_state, do
+             Msg("door[%s] added initiator[%s] to keep door %s", m_object.cName().c_str(), initiator->get_name(),
+                 m_target_state == door_state_open ? "open" : "closed");
+ #endif // #ifdef DEBUG
+-        //		if ( !xr_strcmp( "sim_default_duty_28212", initiator->get_name()) ) {
+-        //			int i=0; (void)i;
+-        //		}
+-        VERIFY(std::find(m_initiators.begin(), m_initiators.end(), initiator) == m_initiators.end());
+-        m_initiators.push_back(initiator);
++        if (std::find(m_initiators.begin(), m_initiators.end(), initiator) == m_initiators.end())
++            m_initiators.push_back(initiator);
+         return;
+     }
+ 
+-    VERIFY(m_target_state == stop_state);
+     actors_type::iterator const found = std::find(m_initiators.begin(), m_initiators.end(), initiator);
+-    VERIFY2(found != m_initiators.end(), make_string("cannot find initiator %s", initiator->get_name()));
+     if (found != m_initiators.end())
+     {
+ #ifdef DEBUG
+@@ -248,30 +269,13 @@ void door::change_state(actor* const initiator, door_state const start_state, do
+             Msg("door[%s] removed initiator[%s] to keep door %s", m_object.cName().c_str(), initiator->get_name(),
+                 m_target_state == door_state_open ? "open" : "closed");
+ #endif // #ifdef DEBUG
+-        //		if ( !xr_strcmp( "sim_default_duty_28212", initiator->get_name()) ) {
+-        //			int i=0; (void)i;
+-        //		}
+         m_initiators.erase(found);
+     }
+ 
+     if (!m_initiators.empty())
+         return;
+ 
+-    if (m_previous_state != stop_state)
+-    {
+-        m_target_state = m_previous_state;
+-#ifdef DEBUG
+-        if (g_debug_doors)
+-            Msg("door[%s] restores its state to %s", m_object.cName().c_str(),
+-                m_target_state == door_state_open ? "open" : "closed");
+-#endif // #ifdef DEBUG
+-        //		if ( !xr_strcmp( "sim_default_duty_28212", initiator->get_name()) ) {
+-        //			int i=0; (void)i;
+-        //		}
+-        change_state(initiator); //Alundaio: Pass the initiator! We need to know who is trying to open door!
+-    }
+-    else
+-        VERIFY(m_previous_state == stop_state);
++    m_target_state = m_state;
+ }
+ 
+ void door::change_state(actor* const initiator, doors::door_state const state)
+@@ -296,12 +300,7 @@ void door::on_change_state(door_state const state)
+     m_state = state;
+ 
+     if (m_initiators.empty())
+-    {
+         m_previous_state = state;
+-        return;
+-    }
+-
+-    change_state(nullptr); //Alundaio: NULL - no need to know who
+ }
+ 
+ #ifdef DEBUG
+diff --git a/src/xrGame/doors_manager.cpp b/src/xrGame/doors_manager.cpp
+index 411c1c7..caadf73 100644
+--- a/src/xrGame/doors_manager.cpp
++++ b/src/xrGame/doors_manager.cpp
+@@ -9,6 +9,7 @@
+ #include "GameObject.h"
+ #include "doors_door.h"
+ #include "doors_actor.h"
++#include "PhysicObject.h"
+ 
+ using doors::actor;
+ using doors::manager;
+@@ -44,6 +45,9 @@ manager::~manager() { VERIFY2(m_doors.empty(), make_string("there are %d still r
+ //
+ door* manager::register_door(CPhysicObject& object)
+ {
++    Fvector closed_vec, open_vec;
++    if (!object.get_door_vectors(closed_vec, open_vec))
++        return nullptr;
+     door* const result = xr_new<door>(&object);
+     // if ( !xr_strcmp(result->get_name(),"shkaf_work_01_door_0000") ) {
+     //	Msg					( "registering door[\"shkaf_work_01_door_0000\"][%f][%f][%f]", VPUSH(result->position()) );
 diff --git a/src/xrGame/enemy_manager.cpp b/src/xrGame/enemy_manager.cpp
 index d656cc2..6f5778a 100644
 --- a/src/xrGame/enemy_manager.cpp
@@ -7030,7 +8623,7 @@ index d656cc2..6f5778a 100644
          NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::StalkerEnemyInertedUpdate);
          inherited::update();
 diff --git a/src/xrGame/entity_alive.cpp b/src/xrGame/entity_alive.cpp
-index 8d7899c..b55dabc 100644
+index 8d7899c..3911625 100644
 --- a/src/xrGame/entity_alive.cpp
 +++ b/src/xrGame/entity_alive.cpp
 @@ -300,6 +300,13 @@ void CEntityAlive::shedule_Update(u32 dt)
@@ -7047,6 +8640,15 @@ index 8d7899c..b55dabc 100644
  }
  
  bool CEntityAlive::net_Spawn(CSE_Abstract* DC)
+@@ -466,7 +473,7 @@ void CEntityAlive::BloodyWallmarks(float P, const Fvector& dir, s16 element, con
+     IKinematics* V = smart_cast<IKinematics*>(Visual());
+ 
+     Fvector start_pos = position_in_object_space;
+-    if (V)
++    if (V && element >= 0 && static_cast<u32>(element) < V->LL_BoneCount())
+     {
+         Fmatrix& m_bone = (V->LL_GetBoneInstance(u16(element))).mTransform;
+         m_bone.transform_tiny(start_pos);
 diff --git a/src/xrGame/level_changer.cpp b/src/xrGame/level_changer.cpp
 index a9f6e4a..9f912ee 100644
 --- a/src/xrGame/level_changer.cpp
@@ -7109,7 +8711,7 @@ index ece745b..0aaa4e7 100644
      // set up and the caller does not build the path (50y, plans/optimization_mt/50y-invalid-dest-level-vertex.md)
      IC bool setup(
 diff --git a/src/xrGame/level_script.cpp b/src/xrGame/level_script.cpp
-index 5a0494a..35df1fa 100644
+index 5a0494a..a8a5019 100644
 --- a/src/xrGame/level_script.cpp
 +++ b/src/xrGame/level_script.cpp
 @@ -41,6 +41,9 @@
@@ -7122,7 +8724,25 @@ index 5a0494a..35df1fa 100644
  #include "xrNetServer/NET_Messages.h"
  
  LPCSTR command_line() { return Core.Params; }
-@@ -212,6 +215,16 @@ u32 vertex_in_direction(u32 level_vertex_id, Fvector direction, float max_distan
+@@ -181,6 +184,8 @@ void change_game_time(u32 days, u32 hours, u32 mins)
+ 
+ float high_cover_in_direction(u32 level_vertex_id, const Fvector& direction)
+ {
++    if (!ai().level_graph().valid_vertex_id(level_vertex_id))
++        return 0.f;
+     float y, p;
+     direction.getHP(y, p);
+     return (ai().level_graph().high_cover_in_direction(y, level_vertex_id));
+@@ -188,6 +193,8 @@ float high_cover_in_direction(u32 level_vertex_id, const Fvector& direction)
+ 
+ float low_cover_in_direction(u32 level_vertex_id, const Fvector& direction)
+ {
++    if (!ai().level_graph().valid_vertex_id(level_vertex_id))
++        return 0.f;
+     float y, p;
+     direction.getHP(y, p);
+     return (ai().level_graph().low_cover_in_direction(y, level_vertex_id));
+@@ -212,6 +219,16 @@ u32 vertex_in_direction(u32 level_vertex_id, Fvector direction, float max_distan
      return (ai().level_graph().valid_vertex_id(result) ? result : level_vertex_id);
  }
  
@@ -7139,7 +8759,7 @@ index 5a0494a..35df1fa 100644
  Fvector vertex_position(u32 level_vertex_id)
  {
      if (!ai().level_graph().valid_vertex_id(level_vertex_id))
-@@ -735,6 +748,111 @@ u32 g_get_target_element()
+@@ -735,6 +752,111 @@ u32 g_get_target_element()
  	return 0;
  }
  
@@ -7251,7 +8871,7 @@ index 5a0494a..35df1fa 100644
  u8 get_active_cam()
  {
      CActor* actor = smart_cast<CActor*>(Level().CurrentViewEntity());
-@@ -854,6 +972,9 @@ void CLevel::script_register(lua_State* luaState)
+@@ -854,6 +976,9 @@ void CLevel::script_register(lua_State* luaState)
          def("get_target_obj", &g_get_target_obj),
          def("get_target_dist", &g_get_target_dist),
          def("get_target_element", &g_get_target_element), // Can get bone cursor is targeting
@@ -7261,7 +8881,7 @@ index 5a0494a..35df1fa 100644
          def("get_actor_body_state", +[]() -> u32
          {
              if (!g_actor)
-@@ -932,6 +1053,8 @@ void CLevel::script_register(lua_State* luaState)
+@@ -932,6 +1057,8 @@ void CLevel::script_register(lua_State* luaState)
          def("high_cover_in_direction", high_cover_in_direction),
          def("low_cover_in_direction", low_cover_in_direction),
          def("vertex_in_direction", vertex_in_direction),
@@ -8830,6 +10450,18 @@ index da35428..f9687e9 100644
      add_condition(action, id, eWorldPropertyHidden, false);
      add_condition(action, id, eWorldPropertySwitch2, true);
      add_condition(action, id, eWorldPropertyReady2, true);
+diff --git a/src/xrGame/quadtree.h b/src/xrGame/quadtree.h
+index 95c4ead..2c729c0 100644
+--- a/src/xrGame/quadtree.h
++++ b/src/xrGame/quadtree.h
+@@ -64,6 +64,7 @@ public:
+         void clear()
+         {
+             m_blocks.clear();
++            m_free = nullptr;
+         }
+ 
+         void remove(T*& node)
 diff --git a/src/xrGame/refreshable_obstacles_query_inline.h b/src/xrGame/refreshable_obstacles_query_inline.h
 index 8dbe36a..ced6365 100644
 --- a/src/xrGame/refreshable_obstacles_query_inline.h
@@ -8843,6 +10475,54 @@ index 8dbe36a..ced6365 100644
          return (m_update_objects_radius);
  
      m_last_update_time = Device.dwTimeGlobal;
+diff --git a/src/xrGame/script_game_object.cpp b/src/xrGame/script_game_object.cpp
+index d0e52a9..49192ea 100644
+--- a/src/xrGame/script_game_object.cpp
++++ b/src/xrGame/script_game_object.cpp
+@@ -310,13 +310,24 @@ u32 CScriptGameObject::get_current_patrol_point_index()
+ 
+ Fvector CScriptGameObject::bone_position(LPCSTR bone_name) const
+ {
++    IKinematics* kinematics = smart_cast<IKinematics*>(object().Visual());
++    if (!kinematics)
++        return (object().Position());
++
+     u16 bone_id;
+-    if (xr_strlen(bone_name))
+-        bone_id = smart_cast<IKinematics*>(object().Visual())->LL_BoneID(bone_name);
++    if (bone_name && xr_strlen(bone_name))
++        bone_id = kinematics->LL_BoneID(bone_name);
+     else
+-        bone_id = smart_cast<IKinematics*>(object().Visual())->LL_GetBoneRoot();
++        bone_id = kinematics->LL_GetBoneRoot();
++
++    const u32 bone_count = kinematics->LL_BoneCount();
++    if (bone_id == BI_NONE || static_cast<u32>(bone_id) >= bone_count)
++    {
++        bone_id = kinematics->LL_GetBoneRoot();
++        if (bone_id == BI_NONE || static_cast<u32>(bone_id) >= bone_count)
++            return (object().Position());
++    }
+ 
+-    IKinematics* kinematics = smart_cast<IKinematics*>(object().Visual());
+     // Early kick of the bones prepass (Level.cpp): Lua of the UI / the actor binder may run
+     // while a worker computes this model - read the matrix under its bone lock then (waits for that model only; declined
+     // in a blend callback, as before). Otherwise unchanged.
+@@ -631,6 +642,14 @@ u32 CScriptGameObject::vertex_in_direction(u32 level_vertex_id, Fvector directio
+         return (u32(-1));
+     }
+ 
++    if (!ai().level_graph().valid_vertex_id(level_vertex_id))
++    {
++#ifndef MASTER_GOLD
++        Msg("! CCustomMonster::vertex_in_direction: invalid level_vertex_id=%u", level_vertex_id);
++#endif
++        return (u32(-1));
++    }
++
+     if (!monster->movement().restrictions().accessible(level_vertex_id))
+     {
+         GEnv.ScriptEngine->script_log(
 diff --git a/src/xrGame/script_game_object.h b/src/xrGame/script_game_object.h
 index 0e692e4..24fdc27 100644
 --- a/src/xrGame/script_game_object.h
@@ -8902,6 +10582,83 @@ index 7ec4200..18e07c3 100644
      clamp(hp, -0.01f, 1.0f);
      obj->SetfHealth(hp);
  }
+diff --git a/src/xrGame/script_game_object_inventory_owner.cpp b/src/xrGame/script_game_object_inventory_owner.cpp
+index bdfadac..6022085 100644
+--- a/src/xrGame/script_game_object_inventory_owner.cpp
++++ b/src/xrGame/script_game_object_inventory_owner.cpp
+@@ -1775,14 +1775,19 @@ bool CScriptGameObject::death_sound_enabled() const
+ 
+ void CScriptGameObject::register_door()
+ {
+-    VERIFY2(!m_door, make_string("object %s has been registered as a door already", m_game_object->cName().c_str()));
+-    m_door = ai().doors().register_door(*smart_cast<CPhysicObject*>(m_game_object));
++    if (m_door)
++        return;
++    CPhysicObject* const phys = smart_cast<CPhysicObject*>(m_game_object);
++    if (!phys)
++        return;
++    m_door = ai().doors().register_door(*phys);
+     //	Msg									( "registering door 0x%-08x", m_door );
+ }
+ 
+ void CScriptGameObject::unregister_door()
+ {
+-    VERIFY2(m_door, make_string("object %s is not a door", m_game_object->cName().c_str()));
++    if (!m_door)
++        return;
+     //	Msg									( "UNregistering door 0x%-08x", m_door );
+     ai().doors().unregister_door(m_door);
+     m_door = 0;
+@@ -1790,37 +1795,43 @@ void CScriptGameObject::unregister_door()
+ 
+ void CScriptGameObject::on_door_is_open()
+ {
+-    VERIFY2(m_door, make_string("object %s hasn't been registered as a door already", m_game_object->cName().c_str()));
++    if (!m_door)
++        return;
+     ai().doors().on_door_is_open(m_door);
+ }
+ 
+ void CScriptGameObject::on_door_is_closed()
+ {
+-    VERIFY2(m_door, make_string("object %s hasn't been registered as a door already", m_game_object->cName().c_str()));
++    if (!m_door)
++        return;
+     ai().doors().on_door_is_closed(m_door);
+ }
+ 
+ bool CScriptGameObject::is_door_locked_for_npc() const
+ {
+-    VERIFY2(m_door, make_string("object %s hasn't been registered as a door already", m_game_object->cName().c_str()));
++    if (!m_door)
++        return false;
+     return ai().doors().is_door_locked(m_door);
+ }
+ 
+ void CScriptGameObject::lock_door_for_npc()
+ {
+-    VERIFY2(m_door, make_string("object %s hasn't been registered as a door already", m_game_object->cName().c_str()));
++    if (!m_door)
++        return;
+     ai().doors().lock_door(m_door);
+ }
+ 
+ void CScriptGameObject::unlock_door_for_npc()
+ {
+-    VERIFY2(m_door, make_string("object %s hasn't been registered as a door already", m_game_object->cName().c_str()));
++    if (!m_door)
++        return;
+     ai().doors().unlock_door(m_door);
+ }
+ 
+ bool CScriptGameObject::is_door_blocked_by_npc() const
+ {
+-    VERIFY2(m_door, make_string("object %s hasn't been registered as a door already", m_game_object->cName().c_str()));
++    if (!m_door)
++        return false;
+     return ai().doors().is_door_blocked(m_door);
+ }
+ 
 diff --git a/src/xrGame/script_game_object_script2.cpp b/src/xrGame/script_game_object_script2.cpp
 index db83537..11dd326 100644
 --- a/src/xrGame/script_game_object_script2.cpp
@@ -8994,8 +10751,29 @@ index 6506a0c..5797f66 100644
          time_delta);
  
  #ifdef DEBUG
+diff --git a/src/xrGame/smart_cover_action.cpp b/src/xrGame/smart_cover_action.cpp
+index 7423e4f..feacd36 100644
+--- a/src/xrGame/smart_cover_action.cpp
++++ b/src/xrGame/smart_cover_action.cpp
+@@ -57,7 +57,7 @@ void smart_cover::action::add_animation(LPCSTR type, luabind::object const& tabl
+     luabind::iterator it(table), end;
+     const size_t count = luabind_it_distance(it, end);
+     animations->reserve(count);
+-    while (it != end)
++    for (; it != end; ++it)
+     {
+         const luabind::object& string = *it;
+         if (luabind::type(string) != LUA_TSTRING)
+@@ -70,7 +70,6 @@ void smart_cover::action::add_animation(LPCSTR type, luabind::object const& tabl
+         VERIFY2(std::find(animations->begin(), animations->end(), animation) == animations->end(),
+             make_string("duplicated_animation found: %s", animation.c_str()));
+         animations->push_back(animation);
+-        ++it;
+     }
+ 
+     m_animations.emplace(type, animations);
 diff --git a/src/xrGame/smart_cover_animation_selector.cpp b/src/xrGame/smart_cover_animation_selector.cpp
-index b7ccad0..f4b696b 100644
+index b7ccad0..bffbfc3 100644
 --- a/src/xrGame/smart_cover_animation_selector.cpp
 +++ b/src/xrGame/smart_cover_animation_selector.cpp
 @@ -18,9 +18,41 @@
@@ -9040,7 +10818,7 @@ index b7ccad0..f4b696b 100644
  namespace smart_cover
  {
  animation_selector::animation_selector(CAI_Stalker* object)
-@@ -50,21 +82,64 @@ void animation_selector::initialize()
+@@ -50,21 +82,70 @@ void animation_selector::initialize()
      m_object->animation().update();
  
      m_first_time = true;
@@ -9079,7 +10857,13 @@ index b7ccad0..f4b696b 100644
 +    if (!cover || !loophole)
 +        return;
 +
-+    const pcstr profile = cover->get_description()->table_id().c_str();
++    const auto& description = cover->get_description();
++    if (!description)
++        return;
++
++    const pcstr profile = description->table_id().c_str();
++    if (!profile)
++        return;
 +    const bool left = xr_strcmp(profile, "gw_tactical_tree_left") == 0;
 +    if (!left && xr_strcmp(profile, "gw_tactical_tree_right") != 0)
 +        return;
@@ -9088,7 +10872,7 @@ index b7ccad0..f4b696b 100644
 +    anchor.rotation(cover->enter_direction(*loophole), Fvector().set(0.f, 1.f, 0.f));
 +    anchor.c = cover->fov_position(*loophole);
 +    const pcstr clip = animation.c_str();
-+    if (strstr(clip, "_attack_") && !strstr(clip, "_attack_in_"))
++    if (clip && strstr(clip, "_attack_") && !strstr(clip, "_attack_in_"))
 +    {
 +        // Last root key of loophole_4_attack_in_0 / loophole_5_attack_in_0.
 +        Fmatrix step;
@@ -9105,7 +10889,7 @@ index b7ccad0..f4b696b 100644
  MotionID animation_selector::select_animation(bool& animation_movement_controller)
  {
      animation_movement_controller = true;
-@@ -77,6 +152,7 @@ MotionID animation_selector::select_animation(bool& animation_movement_controlle
+@@ -77,6 +158,7 @@ MotionID animation_selector::select_animation(bool& animation_movement_controlle
              m_callback_called = false;
  
              m_previous_time = 0.f;
@@ -9113,7 +10897,7 @@ index b7ccad0..f4b696b 100644
              if (!m_planner->initialized())
              {
                  //				Msg				("%6d no planner update, planner is not initialized, exiting",
-@@ -99,6 +175,7 @@ MotionID animation_selector::select_animation(bool& animation_movement_controlle
+@@ -99,6 +181,7 @@ MotionID animation_selector::select_animation(bool& animation_movement_controlle
              return (m_object->animation().assign_global_animation(animation_movement_controller));
  
          current_operator()->select_animation(m_animation);
@@ -9121,7 +10905,7 @@ index b7ccad0..f4b696b 100644
  
          VERIFY(m_object->movement().current_params().cover());
          if (!m_object->movement().current_params().cover()->can_fire())
-@@ -138,6 +215,7 @@ MotionID animation_selector::select_animation(bool& animation_movement_controlle
+@@ -138,6 +221,7 @@ MotionID animation_selector::select_animation(bool& animation_movement_controlle
      {
          m_first_time = false;
          m_previous_time = 0.f;
@@ -9129,7 +10913,7 @@ index b7ccad0..f4b696b 100644
          current_operator()->on_no_mark();
          return (result);
      }
-@@ -146,6 +224,7 @@ MotionID animation_selector::select_animation(bool& animation_movement_controlle
+@@ -146,6 +230,7 @@ MotionID animation_selector::select_animation(bool& animation_movement_controlle
      if (!blend)
      {
          m_previous_time = 0.f;
@@ -9137,7 +10921,7 @@ index b7ccad0..f4b696b 100644
          current_operator()->on_no_mark();
          return (result);
      }
-@@ -155,27 +234,52 @@ MotionID animation_selector::select_animation(bool& animation_movement_controlle
+@@ -155,27 +240,52 @@ MotionID animation_selector::select_animation(bool& animation_movement_controlle
  
      typedef xr_vector<motion_marks> Marks;
      Marks const& marks = motion_def->marks;
@@ -9215,6 +10999,27 @@ index a661d40..3d4d186 100644
  
  public:
      animation_selector(CAI_Stalker* object);
+diff --git a/src/xrGame/smart_cover_description.cpp b/src/xrGame/smart_cover_description.cpp
+index d80b9e9..91f4c2d 100644
+--- a/src/xrGame/smart_cover_description.cpp
++++ b/src/xrGame/smart_cover_description.cpp
+@@ -101,7 +101,7 @@ void description::load_loopholes(shared_str const& table_id)
+     luabind::iterator it(loopholes), end;
+     const size_t count = luabind_it_distance(it, end);
+     m_loopholes.reserve(count);
+-    while (it != end)
++    for (; it != end; ++it)
+     {
+         const luabind::object& table = *it;
+         if (luabind::type(table) != LUA_TTABLE)
+@@ -115,7 +115,6 @@ void description::load_loopholes(shared_str const& table_id)
+             [=](smart_cover::loophole* const lh) { return loophole->id()._get() == lh->id()._get(); }));
+ 
+         m_loopholes.push_back(loophole);
+-        ++it;
+     }
+ 
+     VERIFY2(!m_loopholes.empty(), make_string("smart_cover [%s] doesn't have loopholes", m_table_id.c_str()));
 diff --git a/src/xrGame/smart_cover_loophole_planner_actions.cpp b/src/xrGame/smart_cover_loophole_planner_actions.cpp
 index f037929..d523255 100644
 --- a/src/xrGame/smart_cover_loophole_planner_actions.cpp
@@ -9359,6 +11164,23 @@ index 02aa128..971d35c 100644
      {
          xr_delete(temp);
          return nullptr;
+diff --git a/src/xrGame/stalker_animation_torso.cpp b/src/xrGame/stalker_animation_torso.cpp
+index 27d0b56..f38ff26 100644
+--- a/src/xrGame/stalker_animation_torso.cpp
++++ b/src/xrGame/stalker_animation_torso.cpp
+@@ -32,11 +32,7 @@ MotionID CStalkerAnimationManager::aim_animation(
+ 
+     if (animation[6].A.size() < 7)
+     {
+-		//Alundaio: No need for message as many npcs have special danger move and very few don't
+-#ifndef MASTER_GOLD
+-        Msg("! cannot find special danger animations for object with visual %s", object().cNameVisual().c_str());
+-#endif
+-		//-Alundaio
++        // Alundaio: No need for message as many npcs have special danger move and very few don't
+         return (animation[6].A[index]);
+     }
+ 
 diff --git a/src/xrGame/stalker_combat_action_base.cpp b/src/xrGame/stalker_combat_action_base.cpp
 index e0e9985..e7f3ecf 100644
 --- a/src/xrGame/stalker_combat_action_base.cpp
@@ -9921,7 +11743,7 @@ index 34cad3b..7f0fc3a 100644
          if (angle > BAD_PATH_ANGLE)
          {
 diff --git a/src/xrGame/stalker_movement_manager_obstacles.cpp b/src/xrGame/stalker_movement_manager_obstacles.cpp
-index f838cc5..a65f634 100644
+index f838cc5..ee85590 100644
 --- a/src/xrGame/stalker_movement_manager_obstacles.cpp
 +++ b/src/xrGame/stalker_movement_manager_obstacles.cpp
 @@ -25,7 +25,7 @@
@@ -9980,14 +11802,15 @@ index f838cc5..a65f634 100644
          if (distance >= safe_distance)
              return -1.f;
  
-@@ -299,8 +305,12 @@ float stalker_movement_manager_obstacles::is_going_through(
+@@ -299,8 +305,13 @@ float stalker_movement_manager_obstacles::is_going_through(
      detail_path_type::const_iterator e = detail().path().end();
      for (; i != e; ++i)
      {
 -        float const distance = get_distance((*(i - 1)).position, (*i).position, start_position, stop_position, .35f);
 -        min_distance = distance > -1.f ? std::min(min_distance, distance) : min_distance;
 +        float const seg_y = 0.5f * ((*(i - 1)).position.y + (*i).position.y);
-+        if (_abs(seg_y - start_position.y) <= 2.2f)
++        float const dy = seg_y - start_position.y;
++        if (dy >= -3.1f && dy <= 1.8f)
 +        {
 +            float const distance = get_distance((*(i - 1)).position, (*i).position, start_position, stop_position, .35f);
 +            min_distance = distance > -1.f ? std::min(min_distance, distance) : min_distance;
@@ -10375,6 +12198,20 @@ index 7c3d818..14a3917 100644
  
      m_current_iteration.swap(object().get_moving_object()->static_query());
  }
+diff --git a/src/xrGame/ui/UIActorMenuInventory.cpp b/src/xrGame/ui/UIActorMenuInventory.cpp
+index c142777..957cbb1 100644
+--- a/src/xrGame/ui/UIActorMenuInventory.cpp
++++ b/src/xrGame/ui/UIActorMenuInventory.cpp
+@@ -323,9 +323,6 @@ void CUIActorMenu::OnInventoryAction(PIItem pItem, u16 action_type)
+ 
+         CUIDragDropListEx* lst_to_add = nullptr;
+         SInvItemPlace pl = pItem->m_ItemCurrPlace;
+-#ifndef MASTER_GOLD
+-        Msg("item place [%d]", pl);
+-#endif // #ifndef MASTER_GOLD
+ 
+         if (pl.type == eItemPlaceSlot)
+             lst_to_add = GetSlotList(pl.slot_id);
 diff --git a/src/xrGame/ui/UIMap.cpp b/src/xrGame/ui/UIMap.cpp
 index d5f10e5..4398d81 100644
 --- a/src/xrGame/ui/UIMap.cpp
@@ -10717,7 +12554,7 @@ index 18e0d54..d098ba6 100644
  #include "ui/ServerList.h"
  
 diff --git a/src/xrGame/visual_memory_manager.cpp b/src/xrGame/visual_memory_manager.cpp
-index 2f6a1c3..3476fba 100644
+index 2f6a1c3..1b53b08 100644
 --- a/src/xrGame/visual_memory_manager.cpp
 +++ b/src/xrGame/visual_memory_manager.cpp
 @@ -414,7 +414,7 @@ float CVisualMemoryManager::get_visible_value(const CGameObject* game_object,
@@ -10729,6 +12566,18 @@ index 2f6a1c3..3476fba 100644
          return (current_state().m_visibility_threshold);
  
      if (npc_perf_visible_value_native)
+@@ -693,9 +693,9 @@ float CVisualMemoryManager::feel_vision_mtl_transp(IGameObject* O, u32 element)
+     if (O)
+     {
+         IKinematics* V = smart_cast<IKinematics*>(O->Visual());
+-        if (0 != V)
++        if (0 != V && element < V->LL_BoneCount())
+         {
+-            CBoneData& B = V->LL_GetData((u16)element);
++            CBoneData& B = V->LL_GetData(static_cast<u16>(element));
+             vis = GMLib.GetMaterialByIdx(B.game_mtl_idx)->fVisTransparencyFactor;
+         }
+     }
 diff --git a/src/xrGame/xrServer_process_event_reject.cpp b/src/xrGame/xrServer_process_event_reject.cpp
 index 3e0839a..ac2397f 100644
 --- a/src/xrGame/xrServer_process_event_reject.cpp
@@ -11047,6 +12896,19 @@ index c362b5e..b898480 100644
  
      luaopen_xrluafix(lua());
  
+diff --git a/src/xrScriptEngine/script_engine.hpp b/src/xrScriptEngine/script_engine.hpp
+index 9cb48db..d924f74 100644
+--- a/src/xrScriptEngine/script_engine.hpp
++++ b/src/xrScriptEngine/script_engine.hpp
+@@ -180,7 +180,7 @@ public:
+             Log(logHeader, log);
+             m_output.w(luaLogHeader, xr_strlen(luaLogHeader));
+             m_output.w(log, xr_strlen(log));
+-            m_output.w("\r\n", sizeof("\r\n"));
++            m_output.w("\r\n", 2);
+         // }
+ 
+         if (strstr(Core.Params, "-prtStk") && message == LuaMessageType::Error && !logReenterability)
 diff --git a/src/xrServerEntities/xrServer_Objects_ALife_Monsters.h b/src/xrServerEntities/xrServer_Objects_ALife_Monsters.h
 index afcf5a3..70ce8df 100644
 --- a/src/xrServerEntities/xrServer_Objects_ALife_Monsters.h
@@ -11079,6 +12941,164 @@ index 6413f43..0d2efed 100644
  bool CSE_SmartCover::can_switch_online() const /* noexcept */ { return true; }
  bool CSE_SmartCover::can_switch_offline() const /* noexcept */ { return false; }
  bool CSE_SmartCover::interactive() const /* noexcept */ { return false; }
+diff --git a/src/xrSound/SoundRender_Core.cpp b/src/xrSound/SoundRender_Core.cpp
+index b30bb8a..c93be64 100644
+--- a/src/xrSound/SoundRender_Core.cpp
++++ b/src/xrSound/SoundRender_Core.cpp
+@@ -79,6 +79,7 @@ void CSoundRender_Core::_clear()
+         xr_delete(kv.second);
+     }
+     s_sources.clear();
++    s_missing_sources.clear();
+ }
+ 
+ ISoundScene* CSoundRender_Core::create_scene()
+@@ -90,6 +91,9 @@ void CSoundRender_Core::destroy_scene(ISoundScene*& sound_scene)
+ {
+     m_scenes.erase(std::remove(m_scenes.begin(), m_scenes.end(), sound_scene), m_scenes.end());
+     xr_delete(sound_scene);
++    // A level transition changes $level$; clear cached negative lookups so level-local sounds on the next level resolve.
++    ScopeLock scope(&s_sources_lock);
++    s_missing_sources.clear();
+ }
+ 
+ void CSoundRender_Core::stop_emitters()
+@@ -110,6 +114,10 @@ int CSoundRender_Core::pause_emitters(bool pauseState)
+ 
+ void CSoundRender_Core::_restart()
+ {
++    {
++        ScopeLock scope(&s_sources_lock);
++        s_missing_sources.clear();
++    }
+     env_apply();
+ }
+ 
+@@ -280,6 +288,7 @@ void CSoundRender_Core::refresh_sources()
+     // 50j-slow-disk-async-sound.md: no deferred source is read in the background meanwhile; the pending ones are read
+     // below with the others
+     prefetch_shutdown();
++    s_missing_sources.clear();
+     for (const auto& kv : s_sources)
+     {
+         CSoundRender_Source* s = kv.second;
+diff --git a/src/xrSound/SoundRender_Core.h b/src/xrSound/SoundRender_Core.h
+index 69c4161..f8e8456 100644
+--- a/src/xrSound/SoundRender_Core.h
++++ b/src/xrSound/SoundRender_Core.h
+@@ -4,6 +4,7 @@
+ 
+ #include <atomic>
+ #include <thread>
++#include <unordered_set>
+ 
+ #include "SoundRender.h"
+ #include "SoundRender_Environment.h"
+@@ -84,6 +85,9 @@ protected:
+ 
+     Lock s_sources_lock;
+     xr_unordered_map<xr_string, CSoundRender_Source*> s_sources;
++    // Negative cache for missing/unreadable sound IDs (protected by s_sources_lock). Cleared on
++    // _clear(), _restart(), refresh_sources(), and level scene teardown (destroy_scene).
++    std::unordered_set<xr_string> s_missing_sources;
+ 
+     // 34-sound-cold-load.md (always on since 2026-10-18, see plan 41): the queue and the thread of the sound prefetch,
+     // SoundRender_Core_SourceManager.cpp. Created in the constructor, the thread on the first folder.
+diff --git a/src/xrSound/SoundRender_Core_SourceManager.cpp b/src/xrSound/SoundRender_Core_SourceManager.cpp
+index 3e30a83..c8add24 100644
+--- a/src/xrSound/SoundRender_Core_SourceManager.cpp
++++ b/src/xrSound/SoundRender_Core_SourceManager.cpp
+@@ -166,12 +166,15 @@ CSoundRender_Source* CSoundRender_Core::i_create_source(pcstr name, bool deferre
+     if (strext(id))
+         * strext(id) = 0;
+ 
++    const xr_string key(id);
+     CSoundRender_Source* found = nullptr;
+     {
+         ScopeLock scope(&s_sources_lock);
+-        const auto it = s_sources.find(id);
++        const auto it = s_sources.find(key);
+         if (it != s_sources.end())
+             found = it->second;
++        else if (s_missing_sources.find(key) != s_missing_sources.end())
++            return nullptr;
+     }
+     if (found)
+     {
+@@ -202,10 +205,11 @@ CSoundRender_Source* CSoundRender_Core::i_create_source(pcstr name, bool deferre
+         prefetch_after_cold_load(source); // 34-sound-cold-load.md: counters, read its folder ahead
+ 
+         ScopeLock scope(&s_sources_lock);
++        s_missing_sources.erase(key);
+         // Two threads may load the same id at once (main and the Game thread): the first one in keeps its source, a
+         // later copy is freed with `source` (its PCM budget given back) instead of being returned unregistered and
+         // leaked.
+-        const auto [it, inserted] = s_sources.try_emplace(id, nullptr);
++        const auto [it, inserted] = s_sources.try_emplace(key, nullptr);
+         if (inserted)
+             it->second = xr_new<CSoundRender_Source>(std::move(source));
+         else
+@@ -213,6 +217,11 @@ CSoundRender_Source* CSoundRender_Core::i_create_source(pcstr name, bool deferre
+         return it->second;
+     }
+ 
++    {
++        ScopeLock scope(&s_sources_lock);
++        if (s_sources.find(key) == s_sources.end())
++            s_missing_sources.insert(key);
++    }
+     return nullptr;
+ }
+ 
+@@ -235,13 +244,21 @@ CSoundRender_Source* CSoundRender_Core::i_create_deferred_source(pcstr id)
+     if (!source->prepare_deferred(id))
+     {
+         xr_delete(source);
++        {
++            ScopeLock scope(&s_sources_lock);
++            const xr_string key(id);
++            if (s_sources.find(key) == s_sources.end())
++                s_missing_sources.insert(key);
++        }
+         return nullptr; // no such file, as a load
+     }
+ 
+     CSoundRender_Source* result;
+     {
+         ScopeLock scope(&s_sources_lock);
+-        const auto [it, inserted] = s_sources.try_emplace(id, source);
++        const xr_string key(id);
++        s_missing_sources.erase(key);
++        const auto [it, inserted] = s_sources.try_emplace(key, source);
+         result = it->second;
+         // Queued under s_sources_lock: _clear and refresh_sources stop the thread under it, so the thread never gets a
+         // source they free or reload
+diff --git a/src/xrSound/SoundRender_Source.cpp b/src/xrSound/SoundRender_Source.cpp
+index 02d867d..ed1c091 100644
+--- a/src/xrSound/SoundRender_Source.cpp
++++ b/src/xrSound/SoundRender_Source.cpp
+@@ -551,17 +551,19 @@ bool CSoundRender_Source::resolve_path(pcstr name, string_path& fn)
+     if (!FS.exist("$level$", fn))
+         FS.update_path(fn, "$game_sounds$", fn);
+ 
++    bool exists = FS.exist(fn);
+ #ifndef MASTER_GOLD
+-    if (!FS.exist(fn))
++    if (!exists)
+     {
+         Msg("~ %s: Can't find sound '%s'", __FUNCTION__, name);
+ #   ifdef _EDITOR
+         FS.update_path(fn, "$game_sounds$", "$no_sound.ogg");
++        exists = FS.exist(fn);
+ #   endif
+     }
+ #endif
+ 
+-    return FS.exist(fn);
++    return exists;
+ }
+ 
+ // plans/optimization_mt/50j-slow-disk-async-sound.md. The source is not in s_sources yet: the thread that inserts it
 diff --git a/src/xr_3da/entry_point.cpp b/src/xr_3da/entry_point.cpp
 index 3c98142..dbd4d5b 100644
 --- a/src/xr_3da/entry_point.cpp
@@ -11100,3 +13120,32 @@ index 3c98142..dbd4d5b 100644
      return result;
  }
  #endif
+diff --git a/src/xray_build.props b/src/xray_build.props
+index 9e00e78..7f5820e 100644
+--- a/src/xray_build.props
++++ b/src/xray_build.props
+@@ -78,7 +78,7 @@
+ 
+   <ItemDefinitionGroup Condition="$(Configuration.Contains('Release'))">
+     <ClCompile>
+-      <PreprocessorDefinitions>NDEBUG;XR_PERF_METRICS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
++      <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+       <WholeProgramOptimization>true</WholeProgramOptimization>
+       <Optimization>MaxSpeed</Optimization>
+       <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
+@@ -127,11 +127,11 @@
+     <LinkIncremental>true</LinkIncremental>
+   </PropertyGroup>
+ 
+-  <!-- Tracy in Release only: "Release Master Gold" contains "Release" too, and the shipped build must not carry
+-       the profiler (it listens on a port while the game runs) -->
+-  <ItemDefinitionGroup Condition="$(Configuration.Contains('Release')) and !$(Configuration.Contains('Master Gold'))">
++  <!-- Release-only metrics: "Release Master Gold" contains "Release" too, so match exact Configuration == 'Release'
++       and keep Release Master Gold free of XR_PERF_METRICS. Runtime default is off (g_perf_metrics = 0). -->
++  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
+     <ClCompile>
+-      <PreprocessorDefinitions>%(PreprocessorDefinitions)</PreprocessorDefinitions>
++      <PreprocessorDefinitions>XR_PERF_METRICS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+     </ClCompile>
+   </ItemDefinitionGroup>
+ 

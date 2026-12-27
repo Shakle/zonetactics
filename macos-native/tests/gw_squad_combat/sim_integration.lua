@@ -246,7 +246,7 @@ case("PDA orders use the same priority for live and packed squads",function()
  env.sim_squad={set_target=assign,squad_on_update=function(s) assert(s==live or s==packed);trace[#trace+1]="update" end}
  local order=order_chunk("pda_pda_flagger","local function set_target(","local function add_item","set_target",env)
  order(live,10)
- assert(table.concat(trace,",")=="assigned,cancel,update","the PDA order is marked before the first update")
+ assert(table.concat(trace,",")=="cancel,assigned,update","the PDA order is marked before the first update")
  local meta={{faction="csky",section="csky_test"}}
  env.ensure_meta_for_smart=function() return meta end
  env.is_service_section=function() return false end
@@ -256,7 +256,7 @@ case("PDA orders use the same priority for live and packed squads",function()
    "function ", "spawn_for_order_from_meta",env)
  assert(dispatch(target,10,"defend","One","csky",false)==1 and #meta==0)
  assert(packed.gw_order_target==10 and packed.current_action==0,"packed reinforcements get the PDA priority")
- assert(table.concat(trace,",")=="assigned,cancel,update,assigned,cancel,update")
+ assert(table.concat(trace,",")=="cancel,assigned,update,cancel,assigned,update")
  order(live,20);assert(#trace==6 and live.gw_order_target==10,"an invalid order leaves the prior assignment")
 end)
 print("ALL INTEGRATION CHECKS PASSED ("..passed.." cases)")

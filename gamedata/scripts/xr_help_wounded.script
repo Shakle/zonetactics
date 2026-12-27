@@ -798,6 +798,10 @@ function evaluator_wounded_exist:evaluate()
     if self.a.selected_id then cancel_help(npc, self.a, false) end
     return false
   end
+  if type(npc.is_talking) == "function" and npc:is_talking() then
+    if self.a.selected_id then cancel_help(npc, self.a, false) end
+    return false
+  end
   if not self.a.selected_id then
     local lad_fn = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now
     if lad_fn and lad_fn(npc) ~= nil then
@@ -1099,6 +1103,9 @@ function configure_actions(npc, ini, scheme, section, stype, temp)
 
   temp.action:add_precondition(wp(xr_evaluators_id.sidor_wounded_base, false))
   temp.action:add_precondition(wp(xr_evaluators_id.wounded_exist, true))
+  if xr_evaluators_id and xr_evaluators_id.stohe_meet_base ~= nil then
+    temp.action:add_precondition(wp(xr_evaluators_id.stohe_meet_base + 1, false))
+  end
 
   local manager = npc:motivation_action_manager()
   local action

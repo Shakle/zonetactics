@@ -1255,7 +1255,7 @@ local function make_e2e_offline_harness()
     local id = next_id
     lvl = lvl or 1
     local s = {
-      id = id, is_smart = true, _name = name, owning_faction = faction or "none",
+      id = id, is_smart = true, b_registred = true, smart_alife_task = {}, _name = name, owning_faction = faction or "none",
       position = make_vec(x or 0, 0, z or 0),
       m_game_vertex_id = lvl * 100 + 1,
       is_on_actor_level = (lvl == actor_lvl),
@@ -1505,30 +1505,34 @@ case("R28_6_e2e_offline_create_wake_scanner_combat_register", function()
     return n
   end
 
-  -- Tick 1 at t=70000: budgets 8 active + 2 idle
+  -- Tick 1 at t=70000: smoothed Track B scanner budgets 2 active + 1 idle per 400ms tick
   H.set_time(70000)
   oc_scan_cb()
-  assert(count_scanned(active_sqs, 70000) == 8, "scanner must respect active budget of 8; got " .. count_scanned(active_sqs, 70000))
-  assert(count_scanned(idle_sqs, 70000) == 2, "scanner must respect idle budget of 2; got " .. count_scanned(idle_sqs, 70000))
+  assert(count_scanned(active_sqs, 70000) == 2, "scanner must respect active budget of 2; got " .. count_scanned(active_sqs, 70000))
+  assert(count_scanned(idle_sqs, 70000) == 1, "scanner must respect idle budget of 1; got " .. count_scanned(idle_sqs, 70000))
   assert(other_lvl_sq.gw_ocs_last_scan == nil, "scanner must not scan squads on other levels")
 
-  -- Throttled within 1500ms (t=71000) -> 0 scanned
-  H.set_time(71000)
+  -- Throttled within 400ms (t=70300) -> 0 scanned
+  H.set_time(70300)
   oc_scan_cb()
-  assert(count_scanned(active_sqs, 71000) == 0 and count_scanned(idle_sqs, 71000) == 0,
-    "scanner must throttle within 1500ms")
+  assert(count_scanned(active_sqs, 70300) == 0 and count_scanned(idle_sqs, 70300) == 0,
+    "scanner must throttle within 400ms")
 
-  -- Tick 2 at t=71500: round-robin advances to cover the remaining 4 active + 2 idle
-  H.set_time(71500)
-  oc_scan_cb()
+  -- Ticks 2..6 at 400ms cadence: round-robin advances to cover all 12 active + 4 idle squads
+  for step = 1, 5 do
+    H.set_time(70000 + step * 400)
+    oc_scan_cb()
+  end
   local all_active_covered, all_idle_covered = 0, 0
   for _, s in ipairs(active_sqs) do if s.gw_ocs_last_scan ~= nil then all_active_covered = all_active_covered + 1 end end
   for _, s in ipairs(idle_sqs) do if s.gw_ocs_last_scan ~= nil then all_idle_covered = all_idle_covered + 1 end end
-  assert(all_active_covered == 12, "round-robin must cover all 12 active squads across 2 ticks; got " .. all_active_covered)
-  assert(all_idle_covered == 4, "round-robin must cover all 4 idle squads across 2 ticks; got " .. all_idle_covered)
+  assert(all_active_covered == 12, "round-robin must cover all 12 active squads across 6 ticks; got " .. all_active_covered)
+  assert(all_idle_covered == 4, "round-robin must cover all 4 idle squads across 6 ticks; got " .. all_idle_covered)
 
   -- Ensure stale/wrong-level IDs get cleaned once cursor sweeps past them
-  H.set_time(73000); oc_scan_cb()
+  for step = 6, 10 do
+    H.set_time(70000 + step * 400); oc_scan_cb()
+  end
   assert(OC.squads_by_level[1][99999] == nil, "scanner must clean stale IDs from squads_by_level")
   assert(OC.squads_by_level[1][wrong_lvl_sq.id] == nil and OC.squads_by_level[2][wrong_lvl_sq.id] == true,
     "scanner must migrate wrong-level squad to its true level bucket")

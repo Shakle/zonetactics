@@ -551,12 +551,16 @@ local act = cenv.action_cover(sentry, "action_cover", st)
 act.object = sentry
 act:activate_scheme()
 print("goes to", pos_of(sentry.dest).x, pos_of(sentry.dest).z, "state", sentry.state)
-assert(sentry.state == "patrol" and sentry.dest)
+-- xr_cover runs ("rush") to posts >12m away and slows to "patrol" within <=8m
+assert((sentry.state == "rush" or sentry.state == "patrol") and sentry.dest)
 local want = (offset + 180) % 360
 local p = pos_of(sentry.dest)
 assert(adiff(deg_of(p.x, p.z), want) <= 45, "sector 2 of 2")
 act:execute()
-assert(sentry.state == "patrol", "still walking")
+assert(sentry.state == "rush" or sentry.state == "patrol", "still moving to post")
+sentry.pos = vec(p.x * 0.7, p.z * 0.7) -- within <=8m hysteresis -> slows to patrol
+act:execute()
+assert(sentry.state == "patrol", "slows to patrol within 8m of post")
 sentry.pos = pos_of(sentry.dest)
 act:execute()
 print("at the post:", sentry.state, "look", sentry.target and sentry.target.look_position and

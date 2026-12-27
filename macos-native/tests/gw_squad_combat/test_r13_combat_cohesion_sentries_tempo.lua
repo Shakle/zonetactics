@@ -239,27 +239,27 @@ case("2BC_update_squad_160m_join_and_task_ignores_mate_engaged", function(x)
   sq.commander_id = function() return men[1]:id() end
   sq.assigned_target_id = tid
   sq.gw_order_target, sq.gw_order_at = tid, F.time()
-  -- Front 2 engaged at z=145 against enemy at z=160; rear 2 lagging at z=30 (115m behind front, 130m from enemy <= 160m!)
+  -- Front 2 engaged at z=145 against enemy at z=160; rear 2 at z=90 (70m from enemy <= 75m R22 order_own_fight_sqr)
   men[1].pos = F.vec(x - 2, 145); men[1].can_see = true
   men[2].pos = F.vec(x + 2, 145); men[2].can_see = true
-  men[3].pos = F.vec(x - 2, 30); men[3].can_see = false
-  men[4].pos = F.vec(x + 2, 30); men[4].can_see = false
+  men[3].pos = F.vec(x - 2, 90); men[3].can_see = false
+  men[4].pos = F.vec(x + 2, 90); men[4].can_see = false
   local _, foes = F.enemies(x, 160, 1)
   F.engage({men[1], men[2]}, foes)
   men[3].enemy, men[4].enemy = nil, nil
   F.tick(men, 250)
   assert(M.get_role(men[3]:id()) ~= nil and M.get_role(men[4]:id()) ~= nil,
-    "lagging idle rear members 130m from target/enemy (>120m old cap, <=160m) must join fighters on tick 1")
+    "rear members inside R22 ordered_march own_fight cap (70m <= 75m) must join fighters on tick 1")
 
-  -- Even at 150m from enemy (135m behind front), reengage + next update_squad keeps them in the fight (no dead zone)
+  -- Non-ordered march within 100m (and <=55m from squadmates so not far_behind_sq) joins squad roles cleanly
   local tid_b = make_smart(x + 200, 160, "bandit", false, "coh_target_b")
   local sq_b, mb = F.squad("atk_coh_b", x + 200, 150, 4, 0)
   sq_b.commander_id = function() return mb[1]:id() end
   sq_b.assigned_target_id = tid_b
   mb[1].pos = F.vec(x + 198, 145); mb[1].can_see = true
-  mb[2].pos = F.vec(x + 202, 145); mb[2].can_see = true
-  mb[3].pos = F.vec(x + 198, 10); mb[3].can_see = false
-  mb[4].pos = F.vec(x + 202, 10); mb[4].can_see = false
+  mb[2].pos = F.vec(x + 202, 110); mb[2].can_see = true
+  mb[3].pos = F.vec(x + 198, 65); mb[3].can_see = false
+  mb[4].pos = F.vec(x + 202, 65); mb[4].can_see = false
   local _, foes_b = F.enemies(x + 200, 160, 1)
   F.engage({mb[1], mb[2]}, foes_b)
   mb[3].enemy, mb[4].enemy = nil, nil
@@ -268,7 +268,7 @@ case("2BC_update_squad_160m_join_and_task_ignores_mate_engaged", function(x)
   F.advance(2000)
   F.tick(mb, 250)
   assert(M.get_role(mb[3]:id()) ~= nil and M.get_role(mb[4]:id()) ~= nil,
-    "lagging rear members at 150m (<=160m) must enter squad roles without no_role dead zone")
+    "connected rear members at 95m (<=110m march cap, <=55m from mate) must enter squad roles without no_role dead zone")
 
   -- (2c) leader_ahead_disengage overridden when ANOTHER mate (men[2]) is actively engaging enemy within 100m
   local tid2 = make_smart(x + 500, 300, "bandit", false, "march_coh")

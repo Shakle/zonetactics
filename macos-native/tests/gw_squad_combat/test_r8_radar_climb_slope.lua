@@ -336,6 +336,7 @@ do
     game_object = { game_path = 1, level_path = 2 },
     clsid = { smart_terrain = 1, online_offline_group_s = 2 },
     db = db_tbl,
+    IsStalker = function() return true end,
     IsWounded = function() return false end,
     IsSmart = function(o) return o and o.smart == true end,
     character_community = function() return "csky" end,
@@ -450,19 +451,19 @@ do
     local i = 0
     return function() i = i + 1; return list[i] end
   end
-  for step_i = 1, 10 do
-    T = T + 3000 -- 30s total (>20s LAG.slow_ms) while closing 5m each tick
+  for step_i = 1, 8 do
+    T = T + 3000 -- up to 21s elapsed from started (>20s LAG.slow_ms, <=25s regular cap_ms) while closing 5m each tick
     local z_now = step_i * 5
     sub_l.pos = make_vec(0, z_now * 0.48, z_now)
     local mode = mlag(sq_l, cmd_l, nil)
-    assert(mode == "walk", "march_lag regular march must extend patience past 20s while mate closes distance (step " .. step_i .. ", mode=" .. tostring(mode) .. ")")
+    assert(mode == "walk", "march_lag regular march must extend patience past 20s (up to 25s cap) while mate closes distance (step " .. step_i .. ", mode=" .. tostring(mode) .. ")")
   end
-  -- Hysteresis: closing to ~13m holds "walk"; closing to <=10m (z=102 -> 8.8m) releases to false
-  T = T + 2500
-  sub_l.pos = make_vec(0, 98 * 0.48, 98) -- ~13.3m 3D behind (between 10m and 16m)
+  -- Hysteresis: closing to ~13m holds "walk"; closing to <=10m (z=102 -> 8.8m) releases to false (T += 1500 clears 1000ms cache)
+  T = T + 1500
+  sub_l.pos = make_vec(0, 98 * 0.48, 98) -- ~13.3m 3D behind (between 10m and 16m, 22.5s <= 25s cap)
   assert(mlag(sq_l, cmd_l, nil) == "walk", "march_lag hysteresis must hold 'walk' at ~13m until <=10m")
-  T = T + 2500
-  sub_l.pos = make_vec(0, 102 * 0.48, 102) -- ~8.8m 3D behind (<=10m)
+  T = T + 1500
+  sub_l.pos = make_vec(0, 102 * 0.48, 102) -- ~8.8m 3D behind (<=10m, 24s <= 25s cap)
   assert(mlag(sq_l, cmd_l, nil) == false, "march_lag must release back to run (false) once all mates <=10m")
   -- Re-enter at 40m behind and stall sub_l: after >20s with 0 progress, must stop waiting (ignore_until)
   T = T + 2500
@@ -693,6 +694,7 @@ do
     game_object = { game_path = 1, level_path = 2, alifeMovementTypeMask = 3, alifeMovementTypeRandom = 4 },
     clsid = { smart_terrain = 1, online_offline_group_s = 2 },
     db = db_tbl,
+    IsStalker = function() return true end,
     IsWounded = function() return false end,
     IsSmart = function(o) return o and o.smart == true end,
     character_community = function() return "csky" end,

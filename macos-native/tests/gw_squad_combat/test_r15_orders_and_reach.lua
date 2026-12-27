@@ -554,9 +554,9 @@ case("4_sim_squad_set_target_reach_reset_and_order_before_update", function()
   local order_max = assert(find_upvalue(save_state_fn, "ORDER_MAX_MS"))
   assert(order_max == 600000, "ORDER_MAX_MS must remain 600000")
 
-  local smart_a = { id = 100, is_smart = true, owning_faction = "csky", position = make_vec(0, 0, 0),
+  local smart_a = { id = 100, is_smart = true, b_registred = true, smart_alife_task = {}, owning_faction = "csky", position = make_vec(0, 0, 0),
     arrive_dist = 50, name = function() return "smart_a" end, on_reach_target = function() end }
-  local smart_b = { id = 200, is_smart = true, owning_faction = "bandit", position = make_vec(300, 0, 0),
+  local smart_b = { id = 200, is_smart = true, b_registred = true, smart_alife_task = {}, owning_faction = "bandit", position = make_vec(300, 0, 0),
     arrive_dist = 50, name = function() return "smart_b" end, on_reach_target = function() end }
   objects[100], objects[200] = smart_a, smart_b
 

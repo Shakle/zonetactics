@@ -165,7 +165,6 @@ local function staged_section(ini, section)
   end
   assert(#random > 0, 'missing_staged_random_members:' .. section)
 
-  if faction == 'csky' then return faction, math.max(#fixed, 5), math.max(#fixed, 5) end
   local path = 'misc\\squad_descr\\custom\\' .. faction .. '.ltx'
   local custom = config_file_exists(path) and ini_file(path)
   local range = (custom and custom:r_string_ex(section, 'npc_in_squad')) or ini:r_string_ex(section, 'npc_in_squad') or '1,2'

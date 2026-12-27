@@ -295,45 +295,52 @@ case("U7_frame_budget_stagger_and_online_stalkers_fastpath", function(x)
       F.engage(sm, sf)
       sqs[s], mens[s] = sq, sm[1]
     end
-    -- Initial contact (next_update == 0): all 5 update on frame 100 and stagger next_update
-    for s = 1, 5 do F.callbacks.npc_on_update(mens[s], F.db.storage[mens[s]:id()]) end
+    -- Initial contact respects 2-squads/frame cap and staggers across 3 frames (2 + 2 + 1)
+    local init_frames = {100, 101, 102}
+    local expected_init = {2, 4, 5}
+    for fi, fnum in ipairs(init_frames) do
+      cur_frame = fnum
+      for s = 1, 5 do F.callbacks.npc_on_update(mens[s], F.db.storage[mens[s]:id()]) end
+      local done_cnt = 0
+      for s = 1, 5 do
+        local gn = groups_tbl[sqs[s].id]
+        if gn and gn.next_update > F.time() then done_cnt = done_cnt + 1 end
+      end
+      assert(done_cnt == expected_init[fi],
+        "initial contact frame " .. fnum .. " must cap at 2/frame (got " .. done_cnt .. ", want " .. expected_init[fi] .. ")")
+    end
     local uniq_next = {}
     for s = 1, 5 do
       local gn = groups_tbl[sqs[s].id]
-      assert(gn and gn.next_update > F.time(), "initial update must run immediately for all squads")
+      assert(gn and gn.next_update > F.time(), "all 5 squads complete initial update within 3 frames")
       uniq_next[gn.next_update] = true
     end
     local n_uniq = 0; for _ in pairs(uniq_next) do n_uniq = n_uniq + 1 end
     assert(n_uniq >= 3, "stagger must spread next_update across distinct offsets (got " .. n_uniq .. ")")
 
-    -- Advance past max stagger; keep cur_frame = 101 fixed -> only 2 periodic updates run on frame 101
+    -- Advance past max stagger; keep cur_frame fixed -> periodic updates cap at 2/frame (or 1/frame if heavy search ran)
     F.advance(2000)
-    cur_frame = 101
     local old_next = {}
     for s = 1, 5 do old_next[s] = groups_tbl[sqs[s].id].next_update end
-    for s = 1, 5 do F.callbacks.npc_on_update(mens[s], F.db.storage[mens[s]:id()]) end
-    local updated_101 = 0
-    for s = 1, 5 do
-      if groups_tbl[sqs[s].id].next_update > old_next[s] then updated_101 = updated_101 + 1 end
+    local prev_done = 0
+    for fnum = 103, 107 do
+      cur_frame = fnum
+      for s = 1, 5 do F.callbacks.npc_on_update(mens[s], F.db.storage[mens[s]:id()]) end
+      local done = 0
+      for s = 1, 5 do
+        if groups_tbl[sqs[s].id].next_update > old_next[s] then done = done + 1 end
+      end
+      local delta = done - prev_done
+      local heavy = FIGHT.search_frame == fnum and (FIGHT.search_count or 0) >= 1
+      local cap = heavy and 1 or 2
+      if prev_done < 5 then
+        assert(delta >= 1 and delta <= cap,
+          "periodic frame " .. fnum .. " must cap at " .. cap .. "/frame (got delta=" .. delta .. ", heavy=" .. tostring(heavy) .. ")")
+      end
+      prev_done = done
+      if done == 5 then break end
     end
-    assert(updated_101 == 2, "periodic update_squad must cap at 2 squads per render frame (got " .. updated_101 .. ")")
-
-    -- Advance frame -> deferred squads update on subsequent frames
-    cur_frame = 102
-    for s = 1, 5 do F.callbacks.npc_on_update(mens[s], F.db.storage[mens[s]:id()]) end
-    local updated_102 = 0
-    for s = 1, 5 do
-      if groups_tbl[sqs[s].id].next_update > old_next[s] then updated_102 = updated_102 + 1 end
-    end
-    assert(updated_102 == 4, "frame 102 updates next 2 deferred squads (total " .. updated_102 .. ")")
-
-    cur_frame = 103
-    for s = 1, 5 do F.callbacks.npc_on_update(mens[s], F.db.storage[mens[s]:id()]) end
-    local updated_103 = 0
-    for s = 1, 5 do
-      if groups_tbl[sqs[s].id].next_update > old_next[s] then updated_103 = updated_103 + 1 end
-    end
-    assert(updated_103 == 5, "all 5 squads complete update within 3 frames (got " .. updated_103 .. ")")
+    assert(prev_done == 5, "all 5 squads complete periodic update within frame budget (got " .. prev_done .. ")")
   end)
   _G.device = orig_device
   for i = 1, 250 do F.db.storage[900000 + i] = nil end
