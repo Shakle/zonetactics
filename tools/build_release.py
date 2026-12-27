@@ -49,6 +49,7 @@ def pack_zip(
     macos_bin: Path | None,
     win_bin_dir: Path | None,
     win_launcher_exe: Path | None = None,
+    macos_launcher_app: Path | None = None,
 ) -> tuple[str, int]:
     entries: list[tuple[str, Path, int]] = []  # (arcname, disk_path, unix_mode)
     files_sha256: dict[str, str] = {}
@@ -78,6 +79,13 @@ def pack_zip(
     # Engine binary payload
     if macos_bin is not None:
         add_addon_file("bin/xr_3da", macos_bin, 0o755)
+    if macos_launcher_app is not None:
+        app_name = macos_launcher_app.name
+        for p in sorted(macos_launcher_app.rglob("*")):
+            if p.is_file() and p.name != ".DS_Store":
+                mode = 0o755 if (p.stat().st_mode & 0o100) else 0o644
+                rel = f"{app_name}/" + p.relative_to(macos_launcher_app).as_posix()
+                add_addon_file(rel, p, mode)
     if win_bin_dir is not None:
         for p in sorted(win_bin_dir.rglob("*")):
             if p.is_file() and p.name != ".DS_Store":
@@ -162,6 +170,7 @@ def pack_zip(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build Global War Zone Tactics (ZT) release zips.")
     parser.add_argument("--macos-bin", type=Path, help="Path to compiled ARM64 xr_3da.")
+    parser.add_argument("--macos-launcher-app", type=Path, help="Path to compiled GWD Launcher Mac.app bundle.")
     parser.add_argument("--win-bin-dir", type=Path, help="Directory with compiled Windows x64 engine exe/dlls.")
     parser.add_argument("--win-launcher-exe", type=Path, help="Path to compiled Windows GUI stub Start-ZT.exe.")
     parser.add_argument("--gamedata-only", action="store_true", help="Build cross-platform gamedata-only zip.")
@@ -174,12 +183,24 @@ def main() -> int:
     base_manifest = json.loads((REPO_ROOT / "addon.json").read_text(encoding="utf-8"))
     version = base_manifest["version"]
 
+    if args.macos_launcher_app and not args.macos_launcher_app.is_dir():
+        raise FileNotFoundError(f"macOS launcher app not found: {args.macos_launcher_app}")
+
     built: list[tuple[str, str, int]] = []
     if args.macos_bin:
         if not args.macos_bin.is_file():
             raise FileNotFoundError(f"macOS binary not found: {args.macos_bin}")
         name = f"GW-ZT-{version}-macos-arm64.zip"
-        digest, size = pack_zip(DIST_DIR / name, base_manifest, "macos-arm64", True, args.macos_bin, None)
+        digest, size = pack_zip(
+            DIST_DIR / name,
+            base_manifest,
+            "macos-arm64",
+            True,
+            args.macos_bin,
+            None,
+            None,
+            args.macos_launcher_app,
+        )
         built.append((name, digest, size))
         print(f"BUILT {name} ({size} bytes) sha256={digest}")
 
