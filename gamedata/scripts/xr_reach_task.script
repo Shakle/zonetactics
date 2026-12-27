@@ -413,7 +413,7 @@ LAG.check_stall_detour = function(npc, st, squad, dest_vid, tg)
     st._stall_detour_vid, st._stall_detour_until, st._stall_detour_pos, st._stall_detour_at = nil, nil, nil, nil
     return false
   end
-  if game_object and game_object.game_path and IsStalker(npc) and type(npc.path_type) == "function" and
+  if game_object and game_object.game_path and (type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.path_type) == "function" and
       npc:path_type() == game_object.game_path then
     st._stall_detour_vid, st._stall_detour_until, st._stall_detour_pos, st._stall_detour_at = nil, nil, nil, nil
     return false
@@ -985,7 +985,7 @@ local function set_task_destination(npc, target, caller)
         uncrouch_until[gp_key] = gs
       end
       local on_game_path = game_object and game_object.game_path and
-        IsStalker(npc) and type(npc.path_type) == "function" and npc:path_type() == game_object.game_path
+        (type(IsStalker) ~= "function" or IsStalker(npc)) and type(npc.path_type) == "function" and npc:path_type() == game_object.game_path
       if path_failed and on_game_path and tg_dest >= (gs.gp_retry_until or 0) then
         gs.gp_fail_since = gs.gp_fail_since or tg_dest
         if tg_dest - gs.gp_fail_since >= 2000 then
@@ -1636,6 +1636,26 @@ function action_reach_task_location:finalize()
   action_base.finalize(self)
 end
 
+LAG.should_hold_for_talk = function(npc)
+  if not (npc and type(npc.is_talking) == "function" and npc:is_talking()) then
+    return false
+  end
+  if xr_conditions and type(xr_conditions.surge_started) == "function" and xr_conditions.surge_started() then
+    local is_svc = xr_combat_ignore and type(xr_combat_ignore.is_service_npc) == "function" and
+      xr_combat_ignore.is_service_npc(npc) or false
+    if not is_svc then
+      local sm = surge_manager and (surge_manager.SurgeManager or
+        (type(surge_manager.get_surge_manager) == "function" and surge_manager.get_surge_manager())) or nil
+      local in_cover = sm and type(sm.pos_in_cover) == "function" and type(npc.position) == "function" and
+        sm:pos_in_cover(npc:position()) == true or false
+      if not in_cover then
+        return false
+      end
+    end
+  end
+  return true
+end
+
 function action_reach_task_location:single_execute(se_obj)
   local npc = self.object
 
@@ -1646,7 +1666,7 @@ function action_reach_task_location:single_execute(se_obj)
   local smart =
     se_obj.m_smart_terrain_id and se_obj.m_smart_terrain_id ~= MAX_COUNT_ID_SIZE and
     alife_object(se_obj.m_smart_terrain_id)
-  if (smart == nil or npc:is_talking()) then
+  if (smart == nil or LAG.should_hold_for_talk(npc)) then
     npc:set_movement_type(move.stand)
     return
   end
@@ -1770,7 +1790,7 @@ function action_reach_task_location:commander_execute(squad)
   local npc = self.object
   self.st._lag_slow = false
 
-  if (npc:is_talking()) then
+  if LAG.should_hold_for_talk(npc) then
     reset_stall_diag(self.st)
     LAG.reset_stall_detour(self.st)
     LAG.reset_yield_track(self.st)
@@ -1974,11 +1994,24 @@ function action_reach_task_location:commander_execute(squad)
 end
 
 function action_reach_task_location:soldier_execute(squad)
+  local npc = self.object
+  if LAG.should_hold_for_talk(npc) then
+    clear_catchup_sprint(self.st)
+    LAG.reset_yield_track(self.st)
+    self.st._yield_since = nil
+    self.st._lag_slow = false
+    self.st.march_slot_vid = nil
+    self.st._catchup_run = nil
+    if type(npc.set_desired_position) == "function" then
+      npc:set_desired_position()
+    end
+    npc:set_movement_type(move.stand)
+    return
+  end
+
   if not (squad.assigned_target_id) then
     return self:fake_target(squad) -- this is for squads who can't find open smart
   end
-
-  local npc = self.object
   local human = (type(IsStalker) ~= "function" or IsStalker(npc)) and (type(npc.character_community) ~= "function" or npc:character_community() ~= "zombied")
 
   local commander =

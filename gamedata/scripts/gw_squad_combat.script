@@ -2526,6 +2526,9 @@ end
 --   sight_line  - видит ли глаз NPC: произведение прозрачности поверхностей (Feel::Vision) не ниже порога;
 --   bullet_line - долетит ли пуля: на линии нет того, что её остановит (куст, сетка, вода, невидимое - пропускают).
 function FIGHT.sight_line(from, to)
+  if ph_door and type(ph_door.is_closed_door_between) == "function" and ph_door.is_closed_door_between(from, to) then
+    return false
+  end
   local see = level.ray_vision_transparency
   if not see then return clear_line(from, to) end
   local dir = FIGHT._v_line
@@ -2537,6 +2540,9 @@ function FIGHT.sight_line(from, to)
 end
 
 function FIGHT.bullet_line(from, to)
+  if ph_door and type(ph_door.is_closed_door_between) == "function" and ph_door.is_closed_door_between(from, to) then
+    return false
+  end
   local pick = level.ray_pick_cover
   if not pick then return clear_line(from, to) end
   local dir = FIGHT._v_line
@@ -4009,7 +4015,8 @@ function FIGHT.nav.request_yield_target(requester, mate, axis, tg, custom_vid)
   if requester and from then
     local fdx, fdz = (from.x or 0) - (pos.x or 0), (from.z or 0) - (pos.z or 0)
     local fdy = math.abs((from.y or 0) - (pos.y or 0))
-    if fdx * fdx + fdy * fdy + fdz * fdz > 8.0 ^ 2 or fdy > 4.0 then
+    local max_dy = (FIGHT.nav.on_ladder_now(requester) ~= nil) and 6.5 or 4.0
+    if fdx * fdx + fdy * fdy + fdz * fdz > 8.0 ^ 2 or fdy > max_dy then
       return false
     end
   end
@@ -13636,8 +13643,13 @@ function FIGHT.nav.scan_doors(npc, focus, tg, floor_y_opt)
       end
     end
   end
-  for _, dpos in pairs(db and db.level_doors or {}) do
-    if dpos and math.abs(dpos.y - focus.y) <= 2.2 and
+  for id, dpos in pairs(db and db.level_doors or {}) do
+    local dst = db and db.storage and db.storage[id] and db.storage[id].ph_door
+    local door_usable = (not dst) or (dst.locked ~= true and dst.not_for_npc ~= true)
+    local has_ctr = dst and dst.__has_center == true
+    local dy = dpos and ((focus.y or 0) - (dpos.y or 0))
+    local dy_ok = dy and ((has_ctr and dy >= -2.6 and dy <= 1.5) or (not has_ctr and dy >= -3.1 and dy <= 1.8))
+    if door_usable and dpos and dy_ok and
         (dpos.x - focus.x) ^ 2 + (dpos.z - focus.z) ^ 2 <= 20 ^ 2 then
       local ddir = flat_dir(dpos, focus)
       local dvid = FIGHT.nav.nearest_level(dpos)
@@ -14111,7 +14123,7 @@ function FIGHT.nav.entry(g, fighters, info, tg, ctx)
       if entry.failed or entry.arrived then g.entry_retry_id, g.entry_retry_at = entry.id, tg + (entry.failed and 10000 or 3500) end
       g.entry, runner = nil, nil
       g.entry_next = tg + (entry.uncovered and 3500 or 1500)
-      if entry.uncovered then g.entry_hold_until = tg + 3000 end
+      if entry.uncovered then g.entry_hold_until = g.entry_next end
     end
   end
   local outside_working = 0
@@ -16108,6 +16120,7 @@ local function assign_assault(g, fighters, info, tg, ctx)
       if not old_jr then rr_j.settled_at = nil end
       rr_j.route = old_jr or {goal = support, origin = vector():set(npc:position()), started = tg, limit = 18}
       rr_j.support, rr_j.seek = true, true
+      if i == screen and shared_cover then FIGHT.reserve_cover(shared_cover, npc, tg) end
     else
       if not posts[i] and not regroup and not support and not info.sees[i] and FIGHT.nav.is_sheer_focus(info.ene_pos[i]) then
         local sv = FIGHT.nav.sheer_vantage(npc, info.ene_pos[i], used_anchors.map)
@@ -16122,13 +16135,19 @@ local function assign_assault(g, fighters, info, tg, ctx)
           anchor = spread_c
         end
       end
-      set_role(npc, "cover", support or anchor, tg)
-      mark_anchor(support or anchor)
-      tactics.reserve(npc, support or anchor, tg)
+      local next_anchor = support or anchor
+      local old_anchor = r and r.anchor
+      set_role(npc, "cover", next_anchor, tg)
+      mark_anchor(next_anchor)
+      tactics.reserve(npc, next_anchor, tg)
       roles[npc:id()].cover_bound = (bound_cover and not support) or is_pin or nil
       roles[npc:id()].handoff = posts[i] ~= nil or nil
       roles[npc:id()].support = support and true or nil
       roles[npc:id()].regroup = regroup and not support and not posts[i] and true or nil
+      if i == screen and shared_cover and next_anchor ~= old_anchor then
+        roles[npc:id()].line_shift_until = tg + PHASE_TIMEOUT
+        FIGHT.reserve_cover(shared_cover, npc, tg)
+      end
       if is_pin then
         roles[npc:id()].pin_watch = true
         roles[npc:id()].post_wait = FIGHT.sight_line(at_height(npc:position(), EYE_STAND), pinch.corner_aim) or nil
@@ -18345,6 +18364,7 @@ function action_squad_combat:improve_cover(npc, r, enemy, focus, tg, seeking)
   local st, id = self.st, npc:id()
   local g = groups[fighter_squad[id]]
   if not g or tg < (g.cover_step_at or 0) or tg < (st.cover_upgrade_at or 0) or
+      (not seeking and tg < (st.take_cover_at or 0)) or
       (r.role == "hold" and r.hold_park_until and tg < r.hold_park_until) or
       (FIGHT.cover_in_use(r, tg) and tactics.recently_fired(npc, tg, 2200)) then return false end
   if not seeking and squad_hot(g, tg) and not FIGHT.can_cover_run(npc, tg) then
@@ -18946,6 +18966,7 @@ function action_squad_combat:take_cover(npc, r, focus, tg, enemy, see)
   st.shielded = (best_kind == "window" or best_kind == "corner") and (best_protected == true) or nil
   local esc_ms = (can_answer and not r.leash_center and hp >= 0.65) and 3000 or 7000
   st.escape_until, st.escape_focus, st.safe_refuge = tg + esc_ms, vector():set(focus), true
+  if r.role == "hold" then st.take_cover_at = tg + 3000 end
   tactics.reserve(npc, best, tg)
   dbg("%s: under fire, takes protected position %s (%s)", npc:name(), best, best_kind)
   return true
@@ -18988,7 +19009,7 @@ function action_squad_combat:on_hit(npc, r, ene_pos, tg, enemy, see)
           tactics.safe_lane(npc, ene_pos, tg) then
         return
       end
-      local just_seen = st.seen_enemy == enemy:id() and st.seen_at and tg - st.seen_at < 1500 and
+      local just_seen = st.seen_enemy == enemy:id() and st.seen_at and tg - st.seen_at < 2000 and
         npc:position():distance_to_sqr(st.seen_pos) < 2.25 and st.seen_target:distance_to_sqr(ene_pos) < 9
       local can_answer = FIGHT.answer_posture(npc, ene_pos, tg, see or just_seen)
       if st.phase ~= "hide" or can_answer then
@@ -19406,6 +19427,7 @@ local function sample_fire_watch(st, npc, enemy, tg, sampled)
   local f = st.fire_watch
   if f and f.weapon == key and f.enemy ~= enemy:id() and f.last_shot_at == nil then
     f.enemy = enemy:id()
+    f.sampled_shot_at, f.sampled_round_at, f.baseline_until = sampled.shot_at, sampled.round_at, tg + 100
   elseif not f or f.enemy ~= enemy:id() or f.weapon ~= key then
     f = {enemy = enemy:id(), weapon = key, idle_ms = 0, retries = 0, sampled_shot_at = sampled.shot_at, sampled_round_at = sampled.round_at,
       baseline_until = tg + 100}
