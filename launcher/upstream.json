@@ -9,6 +9,7 @@
   "overlay_added_files": [
     "LICENSE",
     "THIRD-PARTY-LICENSES.txt",
+    "src-tauri/native/game-bundle.py",
     "src-tauri/native/prepare-runtime.sh",
     "src-tauri/src/handlers/addon.rs",
     "src-tauri/src/utils/engine_binary.rs",

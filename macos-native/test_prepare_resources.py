@@ -9,6 +9,21 @@ spec.loader.exec_module(module)
 
 
 class ResourceUpdates(unittest.TestCase):
+    def test_stale_addon_version_is_archived_and_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game, runtime = Path(tmp) / "game", Path(tmp) / "runtime"
+            key = "scripts/gw_zt_version.script"
+            for root in (game / "gamedata", runtime / "gamedata", runtime / ".native-updates"):
+                (root / key).parent.mkdir(parents=True)
+                (root / key).write_text("1.0.5-patch1")
+            dest = runtime / "gamedata" / key
+            dest.write_text("1.0.3")
+            module.prepare(game, runtime)
+            module.prepare(game, runtime)
+            self.assertEqual(dest.read_text(), "1.0.5-patch1")
+            self.assertFalse((runtime / ".native-updates" / key).exists())
+            self.assertEqual(next((runtime / ".native-backups").rglob(dest.name)).read_text(), "1.0.3")
+
     def test_updates_preserve_local_settings_and_remove_only_unchanged_files(self):
         with tempfile.TemporaryDirectory(prefix="gw path.with spaces ") as tmp:
             game, runtime = Path(tmp) / "game", Path(tmp) / "runtime"

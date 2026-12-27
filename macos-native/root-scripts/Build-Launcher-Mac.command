@@ -30,8 +30,17 @@ npm run check
 VITE_GW_TARGET_OS=macos npm run tauri -- build --target aarch64-apple-darwin \
     --features native-macos --config src-tauri/tauri.macos.conf.json --bundles app
 GW_APP="$GW_GAME_ROOT/GWD Launcher Mac.app"
-if [ -e "$GW_APP" ]; then
-    mv "$GW_APP" "$GW_GAME_ROOT/GWD Launcher Mac.before-$(date +%Y%m%d-%H%M%S).app"
+GW_BUNDLE="$GW_STAGE/launcher-src/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/GWD Launcher Mac.app"
+# Keep the signing identity local to this Mac, outside the shared project.
+GW_ID_FILE="$HOME/Library/Application Support/com.ruut.stalker.macpreview/launcher-signing-id"
+GW_SIGN_ID="${GW_LAUNCHER_SIGN_ID:-}"
+if [ -z "$GW_SIGN_ID" ] && [ -f "$GW_ID_FILE" ]; then
+    GW_SIGN_ID="$(cat "$GW_ID_FILE")"
 fi
-ditto "$GW_STAGE/launcher-src/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/GWD Launcher Mac.app" "$GW_APP"
+/usr/bin/codesign --force --timestamp=none --sign "${GW_SIGN_ID:--}" "$GW_BUNDLE"
+/usr/bin/codesign --verify --strict "$GW_BUNDLE"
+if [ -e "$GW_APP" ]; then
+    mv "$GW_APP" "$GW_GAME_ROOT/.launcher-backup-$(date +%Y%m%d-%H%M%S)"
+fi
+ditto "$GW_BUNDLE" "$GW_APP"
 printf '\nLauncher ready: %s\n' "$GW_APP"

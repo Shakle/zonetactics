@@ -122,6 +122,14 @@ def prepare(game, runtime):
             safe = current is None or current in (raw, output, *legacy)
             if previous and current is not None:
                 safe = safe or digest(current) == previous["output"]
+            # Version metadata travels with the installed addon. A stale
+            # runtime copy must never override it, even after manual updates.
+            if key == "scripts/gw_zt_version.script" and not safe:
+                backup = runtime / ".native-backups" / digest(current) / key
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                if not backup.exists():
+                    backup.write_bytes(current)
+                safe = True
             if safe:
                 if current != output:
                     dest.parent.mkdir(parents=True, exist_ok=True)

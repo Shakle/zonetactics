@@ -158,7 +158,7 @@
       <strong>
         {$_("app.addon.title")}
         {#if status?.installed && status.version}
-          <span class="version">{status.version}</span>
+          <span class="version">{status.version.replace(/-patch(\d+)$/i, " — " + $_("app.addon.patch") + " $1")}</span>
         {/if}
       </strong>
       <span class="status" class:warning={isError || missingEngine}>
@@ -273,9 +273,7 @@
   .version {
     font: 11px ui-monospace, Menlo, monospace;
     color: var(--muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 75px;
+    flex: none;
     white-space: nowrap;
   }
 

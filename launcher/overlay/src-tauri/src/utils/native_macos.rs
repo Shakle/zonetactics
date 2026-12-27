@@ -120,3 +120,16 @@ pub fn import_game_from_environment(config: &mut crate::configs::AppConfig::AppC
   }
   if let Err(e) = config.save() { log::warn!("Cannot save local native game import: {e}"); }
 }
+
+pub fn game_bundle(app: &tauri::AppHandle, engine: &Path) -> Result<PathBuf, String> {
+  let resources = app.path().resource_dir().map_err(|e| e.to_string())?;
+  let output = std::process::Command::new("/usr/bin/python3")
+    .arg(resources.join("native/game-bundle.py"))
+    .arg(engine)
+    .arg(resources.join("icon.icns"))
+    .output().map_err(|e| e.to_string())?;
+  if !output.status.success() {
+    return Err(format!("Cannot prepare Global War.app: {}", String::from_utf8_lossy(&output.stderr)));
+  }
+  Ok(PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
+}

@@ -18,6 +18,7 @@
     "resources": {
       "../LICENSE": "LICENSE",
       "../THIRD-PARTY-LICENSES.txt": "THIRD-PARTY-LICENSES.txt",
+      "native/game-bundle.py": "native/game-bundle.py",
       "native/prepare-runtime.sh": "native/prepare-runtime.sh",
       "../../macos-common.sh": "native/macos-common.sh",
       "../../fsgame-macos.ltx": "native/fsgame-macos.ltx",

@@ -273,7 +273,7 @@ index fa7ed03..9c2f614 100644
  pub mod configs;
  pub mod continue_download_version;
 diff --git a/src-tauri/src/handlers/process.rs b/src-tauri/src/handlers/process.rs
-index 3df12c8..f828e7d 100644
+index 3df12c8..a52b682 100644
 --- a/src-tauri/src/handlers/process.rs
 +++ b/src-tauri/src/handlers/process.rs
 @@ -56,6 +56,7 @@ pub enum LaunchError {
@@ -352,7 +352,7 @@ index 3df12c8..f828e7d 100644
    if use_main || version_name.is_none() {
      return crate::service::get_release::get_main_version_from_config(config)
        .await
-@@ -267,11 +270,69 @@ async fn run_game_claimed(
+@@ -267,11 +270,71 @@ async fn run_game_claimed(
    let target_path = version.installed_path.clone();
  
    let installed_path = PathBuf::from(&target_path);
@@ -397,6 +397,8 @@ index 3df12c8..f828e7d 100644
 +      runtime.join("bin/xr_3da")
 +    };
 +
++    let engine_exe = crate::utils::native_macos::game_bundle(app, &engine_exe)
++      .map_err(|e| log_launch_error(LaunchError::SpawnFailed(e)))?;
 +    let user_ltx_path = match &version.userltx_path {
 +      Some(value) if !value.trim().is_empty() => PathBuf::from(value),
 +      _ => runtime.join("appdata/user.ltx"),
@@ -423,7 +425,7 @@ index 3df12c8..f828e7d 100644
    let tmp_ltx_path = Path::new(&target_path).join(APPDATA_DIR).join(TMP_LTX);
    let alife_ltx_path = crate::handlers::user_ltx::alife_ltx_path_in(&cwd);
  
-@@ -299,6 +360,7 @@ async fn run_game_claimed(
+@@ -299,6 +362,7 @@ async fn run_game_claimed(
    // sscanf("%[^ ] ") (truncated at the first space) from an ANSI command line
    // and then decoded as UTF-8 — both break non-ASCII/spaced paths.
    let mut run_params: Vec<String> = Vec::new();
@@ -431,7 +433,7 @@ index 3df12c8..f828e7d 100644
  
    if run_params_snapshot.check_no_staging {
      run_params.push("-no_staging".to_string());
-@@ -373,12 +435,21 @@ async fn run_game_claimed(
+@@ -373,12 +437,21 @@ async fn run_game_claimed(
      subst_drive.is_some()
    );
  
@@ -455,6 +457,43 @@ index 3df12c8..f828e7d 100644
      .spawn()
    {
      Ok(child) => child,
+@@ -394,6 +467,15 @@ async fn run_game_claimed(
+   // The spawned process IS the engine (no wrapper in between). Detach it fully:
+   // the game must be independent of the launcher lifecycle.
+   let pid = child.id();
++  #[cfg(unix)]
++  std::thread::spawn(move || {
++    // Reap the child so the watcher cannot mistake a zombie for a live game.
++    let mut child = child;
++    if let Err(e) = child.wait() {
++      log::warn!("Cannot wait for engine {pid}: {e}");
++    }
++  });
++  #[cfg(not(unix))]
+   drop(child);
+ 
+   // Snapshot (start_time, exe) right after spawn — the identity of the tracked
+@@ -442,6 +524,20 @@ async fn run_game_claimed(
+   let status = tracker.status().await;
+   let _ = app.emit("game-status", &status);
+ 
++  #[cfg(all(target_os = "macos", feature = "native-macos"))]
++  {
++    // Older engines may not log this milestone. Never block the UI indefinitely.
++    let log = cwd.join("last-launch.log");
++    for _ in 0..120 {
++      if tracker.status().await.pid != Some(pid)
++        || std::fs::read_to_string(&log).is_ok_and(|s| s.contains("[startup] main_menu_first_present")) {
++        break;
++      }
++      tokio::time::sleep(std::time::Duration::from_millis(250)).await;
++    }
++    return Ok(tracker.status().await);
++  }
++  #[cfg(not(all(target_os = "macos", feature = "native-macos")))]
+   Ok(status)
+ }
+ 
 diff --git a/src-tauri/src/handlers/register.rs b/src-tauri/src/handlers/register.rs
 index 87451c5..dd6282e 100644
 --- a/src-tauri/src/handlers/register.rs
@@ -1522,7 +1561,7 @@ index ff7b368..4c6d447 100644
        "webviewInstallMode": {
          "type": "embedBootstrapper"
 diff --git a/src/App.svelte b/src/App.svelte
-index 1fde862..d771f0b 100644
+index 1fde862..8672d4c 100644
 --- a/src/App.svelte
 +++ b/src/App.svelte
 @@ -7,8 +7,6 @@
@@ -1541,7 +1580,8 @@ index 1fde862..d771f0b 100644
 +  import { prefersReducedMotion } from "svelte/motion";
    import { invoke } from "@tauri-apps/api/core";
  
-   import { configReady, startupState, configLoadError } from "./store/main";
+-  import { configReady, startupState, configLoadError } from "./store/main";
++  import { preparingGame, configReady, startupState, configLoadError } from "./store/main";
    import { _ } from "svelte-i18n";
    import { currentView, previousView } from "./store/menu";
  
@@ -1600,7 +1640,7 @@ index 1fde862..d771f0b 100644
        bgLoadFailed = false;
      } catch (err) {
        console.error("Failed to load background:", err);
-@@ -111,42 +112,32 @@
+@@ -111,56 +112,105 @@
    }
  
    onMount(() => {
@@ -1657,9 +1697,49 @@ index 1fde862..d771f0b 100644
    </div>
  
    <Dialogs />
-@@ -154,13 +145,32 @@
++  {#if $preparingGame}
++    <div class="preparing" role="status">
++      <div><span aria-hidden="true"></span>{$_("app.launch.preparing")}</div>
++    </div>
++  {/if}
+ </main>
  
  <style>
++  .preparing {
++    position: fixed;
++    inset: 0;
++    z-index: 10000;
++    display: grid;
++    place-items: center;
++    background: rgba(0,0,0,.54);
++    backdrop-filter: blur(5px);
++    -webkit-backdrop-filter: blur(5px);
++  }
++  .preparing div {
++    display: flex;
++    align-items: center;
++    gap: 16px;
++    padding: 21px 30px;
++    background: #141412f5;
++    color: #f5f2ea;
++    border: 1px solid #ffc35450;
++    border-radius: 10px;
++    box-shadow: 0 12px 48px #0008;
++    font-size: 17px;
++    font-weight: 600;
++  }
++  .preparing span {
++    width: 23px;
++    height: 23px;
++    border: 3px solid #ffc35433;
++    border-top-color: var(--amber);
++    border-radius: 50%;
++    animation: spin .85s linear infinite;
++  }
++  @keyframes spin { to { transform: rotate(360deg); } }
++  @media (prefers-reduced-motion: reduce) {
++    .preparing span { animation: none; }
++  }
    :root {
 -    font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
 -    font-size: 16px;
@@ -1695,7 +1775,7 @@ index 1fde862..d771f0b 100644
  
      width: 100vw;
      height: 100vh;
-@@ -174,9 +184,18 @@
+@@ -174,9 +224,18 @@
      user-select: none;
    }
  
@@ -1714,7 +1794,7 @@ index 1fde862..d771f0b 100644
    :global(#app) {
      height: 100%;
    }
-@@ -184,68 +203,100 @@
+@@ -184,68 +243,100 @@
    .container {
      margin: 0;
      display: grid;
@@ -1790,12 +1870,12 @@ index 1fde862..d771f0b 100644
 +    min-width: 0;
 +    min-height: 0;
 +    overflow: hidden;
-   }
++  }
 +
 +  .view-frame {
 +    width: 100%;
 +    height: 100%;
-+  }
+   }
 +
    .main::-webkit-scrollbar {
 -    width: 12px;
@@ -2007,7 +2087,7 @@ index 266eca5..96a12a3 100644
  
    /* Показываем кружок, когда чекбокс checked */
 diff --git a/src/Components/Header.svelte b/src/Components/Header.svelte
-index 0b5b9c0..830f8c6 100644
+index 0b5b9c0..9591fca 100644
 --- a/src/Components/Header.svelte
 +++ b/src/Components/Header.svelte
 @@ -3,15 +3,15 @@
@@ -2031,7 +2111,7 @@ index 0b5b9c0..830f8c6 100644
      launcherDwnNeedUpdate,
      launcherDwnProgress,
      launcherDwnVersion,
-@@ -22,12 +22,11 @@
+@@ -22,20 +22,23 @@
    import Spin from "./Spin.svelte";
  
    let isMaximized = $state(false);
@@ -2046,7 +2126,21 @@ index 0b5b9c0..830f8c6 100644
    const window = getCurrentWindow();
  
    const windowMoveHandler = async () => {
-@@ -43,10 +42,8 @@
+     isMaximized = await window.isMaximized();
+   };
+ 
+-  window.onMoved(windowMoveHandler);
+-  window.onResized(windowMoveHandler);
++  // On frameless macOS windows Tao's is_zoomed temporarily changes the
++  // style mask, which itself fires resize events after display mode changes.
++  if (!navigator.platform.startsWith("Mac")) {
++    window.onMoved(windowMoveHandler);
++    window.onResized(windowMoveHandler);
++  }
+ 
+   const closeWindowHandler = async () => {
+     await invoke("app_exit");
+@@ -43,10 +46,8 @@
    const minimizeWindowHandler = () => window.minimize();
    const toggleMaximizeHandler = async () => {
      await window.toggleMaximize();
@@ -2058,7 +2152,7 @@ index 0b5b9c0..830f8c6 100644
    };
    const toggleLang = async () => {
      currentLangIndex++;
-@@ -60,9 +57,9 @@
+@@ -60,9 +61,9 @@
  
    async function loadLang() {
      const lang = await invoke<Lang>("get_lang");
@@ -2071,7 +2165,7 @@ index 0b5b9c0..830f8c6 100644
    }
  
    function restartAppHandler() {
-@@ -71,121 +68,313 @@
+@@ -71,121 +72,313 @@
  
    onMount(async () => {
      version = await getVersion();
@@ -2287,8 +2381,9 @@ index 0b5b9c0..830f8c6 100644
      cursor: pointer;
 +    transition: filter 0.12s ease, transform 0.12s ease;
 +    -webkit-app-region: no-drag;
-+  }
-+
+   }
+ 
+-  .title {
 +  .tl-btn:hover {
 +    filter: brightness(1.08);
 +  }
@@ -2320,9 +2415,8 @@ index 0b5b9c0..830f8c6 100644
 +
 +  .traffic-lights:hover .tl-glyph {
 +    opacity: 1;
-   }
- 
--  .title {
++  }
++
 +  .identity {
      display: flex;
 +    align-items: center;
@@ -2464,10 +2558,10 @@ index 0b5b9c0..830f8c6 100644
    }
  </style>
 diff --git a/src/Components/LaunchBtn.svelte b/src/Components/LaunchBtn.svelte
-index 0d4e108..17040f7 100644
+index 0d4e108..c9b5757 100644
 --- a/src/Components/LaunchBtn.svelte
 +++ b/src/Components/LaunchBtn.svelte
-@@ -1,15 +1,55 @@
+@@ -1,24 +1,63 @@
  <script lang="ts">
    import { _ } from "svelte-i18n";
    import { invoke } from "@tauri-apps/api/core";
@@ -2477,6 +2571,7 @@ index 0d4e108..17040f7 100644
 +    appConfig,
 +    configReady,
 +    gameStatus,
++    preparingGame,
 +    launchError,
 +    localVersions,
 +    showDlgLaunchError,
@@ -2528,16 +2623,29 @@ index 0d4e108..17040f7 100644
    const launchApp = async () => {
      if (!$mainVersion && !$selectedVersion) {
        currentView.select("versions");
-@@ -17,8 +57,6 @@
+       return;
      }
-     if ($gameStatus.running) return;
+-    if ($gameStatus.running) return;
++    if ($preparingGame || $gameStatus.running) return;
  
 -    // Only treat the launch as "main version" when the selection IS the main
 -    // version — otherwise run the explicitly selected installed version.
      const useMain = !!$mainVersion && $selectedVersion === $mainVersion.name;
      const versionName = useMain ? null : $selectedVersion;
      if (!useMain && !versionName) {
-@@ -39,38 +77,179 @@
+@@ -30,47 +69,191 @@
+       return;
+     }
+ 
++    $preparingGame = true;
+     try {
+       await invoke<GameStatus>("run_game", { versionName, useMain });
+     } catch (e) {
+       launchError.set(normalizeLaunchError(e));
+       showDlgLaunchError.set(true);
++    } finally {
++      $preparingGame = false;
+     }
    };
  </script>
  
@@ -4125,10 +4233,36 @@ index 684bd62..c60c4af 100644
    .long_t {
      transition: background-color 1s ease;
 diff --git a/src/Views/Versions.svelte b/src/Views/Versions.svelte
-index 7707e50..cb0997c 100644
+index 7707e50..a1a17dc 100644
 --- a/src/Views/Versions.svelte
 +++ b/src/Views/Versions.svelte
-@@ -1379,33 +1379,37 @@
+@@ -6,6 +6,7 @@
+   import { listen } from "@tauri-apps/api/event";
+   import {
+     gameStatus,
++    preparingGame,
+     launchError,
+     localVersions,
+     versionsWillBeLoaded,
+@@ -629,13 +630,16 @@
+ 
+     // The backend tracker is the single source of "is running"; while any
+     // game session is live, no other version can be launched.
+-    if ($gameStatus.running) return;
++    if ($preparingGame || $gameStatus.running) return;
+ 
++    $preparingGame = true;
+     try {
+       await invoke<GameStatus>("run_game", { versionName: version.name, useMain: version.name === $mainVersion?.name });
+     } catch (e) {
+       launchError.set(normalizeLaunchError(e));
+       showDlgLaunchError.set(true);
++    } finally {
++      $preparingGame = false;
+     }
+   }
+   async function deleteVersion(event: Event, version: Version) {
+@@ -1379,33 +1383,37 @@
  
  <style>
    h2 {
@@ -4175,7 +4309,7 @@ index 7707e50..cb0997c 100644
    }
    .releases-view::-webkit-scrollbar-button {
      display: none;
-@@ -1414,28 +1418,28 @@
+@@ -1414,28 +1422,28 @@
    .btn-bar {
      display: flex;
      position: absolute;
@@ -4212,7 +4346,7 @@ index 7707e50..cb0997c 100644
    }
    .releases-scroll::-webkit-scrollbar-button {
      display: none;
-@@ -1443,15 +1447,21 @@
+@@ -1443,15 +1451,21 @@
  
    .release-item {
      -webkit-app-region: no-drag;
@@ -4238,7 +4372,7 @@ index 7707e50..cb0997c 100644
    }
    .content-row {
      display: flex;
-@@ -1540,67 +1550,77 @@
+@@ -1540,67 +1554,77 @@
    .path-input {
      -webkit-app-region: no-drag;
      flex: 1;
@@ -4339,7 +4473,7 @@ index 7707e50..cb0997c 100644
    }
    .expanded-content::-webkit-scrollbar-button {
      display: none;
-@@ -1662,36 +1682,38 @@
+@@ -1662,36 +1686,38 @@
      cursor: pointer;
    }
  
@@ -4391,7 +4525,7 @@ index 7707e50..cb0997c 100644
  
    /* Показываем кружок, когда чекбокс checked */
 diff --git a/src/locales/en.json b/src/locales/en.json
-index e89d4b7..d66ae61 100644
+index e89d4b7..c5de8d5 100644
 --- a/src/locales/en.json
 +++ b/src/locales/en.json
 @@ -1,22 +1,24 @@
@@ -4453,18 +4587,20 @@ index e89d4b7..d66ae61 100644
      },
      "settings": {
        "clientUuid": "Client ID",
-@@ -99,8 +108,38 @@
+@@ -99,8 +108,40 @@
      },
      "launch": {
        "start": "Launch",
 -      "download": "Download version",
 -      "inGame": "In Game..."
 +      "download": "Download game",
++      "preparing": "Preparing to launch…",
 +      "inGame": "In Game...",
 +      "debugMode": "Debug mode",
 +      "debugHint": "Spawner and extended logs"
 +    },
 +    "addon": {
++      "patch": "patch",
 +      "title": "Zone Tactics",
 +      "notInstalled": "Not installed — pick an addon .zip archive",
 +      "builtinStatus": "Combat AI is built into Global War",
@@ -4495,7 +4631,7 @@ index e89d4b7..d66ae61 100644
      "save": {
        "1": "Save",
 diff --git a/src/locales/ru.json b/src/locales/ru.json
-index c881dac..e13a869 100644
+index c881dac..be7e5b7 100644
 --- a/src/locales/ru.json
 +++ b/src/locales/ru.json
 @@ -1,22 +1,24 @@
@@ -4551,18 +4687,20 @@ index c881dac..e13a869 100644
      },
      "settings": {
        "clientUuid": "Уникальный ID клиента",
-@@ -99,8 +108,38 @@
+@@ -99,8 +108,40 @@
      },
      "launch": {
        "start": "Запустить",
 -      "download": "Загрузить версию",
 -      "inGame": "В игре…"
 +      "download": "Загрузить игру",
++      "preparing": "Подготавливаем запуск…",
 +      "inGame": "В игре…",
 +      "debugMode": "Режим отладки",
 +      "debugHint": "Спавнер и расширенные логи"
 +    },
 +    "addon": {
++      "patch": "патч",
 +      "title": "Тактика Зоны",
 +      "notInstalled": "Не установлен — выберите .zip архив аддона",
 +      "builtinStatus": "Боевой ИИ встроен в Global War",
@@ -4592,6 +4730,18 @@ index c881dac..e13a869 100644
      },
      "save": {
        "1": "Сохранить",
+diff --git a/src/store/main.ts b/src/store/main.ts
+index 7a52d88..6949083 100644
+--- a/src/store/main.ts
++++ b/src/store/main.ts
+@@ -68,6 +68,7 @@ export const configLoadError = writable("");
+ 
+ // Game process state. Single source of truth is the backend GameTracker:
+ // the frontend only mirrors `game-status` events / `get_game_status` here.
++export const preparingGame = writable(false);
+ export const gameStatus = writable<GameStatus>({ running: false, pid: null, version_name: null });
+ 
+ // Launch error dialog: backend returns { code, detail }.
 diff --git a/src/typing.d.ts b/src/typing.d.ts
 index dcebde2..83e641f 100644
 --- a/src/typing.d.ts
