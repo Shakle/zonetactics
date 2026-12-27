@@ -1,0 +1,466 @@
+local system = system_ini()
+local dialog_structure = {}
+
+local markup = 1.3
+
+local function generate_text_kit_answer(ini, faction)
+  local main_section = "kit"
+  local line_count = ini:line_count(main_section)
+  local description = ""
+
+  for i = 0, line_count - 1 do
+    local _, kit_section, _ = ini:r_line(main_section, i, "", "")
+    local exists = ini:section_exist(kit_section)
+
+    if not exists then
+      utils.error("Ошибка при парсинге заказов для гп '%s'. Отсутствует секция '%s'.", faction, kit_section)
+      return description
+    end
+
+    local kit_text = GetString(strformat("st_%s_trader_orders_%s", faction, kit_section))
+    description = strformat("%s%c[255,0,255,0]%s:\\n%c[default]", description, kit_text:gsub("[.]", ""))
+
+    for i = 0, 10 do
+      local item_line_name = strformat("item_%s", i)
+      local item_line_exists = ini:line_exist(kit_section, item_line_name)
+
+      if item_line_exists then
+        local item_props = alun_utils.split(ini:r_string_ex(kit_section, item_line_name), ", ")
+        if item_props[1] and item_props[2] then
+          local inv_name = system:r_string_ex(item_props[1], "inv_name")
+          description = strformat("%s\\n - %s - %s шт.", description, inv_name and GetString(inv_name) or item_props[1], item_props[2])
+        end
+      end
+    end
+
+    description = strformat("%s\\n \\n", description)
+  end
+
+  return description
+end
+local function generate_text_list_answer(ini, section, faction)
+  local line_count = ini:line_count(section)
+  local description = GetString(strformat("st_%s_trader_orders_categoty_list_answer", faction))
+
+  for i = 0, line_count - 1 do
+    local _, weapon_section, _ = ini:r_line(section, i, "", "")
+    local weapon_section_exists = ini:section_exist(weapon_section)
+
+    if not weapon_section_exists then
+      utils.error("Ошибка при парсинге заказов для гп '%s'. Не удается найти секцию '%s'", faction, weapon_section)
+      return
+    end
+
+    local item_section = ini:r_string_ex(weapon_section, "section")
+    local wpn_name = item_section and system:r_string_ex(item_section, "inv_name")
+
+    description = strformat("%s\\n - %s", description, wpn_name and GetString(wpn_name) or (item_section or "unknown"))
+  end
+
+  return description
+end
+
+local function parse_section(ini, parent, faction, section)
+  local g_tonumber = tonumber
+  local exists = ini:section_exist(section)
+
+  if not exists then
+    utils.error(
+      "Ошибка при парсинге заказов для гп '%s'. Отсутствует секция '%s'. parent.text: %s",
+      faction,
+      section,
+      parent.text
+    )
+    return
+  end
+
+  local line_count = ini:line_count(section)
+
+  if line_count == 0 then
+    return
+  end
+
+  local dialog_item = {
+    text = strformat("st_%s_trader_orders_%s", faction, section),
+    condition = nil,
+    action = nil,
+    next = {}
+  }
+  local dialog_item_answer = {
+    text = strformat("st_%s_trader_orders_%s_answer", faction, section),
+    condition = nil,
+    action = nil,
+    next = nil
+  }
+
+  if section == "kit" then
+    local answer_text = GetString(dialog_item_answer.text)
+
+    if answer_text == dialog_item_answer.text then
+      dialog_item_answer.text = generate_text_kit_answer(ini, faction)
+    end
+  end
+  if string.find(section, "gen_descr_") then
+    local answer_text = GetString(dialog_item_answer.text)
+
+    if answer_text == dialog_item_answer.text then
+      dialog_item_answer.text = generate_text_list_answer(ini, section, faction)
+    end
+  end
+
+  dialog_item.next[#dialog_item.next+1] = dialog_item_answer
+  if section == "main" then
+    parent[#parent+1] = dialog_item
+  else
+    parent.next[#parent.next+1] = dialog_item
+  end
+
+  local is_target = ini:line_exist(section, "section")
+
+  if is_target then
+    local is_multiple = ini:line_exist(section, "item_0")
+    local item_section = ini:r_string_ex(section, "section")
+
+    if item_section == "kit" then
+      local kit_has_cost = ini:line_exist(section, "cost")
+
+      if not kit_has_cost then
+        utils.error("Ошибка при парсинге заказов для гп '%s'. Не указана цена набора '%s'", faction, section)
+        return
+      end
+
+      local kit_cost = ini:r_string_ex(section, "cost")
+      local line_count = ini:line_count(section) - 3
+      local items = {}
+
+      for i = 0, line_count do
+        local item_line_name = strformat("item_%s", i)
+        local item_line_exists = ini:line_exist(section, item_line_name)
+
+        if item_line_exists then
+          local item_props = alun_utils.split(ini:r_string_ex(section, item_line_name), ", ")
+
+          if not item_props[1] then
+            utils.error(
+              "Ошибка при парсинге заказов для гп '%s'. Отсутствует указание секции предмета в свойстве '%s' в секции '%s'",
+              faction,
+              item_line_name,
+              section
+            )
+          elseif not item_props[2] then
+            utils.error(
+              "Ошибка при парсинге заказов для гп '%s'. Отсутствует указание кол-ва предмета в свойстве '%s' в секции '%s'",
+              faction,
+              item_line_name,
+              section
+            )
+          else
+            items[item_props[1]] = g_tonumber(item_props[2])
+          end
+        end
+      end
+
+      local func_action_name = strformat("greatwar_orders_actor_%s_relocate_%s_cost_%s", faction, section, kit_cost)
+      local func_condition_name = strformat("greatwar_orders_actor_has_money_%s", kit_cost)
+
+      if type(_G[func_condition_name]) ~= "function" then
+        _G[func_condition_name] = function(first_speaker, second_speaker)
+          return db.actor:money() >= g_tonumber(kit_cost)
+        end
+      end
+      _G[func_action_name] = function(first_speaker, second_speaker)
+        news_manager.relocate_money(db.actor, "out", -g_tonumber(kit_cost))
+        db.actor:give_money(-g_tonumber(kit_cost))
+        for item_section, item_count in pairs(items) do
+          dialogs.relocate_item_section_to_actor(first_speaker, second_speaker, item_section, item_count)
+        end
+      end
+
+      local answer_text = GetString(dialog_item_answer.text)
+
+      if dialog_item_answer.text == answer_text then
+        answer_text = GetString(strformat("st_%s_trader_orders_cost_item_answer", faction))
+        dialog_item_answer.text = strformat(answer_text, kit_cost)
+      end
+
+      local dialog_item_accept = {
+        text = strformat("st_%s_trader_orders_accept", faction),
+        condition = func_condition_name,
+        action = func_action_name
+      }
+      local dialog_item_cancel = {
+        text = strformat("st_%s_trader_orders_cancel", faction)
+      }
+
+      if not dialog_item_answer.next then
+        dialog_item_answer.next = {}
+      end
+
+      dialog_item_answer.next[#dialog_item_answer.next+1] = dialog_item_accept
+      dialog_item_answer.next[#dialog_item_answer.next+1] = dialog_item_cancel
+
+      return
+    end
+
+    local section_exists = system:section_exist(item_section)
+
+    if not section_exists then
+      utils.error("Ошибка при парсинге заказов для гп '%s'. Не найдена секция '%s' в system_ini", faction, item_section)
+      return
+    end
+
+    if is_multiple then
+      local line_count = ini:line_count(section) - 2
+      local section_exists = system:section_exist(item_section)
+
+      if not section_exists then
+        utils.error(
+          "Ошибка при парсинге заказов для гп '%s'. Не найдена секция '%s' в system_ini",
+          faction,
+          item_section
+        )
+      end
+
+      for i = 0, line_count do
+        local item_line_name = strformat("item_%s", i)
+        local item_line_exists = ini:line_exist(section, item_line_name)
+
+        if item_line_exists then
+          local item_props = alun_utils.split(ini:r_string_ex(section, item_line_name), ", ")
+
+          if not item_props[1] then
+            utils.error(
+              "Ошибка при парсинге заказов для гп '%s'. Отсутствует указание кол-во предмета в свойстве '%s' в секции '%s'",
+              faction,
+              item_line_name,
+              section
+            )
+          elseif not item_props[2] then
+            utils.error(
+              "Ошибка при парсинге заказов для гп '%s'. Отсутствует указание стоимости предмета в свойстве '%s' в секции '%s'",
+              faction,
+              item_line_name,
+              section
+            )
+          else
+
+          local func_action_name =
+            strformat(
+            "greatwar_orders_actor_%s_relocate_%s_cost_%s_count_%s",
+            faction,
+            section,
+            item_props[2],
+            item_props[1]
+          )
+          local func_condition_name = strformat("greatwar_orders_actor_has_money_%s", item_props[2])
+
+          if type(_G[func_condition_name]) ~= "function" then
+            _G[func_condition_name] = function(first_speaker, second_speaker)
+              return db.actor:money() >= g_tonumber(item_props[2])
+            end
+          end
+          _G[func_action_name] = function(first_speaker, second_speaker)
+            news_manager.relocate_money(db.actor, "out", -g_tonumber(item_props[2]))
+            db.actor:give_money(-g_tonumber(item_props[2]))
+            dialogs.relocate_item_section_to_actor(first_speaker, second_speaker, item_section, g_tonumber(item_props[1]))
+          end
+
+          local item_text_count_st_id =
+            strformat("st_%s_trader_orders_item_%s_count_%s", faction, section, item_props[1])
+          local item_text_st_id = strformat("st_%s_trader_orders_%s", faction, section)
+          local item_text_st_id_answer =
+            strformat("st_%s_trader_orders_item_%s_count_%s_answer", faction, section, item_props[1])
+          local item_text = GetString(item_text_st_id)
+          local item_text_count = GetString(item_text_count_st_id)
+          local item_text_answer = strformat(GetString(item_text_st_id_answer), item_props[2])
+          if item_text_st_id == item_text then
+            local inv_name = system:r_string_ex(item_section, "inv_name")
+            dialog_item.text = inv_name and GetString(inv_name) or item_text
+          end
+          if item_text_count_st_id == item_text_count then
+            local inv_name = system:r_string_ex(item_section, "inv_name")
+            item_text_count = strformat("%s (%s шт.)", inv_name and GetString(inv_name) or item_section, item_props[1])
+            dialog_item.text = inv_name and GetString(inv_name) or item_text
+          end
+          dialog_item_answer.text = GetString(strformat("st_%s_trader_orders_all_items_answer", faction))
+          if item_text_st_id_answer == item_text_answer then
+            local inv_name = system:r_string_ex(item_section, "inv_name")
+            local new_text_st_id = strformat("st_%s_trader_orders_cost_item_answer", faction)
+            local new_text_st = GetString(new_text_st_id)
+            item_text_answer = strformat("%s (%s шт.) - %s руб.", inv_name and GetString(inv_name) or item_section, item_props[1], item_props[2])
+
+            if new_text_st ~= new_text_st_id then
+              item_text_answer = strformat(new_text_st, item_props[2])
+            end
+          end
+          local dialog_item_num = {
+            text = item_text_count,
+            next = {}
+          }
+          local dialog_item_num_answer = {
+            text = item_text_answer,
+            next = {}
+          }
+          local dialog_item_accept = {
+            text = strformat("st_%s_trader_orders_accept", faction),
+            condition = func_condition_name,
+            action = func_action_name
+          }
+          local dialog_item_cancel = {
+            text = strformat("st_%s_trader_orders_cancel", faction)
+          }
+
+          if not dialog_item_answer.next then
+            dialog_item_answer.next = {}
+          end
+
+          dialog_item_num_answer.next[#dialog_item_num_answer.next+1] = dialog_item_accept
+          dialog_item_num_answer.next[#dialog_item_num_answer.next+1] = dialog_item_cancel
+          dialog_item_num.next[#dialog_item_num.next+1] = dialog_item_num_answer
+          dialog_item_answer.next[#dialog_item_answer.next+1] = dialog_item_num
+          end
+        end
+      end
+
+      return
+    end
+
+    local item_count = ini:r_string_ex(section, "count") or 1
+    local item_cost = system:r_string_ex(item_section, "cost")
+    item_cost = math.ceil((g_tonumber(item_cost) or 0) * (g_tonumber(item_count) or 1) * markup)
+
+    local text = GetString(dialog_item.text)
+
+    if text == dialog_item.text then
+      local wpn_name = system:r_string_ex(item_section, "inv_name")
+
+      if wpn_name then
+        dialog_item.text = GetString(wpn_name)
+      end
+    end
+
+    if not dialog_item.text then
+      dialog_item.text = text
+    end
+
+    local func_action_name =
+      strformat("greatwar_orders_actor_%s_relocate_%s_cost_%s_count_%s", faction, section, item_cost, item_count)
+    local func_condition_name = strformat("greatwar_orders_actor_has_money_%s", item_cost)
+
+    if type(_G[func_condition_name]) ~= "function" then
+      _G[func_condition_name] = function(first_speaker, second_speaker)
+        return db.actor:money() >= g_tonumber(item_cost)
+      end
+    end
+    _G[func_action_name] = function(first_speaker, second_speaker)
+      news_manager.relocate_money(db.actor, "out", -g_tonumber(item_cost))
+      db.actor:give_money(-g_tonumber(item_cost))
+      dialogs.relocate_item_section_to_actor(first_speaker, second_speaker, item_section, g_tonumber(item_count))
+    end
+
+    if not dialog_item_answer.next then
+      dialog_item_answer.next = {}
+    end
+
+    -- local item_descr_st_id =
+    --   strformat("st_%s_trader_orders_item_%s_count_%s_descr_answer", faction, item_section, item_count)
+    -- local item_descr = GetString(item_descr_st_id)
+
+    -- if item_descr_st_id == item_descr then
+    --   local wpn_description = system:r_string_ex(item_section, "description")
+    --   item_descr = GetString(wpn_description)
+    -- end
+
+    -- local dialog_item_descr = {
+    --   text = strformat("st_%s_trader_orders_descr", faction),
+    --   next = {
+    --     {
+    --       text = item_descr,
+    --       in_same_category = true
+    --     }
+    --   }
+    -- }
+
+    local answer_text = GetString(dialog_item_answer.text)
+
+    if dialog_item_answer.text == answer_text then
+      answer_text = GetString(strformat("st_%s_trader_orders_cost_item_answer", faction))
+      dialog_item_answer.text = strformat(answer_text, g_tonumber(item_cost))
+    end
+
+    local dialog_item_accept = {
+      text = strformat("st_%s_trader_orders_accept", faction),
+      condition = func_condition_name,
+      action = func_action_name
+    }
+    local dialog_item_cancel = {
+      text = strformat("st_%s_trader_orders_cancel", faction)
+    }
+
+    -- table.insert(dialog_item_answer.next, dialog_item_descr)
+    dialog_item_answer.next[#dialog_item_answer.next+1] = dialog_item_accept
+    dialog_item_answer.next[#dialog_item_answer.next+1] = dialog_item_cancel
+
+    return
+  end
+
+  for i = 0, line_count - 1 do
+    local _, id, _ = ini:r_line(section, i, "", "")
+    if not dialog_item_answer.next then
+      dialog_item_answer.next = {}
+    end
+    if not string.match(id, "^[0-9a-zA-Z_]+$") then
+      utils.error(
+        "Ошибка при парсинге заказов для гп '%s'. Название секции '%s' содержит недопустимые символы. Дайте ей другое название.",
+        faction,
+        id
+      )
+    end
+    parse_section(ini, dialog_item_answer, faction, id)
+  end
+end
+local function initialize_props_file(faction)
+  local file_name = strformat("misc\\orders\\%s.ltx", faction)
+  local is_file_exist = config_file_exists(file_name)
+  if not is_file_exist then
+    utils.warn("Ошибка при парсинге заказов для гп '%s'. Отсутствует файл: '%s'", faction, file_name)
+    return
+  end
+
+  local ini = ini_file(file_name)
+
+  dialog_structure[faction] = {}
+
+  parse_section(ini, dialog_structure[faction], faction, "main")
+end
+
+local function initialize_function(faction)
+  local file_name = strformat("misc\\orders\\%s.ltx", faction)
+  local is_file_exist = config_file_exists(file_name)
+
+  if not is_file_exist then
+    return
+  end
+
+  local func_name = strformat("greatwar_init_orders_%s", faction)
+
+  if type(_G[func_name]) ~= "function" then
+    _G[func_name] = function(dialog)
+      dialogs_common_logic.saved_dialogs[func_name] = dialog
+      dialogs_common_logic.parse_dialogs(dialog_structure[faction], func_name)
+    end
+  end
+end
+
+local function initialize_props()
+  for _, faction in pairs(sim_tables.factions) do
+    if faction ~= "monster" and faction ~= "zombied" then
+      initialize_props_file(faction)
+      initialize_function(faction)
+    end
+  end
+end
+
+function on_game_start()
+  initialize_props()
+end

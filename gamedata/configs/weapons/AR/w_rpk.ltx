@@ -1,0 +1,366 @@
+[wpn_rpk74]:weapon_probability,debugger_w_ar_category,default_weapon_params,wpn_rpk74_sounds
+$npc                                                                  = on
+$prefetch                                                             = 8
+$spawn                                                                = "weapons\wpn_rpk74"
+ammo_class                                                            = ammo_5.45x39_fmj, ammo_5.45x39_ap
+ammo_current                                                          = 180
+ammo_elapsed                                                          = 60
+ammo_limit                                                            = 210
+ammo_mag_size                                                         = 45
+ammo_mag_size_ui                                                      = 45
+animation_slot                                                        = 2
+bullet_speed                                                          = 960
+block_bore                                                            = true
+cam_return                                                            = 0
+cam_relax_speed                                                       = 15
+cam_relax_speed_ai                                                    = 120.75
+cam_dispersion                                                        = 1.2
+cam_dispersion_inc                                                    = 0.6	;увеличениe cam_dispersion с каждым выстрелом
+cam_dispersion_frac                                                   = 1.0	    ;ствол будет подыматься на cam_dispersion*cam_dispersion_frac +- cam_dispersion*(1-cam_dispersion_frac)
+cam_max_angle                                                         = 50.0      ;максимальный угол отдачи
+cam_max_angle_horz                                                    = 50.0      ;(degree) maximum shot horizontal degree
+cam_step_angle_horz                                                   = 1.9
+cform                                                                 = skeleton
+class                                                                 = WP_LR300
+condition_queue_shot_dec                                              = 0.0002
+condition_shot_dec                                                    = 0.000125
+control_inertion_factor                                               = 1.4f
+cost                                                                  = 16000
+crosshair_inertion                                                    = 5.50
+description                                                           = st_wpn_rpk74_descr
+ef_main_weapon_type                                                   = 2
+ef_weapon_type                                                        = 6
+fire_dispersion_base                                                  = 0.25 ;0.19
+fire_dispersion_condition_factor                                      = 2
+fire_distance                                                         = 650
+fire_modes                                                            = 1, -1
+fire_point                                                            = 0,0.218,0.656
+fire_point2                                                           = 0,0.161,0.583
+flame_particles                                                       = weapons\new_effects\akmsl
+grenade_class                                                         = ammo_vog-25
+grenade_flame_particles                                               = weapons\generic_shoot_00
+grenade_launcher_name                                                 = wpn_addon_grenade_launcher
+grenade_launcher_status                                               = 0
+grenade_launcher_x                                                    = 0
+grenade_launcher_y                                                    = 0
+GroupControlSection                                                   = spawn_group
+hand_dependence                                                       = 1
+hit_type                                                              = fire_wound
+holder_fov_modifier                                                   = 1.0
+holder_range_modifier                                                 = 1.0
+hud                                                                   = wpn_rpk74m_hud
+installed_upgrades                                                    = 
+inv_icon                                                              = ui_icon_equipment\weapons\wpn_rpk74
+inv_grid_height                                                       = 2
+inv_grid_width                                                        = 6
+inv_name                                                              = st_wpn_rpk74
+inv_name_short                                                        = st_wpn_rpk74
+use_dynamic_inv_icon                                                  = true
+; inventory icon
+cam_dist_inventory                                                    = 1.8
+fov_deg_inventory                                                     = 46
+frame_shift_ax_inventory                                              = -0.32
+frame_shift_ay_inventory                                              = -0.1
+; technician icon
+cam_dist_technician                                                   = 3.6
+fov_deg_technician                                                    = 40
+frame_shift_ax_technician                                             = -0.3
+frame_shift_ay_technician                                             = -0.2
+inv_weight                                                            = 5.0
+kill_msg_height                                                       = 30
+kill_msg_width                                                        = 69
+kill_msg_x                                                            = 0
+kill_msg_y                                                            = 123
+launch_speed                                                          = 0
+light_color                                                           = 0.6,0.5,0.3
+light_disabled                                                        = false
+light_range                                                           = 5
+light_time                                                            = 0.07
+light_var_color                                                       = 0.05
+light_var_range                                                       = 0.5
+max_radius                                                            = 70
+min_radius                                                            = 0
+misfire_end_condition                                                 = 0.1
+misfire_end_prob                                                      = 0.047
+misfire_probability                                                   = 0.005
+misfire_start_condition                                               = 0.6
+misfire_start_prob                                                    = 0.003
+orientation                                                           = 0, 0, 0
+PDM_disp_base                                                         = 1.5
+PDM_disp_vel_factor                                                   = 2.0
+PDM_disp_accel_factor                                                 = 2.0
+PDM_disp_crouch                                                       = 1.0
+PDM_disp_crouch_no_acc                                                = 1.0
+ph_mass                                                               = 5
+position                                                              = -0.026,-0.175,0
+orientation                                                           = 0,0,0
+reload_dof                                                            = 0.0, 0.5, 5, 2.9
+reload_empty_dof                                                      = 0.0, 0.5, 5, 3.5
+rpm                                                                   = 600
+rpm_empty_click                                                       = 200
+scheduled                                                             = off
+
+use_attachment_system                                                 = true
+scope_status                                                          = 2
+scope_zoom_factor                                                     = 73
+scopes                                                                = wpn_addon_scope
+addon_slot_1_offset                                                   = 2,0.000000,0.000000,0.000000,0.000000,0.000000,0.000000,addon_1
+addon_slot_2_offset                                                   = 102,0.000000,0.000000,0.000000,0.000000,0.000000,0.000000,addon_2
+addon_slot_3_offset                                                   = 137,0.000000,0.000000,0.000000,0.000000,0.000000,0.000000,addon_3
+addon_slot_4_offset                                                   = 138,0.000000,0.000000,0.000000,0.000000,0.000000,0.000000,addon_4
+addon_slot_mag_offset                                                 = 90,0.000000,0.076500,-0.045000,0.000000,0.000000,0.000000,mag30
+
+dont_detachable_slots                                                 = slot_2,slot_3,slot_4,slot_mag
+slot_2                                                                = atch_saiga12_grip_6
+slot_3                                                                = atch_ak_stock_1
+slot_4                                                                = atch_ak_cev_full_1
+slot_mag                                                              = atch_ak_mag_45_2
+
+parent_section                                                        = wpn_rpk74m
+; scope_x                                             = 23
+; scope_y                                             = 7
+shell_particles                                                       = weapons\shells\generic_shells_r_762_39
+shell_point                                                           = 0.07,0.2,0.466
+shell_dir                                                             = 0,1,0
+shell_bone                                                            = wpn_body
+silencer_bullet_speed                                                 = 970
+silencer_fire_distance                                                = 660
+silencer_light_color                                                  = 0.6,0.5,0.3
+silencer_light_range                                                  = 0.01
+silencer_light_time                                                   = 0.2
+silencer_light_var_color                                              = 0.05
+silencer_light_var_range                                              = 0.5
+silencer_name                                                         = wpn_sil_tgp-a
+silencer_smoke_particles                                              = weapons\generic_shoot_00
+silencer_status                                                       = 2
+silencer_x                                                            = 283
+silencer_y                                                            = -2
+single_handed                                                         = 0
+slot                                                                  = 2
+smoke_particles                                                       = weapons\generic_shoot_00
+startup_ammo                                                          = 90
+strap_bone0                                                           = bip01_spine2
+strap_bone1                                                           = bip01_spine1
+strap_orientation                                                     = -10,-5,10
+strap_position                                                        = -0.165,-0.38,0.15
+time_to_aim                                                           = 1.0
+inv_upgrade_icon                                                      = ui_icon_upgrade_equipment\weapons\wpn_rpk74
+upgrade_scheme                                                        = upgrade_scheme_ak74u
+upgrades                                                              = up_gr_firstab_ak74u, up_gr_seconab_ak74u, up_gr_thirdab_ak74u, up_gr_fourtab_ak74u, up_gr_fifthab_ak74u
+use_aim_bullet                                                        = false
+visual                                                                = dynamics\weapons\wpn_rpk\wpn_rpk74.ogf
+weapon_class                                                          = assault_rifle
+zoom_cam_relax_speed                                                  = 10	    ; scope & ironsight
+zoom_cam_relax_speed_ai                                               = 360
+zoom_cam_dispersion                                                   = 0.6
+zoom_cam_dispersion_inc                                               = 0.4
+zoom_cam_dispersion_frac                                              = 1.0
+zoom_cam_max_angle                                                    = 50.0
+zoom_cam_max_angle_horz                                               = 50.0
+zoom_cam_step_angle_horz                                              = 1.5
+zoom_dof                                                              = 0.5, 1.0, 180
+zoom_enabled                                                          = true
+zoom_rotate_time                                                      = 0.25
+
+shell_section_0                                                       = shell_5.45x39
+
+reload_time                                                           = 1.9
+reload_empty_time                                                     = 2.9
+
+; анимации камеры
+cam_anm_shoot                                                         = shoot\s3_e6_0, shoot\s3_e6_1 ; при выстреле
+cam_anm_reload                                                        = shoot\s3_e1_1, shoot\s3_e1_0 ; при перезарядке
+cam_anm_reload_misfire                                                = shoot\s3_e1_1, shoot\s3_e1_0 ; при заклинивании оружия
+cam_anm_swicth_mode                                                   = shoot\s3_e1_1, shoot\s3_e1_0 ; при переключении режимов стрельбы
+cam_anm_swicth_gl                                                     = shoot\s3_e1_1, shoot\s3_e1_0 ; при переключении на подствол
+cam_anm_aim_in                                                        = shoot\s3_e1_1, shoot\s3_e1_0 ; при вхождении в прицеливание
+cam_anm_aim_out                                                       = shoot\s3_e1_1, shoot\s3_e1_0 ; при выходе из прицеливания
+
+[wpn_rpk74m_hud]:hud_base
+aim_hud_offset_pos                                                    = -0.063390,0.023261,-0.064000
+aim_hud_offset_rot                                                    = 0.000750,0.001250,0.000000
+aim_hud_offset_pos_16x9                                               = -0.063390,0.023261,-0.064000
+aim_hud_offset_rot_16x9                                               = 0.000750,0.001250,0.000000
+anm_show                                                              = ak74_draw
+anm_hide                                                              = ak74_hide
+anm_idle                                                              = ak74_idle
+anm_idle_moving_slow                                                  = ak74_walk_slow
+anm_idle_moving                                                       = ak74_walk
+anm_shots                                                             = ak74_shoot, shoot
+anm_shots_when_aim                                                    = ak74_aim_shoot, shoot
+anm_reload                                                            = rpk74_reload, reload
+anm_reload_empty                                                      = rpk74_reload_empty, reload_empty
+anm_reload_misfire                                                    = ak74_revival, revival
+anm_idle_moving_crouch                                                = ak74_walk_slow_down
+anm_idle_aim                                                          = ak74_idle_aim
+anm_idle_aim_moving                                                   = ak74_aim_walk
+anm_bore                                                              = ak74_idle_aim
+anm_firemode                                                          = ak74_firemode
+anm_idle_sprint_start                                                 = ak74_sprint_start
+anm_idle_sprint                                                       = ak74_sprint
+anm_idle_sprint_end                                                   = ak74_sprint_end
+
+attach_place_idx                                                      = 0
+fire_bone                                                             = wpn_body
+fire_bone2                                                            = wpn_body
+fire_point                                                            = 0.000000,-0.006600,0.497201
+fire_point2                                                           = 0,0,0
+gl_hud_offset_pos                                                     = 0,0,0
+gl_hud_offset_pos_16x9                                                = 0,0,0
+gl_hud_offset_rot                                                     = 0,0,0
+gl_hud_offset_rot_16x9                                                = 0,0,0
+hands_position                                                        = 0.004800,-0.009400,-0.024700
+hands_orientation                                                     = 0,0,0
+hands_position_16x9                                                   = 0.004800,-0.009400,-0.024700
+hands_orientation_16x9                                                = 0,0,0
+item_orientation                                                      = 0,0,0
+item_position                                                         = 0,0,0
+item_visual                                                           = dynamics\weapons\wpn_rpk\wpn_rpk74_hud.ogf
+lean_hud_offset_pos                                                   = 0,0,0
+lean_hud_offset_rot                                                   = 0,0,0
+shell_bone                                                            = bullet
+shell_dir                                                             = 0.0, 1.0, 0.0
+shell_point                                                           = 0,0.025,0
+zoom_hide_crosshair                                                   = true
+
+
+[wpn_rpk74_ekp8_02]:wpn_rpk74
+slot_1                                                                = ekp8_02
+
+[wpn_rpk74_okp]:wpn_rpk74
+slot_1                                                                = okp
+
+[wpn_rpk74_rakurs]:wpn_rpk74
+slot_1                                                                = rakurs
+
+[wpn_rpk74_1p78gs]:wpn_rpk74
+slot_1                                                                = 1p78gs
+
+
+
+
+[wpn_rpk74m]:wpn_rpk74
+slot_2                                                                = atch_saiga12_grip_7
+slot_3                                                                = atch_ak_stock_2
+slot_4                                                                = atch_ak_cev_full_2
+slot_mag                                                              = atch_ak_mag_60_1
+
+[wpn_rpk74m_ekp8_02]:wpn_rpk74m
+slot_1                                                                = ekp8_02
+
+[wpn_rpk74m_okp]:wpn_rpk74m
+slot_1                                                                = okp
+
+[wpn_rpk74m_rakurs]:wpn_rpk74m
+slot_1                                                                = rakurs
+
+[wpn_rpk74m_1p78gs]:wpn_rpk74m
+slot_1                                                                = 1p78gs
+
+
+
+
+
+[wpn_rpk16]:wpn_rpk74m, wpn_rpk16_sounds
+$spawn                                                                = "weapons\wpn_rpk16"
+ammo_mag_size                                                         = 95
+ammo_mag_size_ui                                                      = 95
+cam_return                                                            = 0
+cam_relax_speed                                                       = 10			;скорость возврата в исходное положение
+cam_relax_speed_ai                                                    = 120.75
+cam_dispersion                                                        = 1.0
+cam_dispersion_inc                                                    = 0.6	;увеличениe cam_dispersion с каждым выстрелом
+cam_dispersion_frac                                                   = 0.8	    ;ствол будет подыматься на cam_dispersion*cam_dispersion_frac +- cam_dispersion*(1-cam_dispersion_frac)
+cam_max_angle                                                         = 50.0      ;максимальный угол отдачи
+cam_max_angle_horz                                                    = 50.0      ;(degree) maximum shot horizontal degree
+cam_step_angle_horz                                                   = 1.3		;(degree) size of step camera moved in horizontal position while shooting
+cost                                                                  = 56000
+description                                                           = st_wpn_rpk16_descr
+inv_icon                                                              = ui_icon_equipment\weapons\wpn_rpk16
+inv_grid_height                                                       = 2
+inv_grid_width                                                        = 6
+inv_name                                                              = st_wpn_rpk16
+inv_name_short                                                        = st_wpn_rpk16
+use_dynamic_inv_icon                                                  = true
+; inventory icon
+cam_dist_inventory                                                    = 1.8
+fov_deg_inventory                                                     = 46
+frame_shift_ax_inventory                                              = -0.28
+frame_shift_ay_inventory                                              = -0.08
+; technician icon
+cam_dist_technician                                                   = 3.6
+fov_deg_technician                                                    = 40
+frame_shift_ax_technician                                             = -0.3
+frame_shift_ay_technician                                             = -0.2
+inv_weight                                                            = 5.25
+parent_section                                                        = wpn_rpk16
+rpm                                                                   = 700
+reload_dof                                                            = 0.0, 0.5, 5, 3.9
+reload_empty_dof                                                      = 0.0, 0.5, 5, 5.0
+
+use_attachment_system                                                 = true
+scope_status                                                          = 2
+scope_zoom_factor                                                     = 73
+scopes                                                                = wpn_addon_scope
+addon_slot_1_offset                                                   = 0,0.000000,0.000000,0.000000,0.000000,0.000000,0.000000,addon_1
+addon_slot_2_offset                                                   = 0,0.000000,0.000000,0.000000,0.000000,0.000000,0.000000,addon_2
+addon_slot_3_offset                                                   = 0,0.000000,0.000000,0.000000,0.000000,0.000000,0.000000,addon_3
+addon_slot_4_offset                                                   = 0,0.000000,0.000000,0.000000,0.000000,0.000000,0.000000,addon_4
+
+silencer_x                                                            = 271
+silencer_y                                                            = 9
+hud                                                                   = wpn_rpk16_hud
+visual                                                                = dynamics\weapons\wpn_rpk\wpn_rpk16.ogf
+inv_upgrade_icon                                                      = ui_icon_upgrade_equipment\weapons\wpn_rpk16
+PDM_disp_base                                                         = 0.9
+PDM_disp_vel_factor                                                   = 1.6
+PDM_disp_accel_factor                                                 = 1.6
+PDM_disp_crouch                                                       = 1.0
+PDM_disp_crouch_no_acc                                                = 1.0
+zoom_cam_relax_speed                                                  = 10	    ; scope & ironsight
+zoom_cam_relax_speed_ai                                               = 360
+zoom_cam_dispersion                                                   = 0.5
+zoom_cam_dispersion_inc                                               = 0.4
+zoom_cam_dispersion_frac                                              = 0.7
+zoom_cam_max_angle                                                    = 50.0
+zoom_cam_max_angle_horz                                               = 50.0
+zoom_cam_step_angle_horz                                              = 1.0
+
+reload_time                                                           = 2.5
+reload_empty_time                                                     = 3.7
+
+[wpn_rpk16_hud]:wpn_rpk74m_hud
+aim_hud_offset_pos_16x9                                               = -0.071733,0.020872,0.000000
+aim_hud_offset_rot_16x9                                               = 0.001741,0.000116,0.000000
+aim_hud_offset_pos                                                    = -0.071733,0.020872,0.000000
+aim_hud_offset_rot                                                    = 0.001741,0.000116,0.000000
+anm_show                                                              = rpk16_draw
+anm_hide                                                              = rpk16_holster
+anm_idle                                                              = rpk16_idle
+anm_idle_moving_slow                                                  = rpk16_moving_slow
+anm_idle_moving                                                       = rpk16_moving
+anm_shots                                                             = rpk16_shoot, shoot
+anm_shots_when_aim                                                    = rpk16_shoot_aim, shoot
+anm_reload                                                            = rpk16_reload, reload
+anm_reload_empty                                                      = rpk16_reload_empty, reload_empty
+anm_reload_misfire                                                    = rpk16_misfire, misfire
+anm_idle_moving_crouch                                                = rpk16_crouch
+anm_idle_aim                                                          = rpk16_idle_aim
+anm_idle_aim_moving                                                   = rpk16_moving_aim
+anm_bore                                                              = rpk16_idle_aim
+anm_firemode                                                          = rpk16_firemode
+fire_point                                                            = 0.000000,0.002400,0.702200
+
+anm_idle_sprint_start                                                 = rpk16_sprint_start
+anm_idle_sprint                                                       = rpk16_sprint
+anm_idle_sprint_end                                                   = rpk16_sprint_end
+
+item_visual                                                           = dynamics\weapons\wpn_rpk\wpn_rpk16_hud.ogf
+hands_position_16x9                                                   = -0.020000,0.000000,-0.0610000
+hands_orientation_16x9                                                = 0,0,0
+hands_position_16x9                                                   = -0.020000,0.000000,-0.0610000
+hands_orientation_16x9                                                = 0,0,0
+shell_bone                                                            = shell
+shell_dir                                                             = 0.0, 1.0, 0.0
+shell_point                                                           = 0,0.03,0.15
+
