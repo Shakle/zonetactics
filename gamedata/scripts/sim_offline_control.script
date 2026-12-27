@@ -1149,19 +1149,27 @@ local function squad_on_npc_death(squad, npc, killer)
   calculate_squad_power(squad) -- FIXED
 end
 
-local OCS_SCAN_INTERVAL_MS = 1500
-local OCS_SCAN_ACTIVE_BUDGET = 8
-local OCS_SCAN_IDLE_BUDGET = 2
+local OCS_SCAN_INTERVAL_MS = 400
+local OCS_SCAN_SQUAD_COOLDOWN_MS = 1500
+local OCS_SCAN_IDS_REFRESH_MS = 1500
+local OCS_SCAN_ACTIVE_BUDGET = 2
+local OCS_SCAN_IDLE_BUDGET = 1
 local ocs_scan_next_at = 0
 local ocs_scan_cursor = 1
 local ocs_scan_idle_cursor = 1
 local ocs_scan_level = nil
+local ocs_scan_ids = {}
+local ocs_scan_ids_at = 0
+local ocs_scan_ids_tbl = nil
 
 local function reset_ocs_scanner()
   ocs_scan_next_at = 0
   ocs_scan_cursor = 1
   ocs_scan_idle_cursor = 1
   ocs_scan_level = nil
+  ocs_scan_ids = {}
+  ocs_scan_ids_at = 0
+  ocs_scan_ids_tbl = nil
 end
 
 local function get_actor_level_id()
@@ -1231,6 +1239,9 @@ local function actor_on_update()
     ocs_scan_level = actor_lvl
     ocs_scan_cursor = 1
     ocs_scan_idle_cursor = 1
+    ocs_scan_ids = {}
+    ocs_scan_ids_at = 0
+    ocs_scan_ids_tbl = nil
   end
 
   local lvl_tbl = squads_by_level[actor_lvl]
@@ -1238,9 +1249,17 @@ local function actor_on_update()
     return
   end
 
-  local ids = {}
-  for id, _ in pairs(lvl_tbl) do
-    ids[#ids + 1] = id
+  local ids = ocs_scan_ids
+  if ocs_scan_ids_tbl ~= lvl_tbl or ocs_scan_ids_at == 0 or now < ocs_scan_ids_at or
+      (now - ocs_scan_ids_at) >= OCS_SCAN_IDS_REFRESH_MS then
+    ids = {}
+    for id, _ in pairs(lvl_tbl) do
+      ids[#ids + 1] = id
+    end
+    table.sort(ids)
+    ocs_scan_ids = ids
+    ocs_scan_ids_at = now
+    ocs_scan_ids_tbl = lvl_tbl
   end
   local count = #ids
   if count == 0 then
@@ -1248,7 +1267,6 @@ local function actor_on_update()
     ocs_scan_idle_cursor = 1
     return
   end
-  table.sort(ids)
 
   local gg = type(game_graph) == "function" and game_graph() or nil
   local selected = {}
@@ -1271,7 +1289,7 @@ local function actor_on_update()
       local sq = resolve_actor_lvl_squad(id, lvl_tbl, actor_lvl, gg)
       if sq and sq.registered_in_simultaion == true then
         local last_scan = sq.gw_ocs_last_scan
-        if not (type(last_scan) == "number" and now >= last_scan and (now - last_scan) < OCS_SCAN_INTERVAL_MS) then
+        if not (type(last_scan) == "number" and now >= last_scan and (now - last_scan) < OCS_SCAN_SQUAD_COOLDOWN_MS) then
           local has_mgr = sq.sim_combat_manager ~= nil and not sq.sim_combat_manager.disbanded
           local is_active = (not sq.online or has_mgr) and
             (sq.current_action == 0 or has_mgr or sq.meta_combat_smart_id ~= nil)
@@ -1303,7 +1321,7 @@ local function actor_on_update()
       local sq = resolve_actor_lvl_squad(id, lvl_tbl, actor_lvl, gg)
       if sq and sq.registered_in_simultaion == true and not sq.online then
         local last_scan = sq.gw_ocs_last_scan
-        if not (type(last_scan) == "number" and now >= last_scan and (now - last_scan) < OCS_SCAN_INTERVAL_MS) then
+        if not (type(last_scan) == "number" and now >= last_scan and (now - last_scan) < OCS_SCAN_SQUAD_COOLDOWN_MS) then
           local has_mgr = sq.sim_combat_manager ~= nil and not sq.sim_combat_manager.disbanded
           local is_active = sq.current_action == 0 or has_mgr or sq.meta_combat_smart_id ~= nil
           if not is_active then
