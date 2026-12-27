@@ -1691,10 +1691,6 @@ function actor_on_update()
   process_pending_raises(tg)
 end
 
-function actor_on_update_slow()
-  process_pending_raises()
-end
-
 function on_level_changing()
   reset_state()
 end
@@ -1706,7 +1702,6 @@ function on_game_start()
   RegisterScriptCallback("npc_on_net_spawn",     npc_on_net_spawn)
   RegisterScriptCallback("npc_on_net_destroy",   npc_on_net_destroy)
   RegisterScriptCallback("actor_on_update",      actor_on_update)
-  RegisterScriptCallback("actor_on_update_slow", actor_on_update_slow)
   RegisterScriptCallback("on_level_changing",    on_level_changing)
   RegisterScriptCallback("actor_on_net_destroy", on_level_changing)
 end
