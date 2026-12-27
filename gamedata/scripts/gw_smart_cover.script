@@ -113,7 +113,10 @@ local function each_stalker(fn)
   end
 end
 local function graph_level(gvid)
-  return gvid and game_graph():vertex(gvid):level_id() or nil
+  local gg = gvid and game_graph()
+  if not gg or (gg.valid_vertex_id and not gg:valid_vertex_id(gvid)) then return nil end
+  local v = gg:vertex(gvid)
+  return v and v:level_id() or nil
 end
 local function current_level(npc)
   local obj = npc or db.actor
@@ -565,11 +568,31 @@ local function refresh_occupied(tg)
   end)
 end
 
+local function cached_pos(prev_by_id, id, name, here, pos)
+  local prev = prev_by_id and prev_by_id[id]
+  if prev and prev.name == name and prev.level == here and prev.pos and
+      prev.pos.x == pos.x and prev.pos.y == pos.y and prev.pos.z == pos.z then
+    return prev.pos
+  end
+  return vector():set(pos)
+end
+
 local function index(tg, here)
   if not here or (index_level == here and tg < next_index) then return end
+  local prev_by_id = nil
+  if index_level == here and #catalog > 0 then
+    prev_by_id = {}
+    for _, entry in ipairs(catalog) do
+      prev_by_id[entry.id] = entry
+    end
+  end
   next_index, catalog, index_level = tg + 2000, {}, here
-  for name, se in pairs(se_smart_cover and se_smart_cover.registered_smartcovers or {}) do
-    if not se.__gw_released and type(se.description) == "function" and on_level(se, here) then
+  local by_lvl = se_smart_cover and se_smart_cover.registered_smartcovers_by_lv_id
+  local src = (by_lvl and by_lvl[here]) or (se_smart_cover and se_smart_cover.registered_smartcovers) or {}
+  local use_lvl_bucket = (by_lvl and by_lvl[here]) ~= nil
+  for key, se in pairs(src) do
+    if not se.__gw_released and type(se.description) == "function" and (use_lvl_bucket or on_level(se, here)) then
+      local name = use_lvl_bucket and (se.dynamic_name or (type(se.name) == "function" and se:name()) or key) or key
       local own = se:section_name() == "gw_tactical_smart_cover"
       if own and not pool[name] then pool[name] = {id = se.id, last = tg, level = here} end
       -- Свои укрытия из прошлых запусков (в том числе со старым зеркальным поворотом) не переиспользуются.
@@ -577,14 +600,14 @@ local function index(tg, here)
         local description = se:description()
         if profiles[description] then
           catalog[#catalog + 1] = {name = name, id = se.id, description = description,
-            pos = vector():set(se.position), vid = se.m_level_vertex_id, level = here,
+            pos = cached_pos(prev_by_id, se.id, name, here, se.position), vid = se.m_level_vertex_id, level = here,
             facing = facing_of(se.angle and se.angle.y or 0, description)}
         end
       elseif not own and level.object_by_id(se.id) then
         local description = se:description()
         if description == "combat_front" or description == "combat_prone" then
           catalog[#catalog + 1] = {name = name, id = se.id, description = description, authored = true,
-            pos = vector():set(se.position), vid = se.m_level_vertex_id, level = here,
+            pos = cached_pos(prev_by_id, se.id, name, here, se.position), vid = se.m_level_vertex_id, level = here,
             facing = facing_of(se.angle and se.angle.y or 0, "gw_tactical_low")}
         end
       end
@@ -1184,9 +1207,17 @@ local function select(npc, r, focus, options, tg)
     end
   end
   -- se_smart_cover индексирует объекты по вершине; не перезаписывать таким объектом карту/сюжет.
-  for _, se in pairs(se_smart_cover.registered_smartcovers) do
-    if not se.__gw_released and on_level(se, here) and se.m_level_vertex_id == vid then
+  local by_lvl = se_smart_cover.registered_smartcovers_by_lv_id
+  if by_lvl and by_lvl[here] then
+    local occ = by_lvl[here][vid]
+    if occ and not occ.__gw_released then
       why = "another cover on this vertex"; return nil
+    end
+  else
+    for _, se in pairs(se_smart_cover.registered_smartcovers) do
+      if not se.__gw_released and on_level(se, here) and se.m_level_vertex_id == vid then
+        why = "another cover on this vertex"; return nil
+      end
     end
   end
   why = "pool full or spawn throttled"
