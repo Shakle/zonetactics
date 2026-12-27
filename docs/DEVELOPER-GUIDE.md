@@ -155,6 +155,7 @@ addons/zonetactics/             # Единственная папка аддон
 | Скрипт | Размер | Назначение | Конфиг | Зависимость от C++ |
 | --- | ---: | --- | --- | --- |
 | `gw_squad_combat.script` | ~1.15 МБ | Ядро отрядного боя, ролей, оповещения, оценки позиций и схемы `squad_combat` | `ai_tweaks/gw_squad_combat.ltx` | Высокая (`ray_pick_*`, `smart_cover_entered`, `head_target_orientation`, `is_sheer_*`) |
+| `gw_companion_alert.script` | ~6 КБ | Оповещение нанятых напарников об обстреле игрока и визуальном контакте, реакция на звук в `axr_beh` | `alert_enabled`, `reveal_attacker_on_hit`, `hit_reveal_radius`, `alert_squad_radius` в `gw_squad_combat.ltx` | Использует проверку линии огня из `gw_squad_combat` |
 | `gw_squad_tactics.script` | ~108 КБ | Общие решения: подтверждённый огонь, давление, цели, фланги, огневые рубежи | `ai_tweaks/gw_squad_combat.ltx` | Высокая |
 | `gw_smart_cover.script` | ~90 КБ | Создание/ведение временных `gw_tactical_smart_cover` укрытий | `ai_tweaks/gw_smart_cover_models.ltx` | Высокая (`can_save()`, `smart_cover_entered`, `smart_cover_animation_selector.cpp`) |
 | `gw_smart_cover_profiles.script` | ~6 КБ | Боевые позы и локальные координаты для временных укрытий | — | Средняя |
@@ -170,6 +171,18 @@ addons/zonetactics/             # Единственная папка аддон
 | `gw_lair_trace.script` | ~3 КБ | Диагностический лог гарнизонов у логов мутантов (не меняет состояние) | — | Нет |
 | `gw_squad_roster.script` | ~1.6 КБ | Подсчёт живого состава отряда для ПДА | — | Нет |
 | `gw_zt_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.5"`, `LABEL = "Zone Tactics 1.0.5"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.5` / `Zone Tactics 1.0.5`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
+
+#### Напарники игрока
+
+Оповещение получают бойцы из `axr_companions.non_task_companions` с флагом `npcx_is_companion` в пределах 35 м от игрока. Сохраняйте исключения напарников из обычных ролей атаки и обороны. Стрельбой управляет движок. Попадание по игроку подтверждает угрозу на 5 секунд для приказа «Защищать ГГ», даже если ещё не пришёл `npc_on_fighting_actor`.
+
+При звуке направленной очереди в пределах 12 м от игрока напарник может выбрать укрытие в радиусе 5 м от себя. Приказ «Ждать» сохраняет позицию. Звук сам по себе не добавляет противника в зрительную память.
+
+Проверка из корня репозитория
+
+```bash
+SIM_SMART_COVER=1 luajit macos-native/tests/gw_squad_combat/sim_companion_alert.lua gamedata/scripts/gw_squad_combat.script gamedata/configs/ai_tweaks/gw_squad_combat.ltx
+```
 
 ### 4.2. Изменённые ванильные скрипты (по группам)
 - **Боевые схемы и поведение:** `ai_stalker.script`, `rx_ff.script`, `xr_combat*.script`, `xr_cover.script`, `xr_danger.script`, `xr_eat_medkit.script`, `xr_help_wounded.script`, `xr_wounded.script`, `xrs_facer.script`, `xrs_kill_wounded.script`, `axr_fight_from_cover.script`, `axr_stalker_panic.script`, `post_combat_idle.script`, `xr_camper.script`, `xr_corpse_detection.script`, `xr_gather_items.script`.
