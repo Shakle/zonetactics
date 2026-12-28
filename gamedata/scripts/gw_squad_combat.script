@@ -919,6 +919,9 @@ function alert_direction(npc, tg)
   if not IsSquad(squad) or squad.current_action ~= 1 or is_service_squad(squad) then return nil end
   local now = tg or time_global()
   local g = sector_context(squad, now)
+  -- A patrol or camper must not take over a sector this fighter already cleared.
+  local st = g and db.storage[npc:id()]
+  if st and st.gw_sector_aborted_at and g.sector_at <= st.gw_sector_aborted_at then return nil end
   local sector_pos = g and g.sector_pos or nil
   local p = npc:position()
   if not sector_pos then
@@ -8630,17 +8633,32 @@ local function watch_sector(npc, st, squad, tg, short)
   r.watch_squad = squad.id
   r.watch_until = g.sector_at + hold_ms + check_ms
   r.watch_observed_at = g.sector_at
-  r.expire = math.min(r.expire, r.watch_until)
   r.target_id, r.firing, r.enemy_pos = nil, nil, nil
   r.bound_origin, r.bound_limit = r.watch_origin, WATCH_SHIFT
   r.watch_leader, r.watch_count = id, 0
+  local ahead = 0
   for m in squad:squad_members() do
     local other = roles[m.id]
     if other and other.role == "watch" and tg < other.expire then
       r.watch_count = r.watch_count + 1
       r.watch_leader = math.min(r.watch_leader, m.id)
+      if m.id < id then ahead = ahead + 1 end
     end
   end
+  -- One sentry covers the original bearing until the end. Others lower their
+  -- rifles in turn and peel off during the check. Marching squads only glance.
+  r.watch_relaxed = false
+  if not short and ahead > 0 and not squad_hot(g, tg) then
+    local ready_until = math.max(g.sector_at + hold_ms * 0.30, (g.fire_at or -math.huge) + FIGHT.hot_ms)
+    r.watch_relaxed = tg >= ready_until + (id % 4) * 1200
+    r.watch_until = r.watch_until - check_ms * math.min(1, ahead / 4)
+    if tg >= r.watch_until then
+      st.gw_sector_aborted_at = g.sector_at
+      roles[id] = nil
+      return false
+    end
+  end
+  r.expire = math.min(r.expire, r.watch_until)
   r.leash_center = home and home.position or nil
   r.leash_sqr = home and home.position and watch_leash2 or nil
   return true
@@ -20148,7 +20166,7 @@ function action_squad_combat:execute_watch(npc, r, tg)
   -- vector не имеет оператора ==: разные объекты через ~= сравнивать нельзя, только по ссылке
   if not rawequal(st.watch_origin, r.watch_origin) then
     st.watch_origin, st.anchor, st.bad = r.watch_origin, r.anchor, {}
-    st.watch_heading, st.watch_check_logged = nil, nil
+    st.watch_heading, st.watch_check_logged, st.watch_look_at = nil, nil, nil
     if st.vid and allowed(st.vid) then
       local kind, _, peek = rate_position(npc, st.vid, r.watch_focus)
       if kind == "corner" and not (peek and allowed(peek)) then
@@ -20220,20 +20238,22 @@ function action_squad_combat:execute_watch(npc, r, tg)
   end
   if r.watch_check then
     if not st.watch_check_logged then dbg("%s: checks the quiet threat sector", npc:name()); st.watch_check_logged = true end
-    if not leader or r.watch_count == 1 then
-      local angle = ({-25, 0, 25})[math.floor((tg + npc:id() % 3 * 700) / 3500) % 3 + 1]
-      local axis = flat_dir(r.watch_origin, r.watch_focus)
-      if axis then
-        axis = vector_rotate_y(axis, angle)
-        focus:set(r.watch_origin.x + axis.x * 45, r.watch_origin.y + TARGET_HEIGHT, r.watch_origin.z + axis.z * 45)
-      end
-    end
   else
     st.watch_check_logged = nil
   end
+  if r.watch_relaxed or (r.watch_check and (not leader or r.watch_count == 1)) then
+    local phase = math.floor((tg - r.watch_observed_at + (npc:id() * 1373) % 10500) / 3500)
+    local angle = (phase % 3 - 1) * 25
+    local axis = flat_dir(r.watch_origin, r.watch_focus)
+    if axis then
+      axis = vector_rotate_y(axis, angle)
+      focus:set(r.watch_origin.x + axis.x * 45, r.watch_origin.y + TARGET_HEIGHT, r.watch_origin.z + axis.z * 45)
+    end
+  end
   -- 2026-11-06: не смотреть в забор. Если прямо в сторону сектора в нескольких метрах преграда (место с обзором
   -- рядом не нашлось), наблюдать ближайшее открытое направление в пределах сектора, а не стену в шаге от себя.
-  if tg >= (st.watch_look_at or 0) then
+  if tg >= (st.watch_look_at or 0) or st.watch_seen_at ~= r.watch_observed_at then
+    st.watch_seen_at = r.watch_observed_at
     st.watch_look_at, st.watch_look = tg + 1500, nil
     local eye, axis0 = at_height(pos, EYE_STAND), flat_dir(pos, focus)
     if axis0 and not FIGHT.sight_line(eye, vector():set(pos.x + axis0.x * 6, eye.y, pos.z + axis0.z * 6)) then
@@ -20253,8 +20273,8 @@ function action_squad_combat:execute_watch(npc, r, tg)
   local spot = (st.kind == "corner" and st.peek_vid) or st.vid
   npc:set_dest_level_vertex_id(spot)
   local moving = not at_combat_spot(npc, spot, st)
-  state_mgr.set_state(npc, moving and "raid" or (peek and "threat_na" or "hide_na"), nil, nil,
-    {look_position = focus}, {fast_set = true})
+  local stance = not peek and "hide_na" or (r.watch_relaxed and "guard_na" or "threat_na")
+  state_mgr.set_state(npc, moving and "raid" or stance, nil, nil, {look_position = focus}, {fast_set = true})
 end
 
 -- Движок строит путь к вершине (в том числе через дверь), а не по лучу прямо сквозь здание.

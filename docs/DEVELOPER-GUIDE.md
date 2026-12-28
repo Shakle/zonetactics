@@ -199,6 +199,16 @@ addons/zonetactics/             # Единственная папка аддон
 SIM_SMART_COVER=1 luajit macos-native/tests/gw_squad_combat/sim_companion_alert.lua gamedata/scripts/gw_squad_combat.script gamedata/configs/ai_tweaks/gw_squad_combat.ltx
 ```
 
+#### Выход из боя
+
+В `xr_danger.script` тип события определяет таймер из `xr_danger.ltx`. В OpenXRay номера способов восприятия `visual`, `sound`, `hit` совпадают с номерами событий `bullet_ricochet`, `attack_sound`, `entity_attacked`. При выборе таймера приоритет у события. Для тела союзника отсчёт идёт от `death_time()` (12 с), для прямого попадания — от последнего попадания (15 с). Гибель источника угрозы снимает соответствующую тревогу после обновления кэша.
+
+В роли `watch` один боец прикрывает сектор до конца проверки. Остальные постепенно опускают оружие, осматривают фланги и по очереди возвращаются к делам. Новое сообщение об угрозе обновляет сектор, живой противник прерывает осмотр. На марше сохраняется короткая проверка.
+
+```bash
+SIM_SMART_COVER=1 luajit macos-native/tests/gw_squad_combat/sim_post_battle.lua gamedata/scripts/gw_squad_combat.script gamedata/configs/ai_tweaks/gw_squad_combat.ltx
+```
+
 ### 4.2. Изменённые ванильные скрипты (по группам)
 - **Боевые схемы и поведение:** `ai_stalker.script`, `rx_ff.script`, `xr_combat*.script`, `xr_cover.script`, `xr_danger.script`, `xr_eat_medkit.script`, `xr_help_wounded.script`, `xr_wounded.script`, `xrs_facer.script`, `xrs_kill_wounded.script`, `axr_fight_from_cover.script`, `axr_stalker_panic.script`, `post_combat_idle.script`, `xr_camper.script`, `xr_corpse_detection.script`, `xr_gather_items.script`.
 - **Менеджеры состояний, анимаций и движения:** `state_lib.script`, `state_mgr*.script` (8 файлов), `move_mgr.script`, `xr_reach_task.script`, `xr_walker.script`, `xr_patrol.script`, `xr_smartcover.script`, `xr_animpoint*.script`, `ph_door.script`, `smart_covers.script`.

@@ -31,11 +31,14 @@ local bd_types = {
   [danger_object.bullet_ricochet] = "bullet_ricochet",
   [danger_object.enemy_sound] = "enemy_sound",
   [danger_object.attack_sound] = "attack_sound",
-  [danger_object.entity_death] = "entity_death",
-  [danger_object.hit] = "hit",
-  [danger_object.sound] = "sound",
-  [danger_object.visual] = "visual"
+  [danger_object.entity_death] = "entity_death"
 }
+-- In OpenXRay visual/sound/hit are perception modes 0/1/2, not danger types.
+-- Only use them as types on builds with distinct IDs.
+for _, name in ipairs({"hit", "sound", "visual"}) do
+  local id = danger_object[name]
+  if id ~= nil and not bd_types[id] then bd_types[id] = name end
+end
 
 local function get_parsed_danger_condlist(cache_tbl, npc, key_name, section_name, source)
   local parsed = cache_tbl[key_name]
@@ -172,6 +175,7 @@ local function get_danger_object_and_id(danger)
   return resolved_object, resolved_id, dependent_object
 end
 
+local DANGER_TYPE_ENTITY_CORPSE = danger_object.entity_corpse
 local function get_best_danger_snapshot_data(npc)
   local snapshot = npc:best_danger_snapshot()
   if not (snapshot and snapshot.valid) then
@@ -192,7 +196,8 @@ local function get_best_danger_snapshot_data(npc)
 
   return {
     type = snapshot.type,
-    time = snapshot.time,
+    -- The engine stamps a visible corpse each time it is seen. Match get_danger_time().
+    time = snapshot.type == DANGER_TYPE_ENTITY_CORPSE and (danger_object and danger_object:death_time() or 0) or snapshot.time,
     position = snapshot.position,
     object = danger_object,
     dependent_object = dependent_object,
@@ -225,6 +230,12 @@ local function get_runtime_best_danger_data(npc, best_danger)
 end
 
 local function update_danger_snapshot(st, tg, bd_type, danger_time, danger_object_id, result, script_candidate)
+  if not result then
+    st.danger_time, st.inertion, st.type = nil, nil, nil
+  end
+  if st.last_eval_result ~= result or st.last_danger_type ~= bd_type or st.last_danger_object_id ~= danger_object_id then
+    st.__script_danger_eval_ttl, st.last_script_eval_time = nil, nil
+  end
   st.last_danger_type = bd_type
   st.last_danger_time = danger_time
   st.last_danger_object_id = danger_object_id
@@ -311,12 +322,11 @@ function get_danger_time(danger, npc)
 end
 
 local DANGER_TYPE_GRENADE = danger_object.grenade
-local DANGER_TYPE_ENTITY_CORPSE = danger_object.entity_corpse
 local DANGER_TYPE_ATTACKED = danger_object.attacked
 local DANGER_TYPE_ENEMY_SOUND = danger_object.enemy_sound
-local DANGER_TYPE_SOUND = danger_object.sound
-local DANGER_TYPE_HIT = danger_object.hit
-local DANGER_TYPE_VISUAL = danger_object.visual
+local DANGER_TYPE_SOUND = bd_types[danger_object.sound] == "sound" and danger_object.sound
+local DANGER_TYPE_HIT = bd_types[danger_object.hit] == "hit" and danger_object.hit
+local DANGER_TYPE_VISUAL = bd_types[danger_object.visual] == "visual" and danger_object.visual
 local SERVICE_DANGER_INERTION_MS = 4500
 local SERVICE_GRENADE_DIST_SQR = 8 * 8
 local SERVICE_VISIBLE_DIST_SQR = 8 * 8
@@ -892,7 +902,7 @@ local function is_generic_enemy_danger(
     return false
   end
 
-  if not (IsMonster(target_object) or IsStalker(target_object)) then
+  if not (IsMonster(target_object) or IsStalker(target_object)) or not target_object:alive() then
     return false
   end
 
@@ -906,10 +916,6 @@ local function is_generic_enemy_danger(
   end
 
   if (xrs_kill_wounded and xrs_kill_wounded.is_under_kill_wounded(npc)) then
-    return false
-  end
-
-  if not target_object:alive() then
     return false
   end
 
@@ -1046,7 +1052,10 @@ local function eval_danger(self)
   local danger = npc:best_danger()
   local danger_snapshot = danger and get_best_danger_snapshot_data(npc)
 
-  if not (danger) then
+  if not danger then
+    if self.a.last_eval_result then
+      update_danger_snapshot(self.a, time_global(), nil, nil, nil, false, false)
+    end
     return false
   end
 
@@ -1062,7 +1071,6 @@ local function eval_danger(self)
   end
   local bd_type = danger_snapshot and danger_snapshot.type or danger:type()
   local danger_time = danger_snapshot and danger_snapshot.time or get_danger_time(danger, npc)
-  local danger_pos = danger_snapshot and danger_snapshot.position or danger:position()
   local danger_object = danger_snapshot and danger_snapshot.resolved_object
   local danger_object_id = danger_snapshot and danger_snapshot.resolved_id or 0
   local dependent_object = danger_snapshot and danger_snapshot.dependent_object
@@ -1079,7 +1087,7 @@ local function eval_danger(self)
   local DANGER_EVAL_REUSE_MS = 350
   if
     (not talking_changed and self.a.last_danger_type == bd_type and self.a.last_danger_object_id == danger_object_id and
-      self.a.last_eval_time ~= nil and
+      self.a.last_danger_time == danger_time and self.a.last_eval_time ~= nil and
       (tg - self.a.last_eval_time) < DANGER_EVAL_REUSE_MS and
       self.a.last_eval_result ~= nil)
    then
@@ -1088,38 +1096,9 @@ local function eval_danger(self)
 
   local is_srv = is_service_or_explorer(npc)
 
-  -- Во время разговора снимаем только пассивную инерцию от трупа; реальные угрозы сохраняем.
-  if talking and self.a.type == DANGER_TYPE_ENTITY_CORPSE then
-    self.a.danger_time = nil
-    self.a.inertion = nil
-    self.a.type = nil
-  end
-
-  if (self.a.inertion and self.a.danger_time) then
-    if (self.a.type ~= bd_type and danger_time > self.a.danger_time) then
-    else
-      if (tg < self.a.danger_time + self.a.inertion) then
-        local inert_enemy = (bd_type ~= DANGER_TYPE_GRENADE) and (dependent_object or danger_object) or nil
-        if (is_srv and not is_danger(npc, danger, id, npc_comm, npc_pos, bd_type, danger_object, dependent_object, tg)) or
-            is_cross_floor_unseen_danger(npc, self.a.type, npc_pos, danger_pos, danger_object) or
-            (inert_enemy and (IsStalker(inert_enemy) or IsMonster(inert_enemy)) and inert_enemy:alive() and
-             not get_cached_is_enemy(npc, inert_enemy, tg)) then
-          -- Сбрасываем устаревшую инерцию звука с другого этажа или от игнорируемого врага
-          self.a.danger_time = nil
-          self.a.inertion = nil
-          self.a.type = nil
-          if is_srv then
-            return update_danger_snapshot(self.a, tg, bd_type, danger_time, danger_object_id, false, false)
-          end
-        else
-          return true
-        end
-      elseif (danger_time <= self.a.danger_time) then
-        return false
-      end
-    end
-  end
-
+  -- Inertion bounds the current event. Recheck its source after the short cache:
+  -- the shooter (or a fallen ally's killer) may have died, or the engine selected
+  -- a different event. Never transfer an earlier attack's deadline to that event.
   local bd_name = bd_types[bd_type]
   local inertion = get_cached_danger_inertion(npc, bd_name, tg)
   if is_srv and inertion > SERVICE_DANGER_INERTION_MS then
@@ -1678,7 +1657,16 @@ function action_danger:execute()
     return
   end
 
-  if (check_script_danger(npc:id())) then
+  -- A new threat can replace the old one without the planner leaving this action.
+  local bd_type = best_danger_data.type
+  local scripted = bd_type ~= danger_object.grenade and check_script_danger(npc:id())
+  local source = scripted and script_danger[npc:id()].id or best_danger_data.resolved_id
+  if self.a.action_type ~= bd_type or self.a.action_source ~= source or self.a.scripted ~= scripted then
+    self.a.action_type, self.a.action_source, self.a.scripted = bd_type, source, scripted
+    self.a.stage, self.a.last_pos, self.a.searched = 1, nil, nil
+    self.a.dtimer, self.a.__dtimer = nil, nil
+  end
+  if scripted then
     script_action_danger_scripted(npc, self.a)
     return
   end
@@ -1688,7 +1676,6 @@ function action_danger:execute()
   end
 
   local best_danger_object = best_danger_data.object or best_danger_data.resolved_object
-  local bd_type = best_danger_data.type
   local dependent_object = best_danger_data.dependent_object
 
   if (bd_type == danger_object.grenade) then
@@ -1696,6 +1683,9 @@ function action_danger:execute()
   elseif (bd_type == danger_object.entity_corpse) then
     script_action_danger_corpse(npc, self.a, best_danger, best_danger_object, dependent_object, bd_type)
   elseif (bd_type == danger_object.attacked) then
+    if not self.a.last_pos and best_danger_data.position then
+      self.a.last_pos = vector():set(best_danger_data.position)
+    end
     script_action_danger_attacked(npc, self.a, best_danger, best_danger_object, dependent_object, bd_type)
   elseif is_service_or_explorer(npc) then
     local bdo = dependent_object or best_danger_object
@@ -1707,6 +1697,7 @@ function action_danger:execute()
 end
 
 function action_danger:finalize()
+  self.a.action_type, self.a.action_source, self.a.scripted = nil, nil, nil
   self.a.stage = 1
   if (self.a.last_state) then
     state_mgr.set_state(self.object, self.a.last_state)
