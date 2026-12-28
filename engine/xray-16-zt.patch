@@ -9610,10 +9610,21 @@ index 5ec4ee5..d0379bc 100644
          NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementUpdatePath);
          PERF_SCOPE(mv_update_path); // 28-updatecl-main.md: movement/update_path
 diff --git a/src/xrGame/movement_manager.h b/src/xrGame/movement_manager.h
-index 45e9eb6..b3d90c0 100644
+index 45e9eb6..09a63a0 100644
 --- a/src/xrGame/movement_manager.h
 +++ b/src/xrGame/movement_manager.h
-@@ -143,6 +143,27 @@ protected:
+@@ -131,6 +131,10 @@ protected:
+     u8 m_try_skip_streak = 0; // successful TryPosition calls in a row (the hysteresis after a failure)
+     u8 m_try_skip_k = 0; // K of this NPC as of the last decision (refills m_try_skip_left on a success)
+     bool m_try_skip_after_skip = false; // the frame before the next check skipped TryPosition
++    // held_at_travel_point(): the previous update moved the NPC with collisions (TryPosition, physics); how long he has
++    // been held under or over the next point of the path
++    bool m_moved_with_collisions = false;
++    float m_held_at_point_time = 0.f;
+     // Live NPCs left high in the air (plans/optimization_mt/21-physics-step.md, 2026-10-15; ground snap): the
+     // diagnostics state of ground_diag() - the height above the AI floor at the previous update, how that update moved
+     // the NPC (a ground_branch value, movement_manager_physic.cpp), the latch of "higher than 3 m" and the updates spent
+@@ -143,6 +147,27 @@ protected:
      u16 m_ground_air_updates[4] = {}; // kinematic, TryPosition, physics, other
      // ground_snap(): the NPC is being lowered to the floor - keep on until it is there, not just under the threshold
      bool m_ground_snapping = false;
@@ -9641,7 +9652,7 @@ index 45e9eb6..b3d90c0 100644
  
  protected:
      float m_speed;
-@@ -198,6 +219,7 @@ private:
+@@ -198,6 +223,7 @@ private:
      void process_game_path();
      void reset_foreign_game_path(u32 game_vertex_id, u32 dest_level_vertex_id); // 50y
      void process_level_path();
@@ -9649,7 +9660,7 @@ index 45e9eb6..b3d90c0 100644
      void process_patrol_path();
  #ifdef USE_FREE_IN_RESTRICTIONS
      void verify_detail_path();
-@@ -226,8 +248,12 @@ private:
+@@ -226,8 +252,13 @@ private:
      // of a kinematic destination that hangs above it, and the lift diagnostics.
      void move_along_path_body(CPHMovementControl* movement_control, Fvector& dest_position, float time_delta, u8& branch);
      bool ground_floor_y(const Fvector& position, float refine_above, float& floor_y) const;
@@ -9660,10 +9671,11 @@ index 45e9eb6..b3d90c0 100644
 +    bool ground_surface_y(const Fvector& position, float ai_y, float& surface_y);
      bool ground_snap_excluded(CPHMovementControl* movement_control) const;
 +    float take_surface_route_offset(CPHMovementControl* movement_control, Fvector& start);
++    bool held_at_travel_point(const Fvector& position, float step, float time_delta);
      void ground_diag(CPHMovementControl* movement_control, const Fvector& position, u8 branch);
  
  protected:
-@@ -302,6 +328,7 @@ public:
+@@ -302,6 +333,7 @@ public:
  
  protected:
      bool move_along_path() const;
@@ -9784,7 +9796,7 @@ index a3ff230..bff90d1 100644
          {
              if (detail().completed(object().Position(), !detail().state_patrol_path()))
 diff --git a/src/xrGame/movement_manager_physic.cpp b/src/xrGame/movement_manager_physic.cpp
-index 07c08a3..d7630c2 100644
+index 07c08a3..7e65a94 100644
 --- a/src/xrGame/movement_manager_physic.cpp
 +++ b/src/xrGame/movement_manager_physic.cpp
 @@ -25,6 +25,10 @@
@@ -9942,9 +9954,9 @@ index 07c08a3..d7630c2 100644
 +    if (length_sqr > EPS)
 +        part = _max(0.f, _min(1.f, ((position.x - from.x) * dx + (position.z - from.z) * dz) / length_sqr));
 +    route_y = from.y + rise * part;
-     return true;
- }
- 
++    return true;
++}
++
 +// The AI plane selects the storey; a narrow static query finds the actual support on that storey.
 +// The cache holds a real support triangle, never a scalar height carried across a slope or another floor.
 +bool CMovementManager::ground_surface_y(const Fvector& position, float ai_y, float& surface_y)
@@ -10005,9 +10017,9 @@ index 07c08a3..d7630c2 100644
 +    if (!m_surface_valid)
 +        return false;
 +    surface_y = start.y - best;
-+    return true;
-+}
-+
+     return true;
+ }
+ 
 +float CMovementManager::take_surface_route_offset(CPHMovementControl* movement_control, Fvector& start)
 +{
 +    const bool valid = m_surface_route.valid;
@@ -10207,7 +10219,48 @@ index 07c08a3..d7630c2 100644
      const u8 kind = ground_branch_kind(branch);
      if (height > ground_on_floor)
      {
-@@ -747,6 +1061,8 @@ void CMovementManager::move_along_path_body(
+@@ -734,10 +1048,40 @@ void CMovementManager::move_along_path(CPHMovementControl* movement_control, Fve
+ {
+     u8 branch = gb_none;
+     move_along_path_body(movement_control, dest_position, time_delta, branch);
++    m_moved_with_collisions = branch == gb_try_ok || branch == gb_physics;
+     PERF_SCOPE(mv_ground); // 28-updatecl-main.md: movement/ground (ground_diag here, ground_snap in the body)
+     ground_diag(movement_control, dest_position, branch);
+ }
+ 
++// The points of the path lie on the AI planes, at a border of two cells on the plane of the cell being left: up to 0.65 m
++// from the tread an NPC really stands on. A point is passed when the step of the frame covers the 3D distance to it.
++// With a neighbour the NPC is moved with collisions, they keep him on the tread, and the height left is more than a
++// step: he stood right under or over the point for as long as the neighbour was there (predban, the stairs of
++// pre_baza2). An NPC held like that for a moment has passed the point: true, the caller takes the next one. Everybody
++// who gets past a point by himself never comes here; kinematic movement reaches the height and is left alone, and so is
++// a ladder link, there the height is the way itself (see ground_route_y).
++bool CMovementManager::held_at_travel_point(const Fvector& position, float step, float time_delta)
++{
++    const auto& path = detail().path();
++    const u32 index = detail().curr_travel_point_index();
++    const Fvector& from = path[index].position;
++    const Fvector& to = path[index + 1].position;
++    const float height = _abs(to.y - position.y);
++    const float rise = to.y - from.y;
++    if (!m_moved_with_collisions || height <= step || height > npc_surface::continued_height_error ||
++        position.distance_to_xz_sqr(to) > _sqr(npc_surface::held_point_distance) ||
++        (_abs(rise) > npc_surface::ladder_rise && rise * rise > from.distance_to_xz_sqr(to)))
++    {
++        m_held_at_point_time = 0.f;
++        return false;
++    }
++    m_held_at_point_time += time_delta;
++    if (m_held_at_point_time < npc_surface::held_point_time)
++        return false;
++    m_held_at_point_time = 0.f;
++    return true;
++}
++
+ void CMovementManager::move_along_path_body(
+     CPHMovementControl* movement_control, Fvector& dest_position, float time_delta, u8& branch)
+ {
+@@ -747,6 +1091,8 @@ void CMovementManager::move_along_path_body(
  
      Fvector motion;
      dest_position = object().Position();
@@ -10216,7 +10269,23 @@ index 07c08a3..d7630c2 100644
  
      float precision = 0.5f;
  
-@@ -826,7 +1142,7 @@ void CMovementManager::move_along_path_body(
+@@ -820,13 +1166,23 @@ void CMovementManager::move_along_path_body(
+     float desirable_dist = desirable_speed * time_delta;
+     float dist;
+ 
++    if (held_at_travel_point(path_start, desirable_dist, time_delta))
++    {
++        on_travel_point_change(detail().m_current_travel_point);
++        if (++detail().m_current_travel_point + 1 >= detail().path().size())
++        {
++            m_speed = 0.f; // that was the last point: the path is completed
++            return;
++        }
++    }
++
+     // position_computation
+     Fvector dir_to_target;
+     float dist_to_target;
      u32 current_travel_point = detail().m_current_travel_point;
      {
          PERF_SCOPE(mv_path_position); // 28-updatecl-main.md: movement/path_position
@@ -10225,7 +10294,7 @@ index 07c08a3..d7630c2 100644
              dist, dist_to_target, dir_to_target);
      }
  
-@@ -842,12 +1158,11 @@ void CMovementManager::move_along_path_body(
+@@ -842,12 +1198,11 @@ void CMovementManager::move_along_path_body(
      // 	steer_offs.mul(time_delta*1000.f);
      // 	movement_control->AddControlVel(steer_offs);
  
@@ -10241,7 +10310,7 @@ index 07c08a3..d7630c2 100644
  #pragma todo("Dima to ? : is this correct?")
          if (current_travel_point + 1 < detail().path().size())
              detail().m_current_travel_point = current_travel_point + 1;
-@@ -860,16 +1175,43 @@ void CMovementManager::move_along_path_body(
+@@ -860,16 +1215,43 @@ void CMovementManager::move_along_path_body(
      }
      //	Msg					("[%6d][%s] curr_tp=%d",Device.dwFrame,*object().cName(),detail().m_current_travel_point);
  
@@ -10288,7 +10357,7 @@ index 07c08a3..d7630c2 100644
      }
      else
      {
-@@ -879,122 +1221,255 @@ void CMovementManager::move_along_path_body(
+@@ -879,122 +1261,255 @@ void CMovementManager::move_along_path_body(
          count_forced_kinematic();
      }
  
@@ -10374,7 +10443,8 @@ index 07c08a3..d7630c2 100644
 +            }
 +
 +            if (step_dist_to_target < EPS_L)
-+            {
+             {
+-                npc_cpp_profile::count(ENpcCppProfileStage::MovementNearestCloseContact);
 +                if (detail().m_current_travel_point != step_travel_point)
 +                    on_travel_point_change(detail().m_current_travel_point);
 +                if (step_travel_point + 1 < detail().path().size())
@@ -10417,8 +10487,7 @@ index 07c08a3..d7630c2 100644
 +            PERF_SCOPE(mv_collision_move);
 +
 +            if (!movement_control->TryPosition(step_dest))
-             {
--                npc_cpp_profile::count(ENpcCppProfileStage::MovementNearestCloseContact);
++            {
 +                NPC_CPP_PROFILE_SCOPE(ENpcCppProfileStage::MovementTryPositionFail);
 +                PERF_SCOPE(mv_try_fail);
 +                branch = gb_physics;
@@ -10642,7 +10711,7 @@ index 07c08a3..d7630c2 100644
      /*
      } else { // есть физ. объекты
  
-@@ -1008,7 +1483,6 @@ void CMovementManager::move_along_path_body(
+@@ -1008,7 +1523,6 @@ void CMovementManager::move_along_path_body(
          */
  
      // установить скорость
