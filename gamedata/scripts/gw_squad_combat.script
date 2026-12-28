@@ -130,7 +130,9 @@ local FIGHT = {
   far_march = cfg_bool("far_march", true),
   far_answer = cfg_bool("far_answer", true),
   far_answer_dist = cfg_range("far_answer_dist", 85, 200),
+  far_answer_npc = cfg_bool("far_answer_npc", true),
   far_state = {},
+  far_near = {},
   route_bounds = cfg_bool("route_bounds", true),
   -- 2026-11-10: отряд - одно целое: стрелок с рабочей линией не остаётся дальше этого позади закрепившихся передних
   cohesion_lag = cfg_float("cohesion_lag", 18),
@@ -10010,18 +10012,42 @@ end
 
 -- 2026-12-28. Игрок обстреливает издалека, откуда NPC его не видят (зрение около 80 м). Раньше боец на посту стоял
 -- под пулями и смотрел в его сторону. Теперь винтовка коротко отвечает по последнему известному месту, если линия
--- огня чистая, а между очередями боец приседает. Только против игрока и только пока он стреляет (under_fire_from):
--- бои ближе far_answer_dist и бои NPC между собой идут как раньше.
+-- огня чистая, а между очередями боец приседает. Только пока стрелок стреляет (under_fire_from): бои ближе
+-- far_answer_dist идут как раньше.
+-- То же для стрелка-NPC (far_answer_npc): с оптикой он видит до 170 м, а цель его не видит. Ответная очередь вслепую
+-- сама обстрелом не считается, иначе два отряда без конца стреляли бы друг в друга по памяти.
 function FIGHT.far_threat(npc, enemy, tg)
-  if not (FIGHT.far_answer and enemy and enemy:id() == 0 and enemy:alive()) or npc:see(enemy) or
-      not under_fire_from(npc, enemy) then return nil end
+  if not (FIGHT.far_answer and enemy and IsStalker(enemy) and enemy:alive()) then return nil end
+  local eid = enemy:id()
+  if eid ~= 0 and (not FIGHT.far_answer_npc or IsWounded(enemy)) then return nil end
+  if npc:see(enemy) or character_community(npc) == "zombied" or not under_fire_from(npc, enemy) then return nil end
+  local es = eid ~= 0 and FIGHT.far_state[eid]
+  if es and es.fired_at and tg - es.fired_at < 2 * FIGHT.hot_ms and not enemy:see(npc) then return nil end
   local pos = tactics.known_position(npc, enemy, tg, nil, FIGHT.hot_ms)
   local d2 = pos and npc:position():distance_to_sqr(pos)
   if not d2 or d2 < FIGHT.far_answer_dist[1] ^ 2 or d2 > FIGHT.far_answer_dist[2] ^ 2 then return nil end
   return pos
 end
 
--- Стреляет по памяти, поэтому кладёт очередь рядом: игрока прижимает и заставляет сменить место, а не убивает
+-- Рядом известен другой враг: ближний бой важнее дальнего стрелка, защитник не садится за укрытие от одного него.
+function FIGHT.nearer_enemy(npc, eid, tg)
+  local s = FIGHT.far_near[npc:id()]
+  if s and s.eid == eid and tg - s.at < 1000 then return s.near end
+  local near, pos = false, npc:position()
+  for o in npc:memory_visible_objects() do
+    local obj = o:object()
+    if obj and obj:id() ~= eid and obj:id() ~= npc:id() and tg - o.level_time < KNOWN_ENEMY_MS and IsStalker(obj) and
+        obj:alive() and not IsWounded(obj) and npc:relation(obj) >= game_object.enemy and
+        pos:distance_to_sqr(obj:position()) < FIGHT.far_answer_dist[1] ^ 2 then
+      near = true
+      break
+    end
+  end
+  FIGHT.far_near[npc:id()] = {eid = eid, at = tg, near = near}
+  return near
+end
+
+-- Стреляет по памяти, поэтому кладёт очередь рядом: стрелка прижимает и заставляет сменить место, а не убивает
 -- из невидимости. Чистый ствол проверяется по самой линии: дальняя цель почти не сдвигает ствол вбок.
 function FIGHT.far_aim(npc, pos, tg, stand)
   local w = FIGHT.loaded_weapon(npc)
@@ -10035,7 +10061,10 @@ function FIGHT.far_aim(npc, pos, tg, stand)
   for _, side in ipairs({s.side, -s.side}) do
     for _, h in ipairs({TARGET_HEIGHT, FIGHT.head_height}) do
       local aim = vector():set(pos.x - dir.z * side, pos.y + h, pos.z + dir.x * side)
-      if FIGHT.bullet_line(muzzle, aim) and tactics.safe_lane(npc, aim, tg) then return aim end
+      if FIGHT.bullet_line(muzzle, aim) and tactics.safe_lane(npc, aim, tg) then
+        s.fired_at = tg
+        return aim
+      end
     end
   end
 end
@@ -18441,7 +18470,7 @@ function FIGHT.find_shelter(npc, r, st, focus, tg, radius, range, steps, support
   return best, best_kind, best_peek, best_protected
 end
 
--- 2026-12-28. Защитник точки под дальним обстрелом игрока. Обзора отсюда всё равно нет, поэтому из укрытия он за ним
+-- 2026-12-28. Защитник точки под дальним обстрелом. Обзора отсюда всё равно нет, поэтому из укрытия он за ним
 -- не выходит; кто на виду - идёт в ближайшее защищённое место в пределах точки. Винтовка на месте отвечает
 -- короткими очередями, остальные сидят пригнувшись.
 function action_squad_combat:far_defend(npc, r, enemy, pos, tg)
@@ -20970,7 +20999,7 @@ function action_squad_combat:execute()
   if r.role == "hold" and r.leash_center and not (see or ladder_now or owns_cover or r.entry or r.redeploy or
       r.zomb_fallback or r.service_post or r.rear_look or r.ladder_hold) then
     local far_pos = FIGHT.far_threat(npc, enemy, tg)
-    if far_pos then
+    if far_pos and not FIGHT.nearer_enemy(npc, enemy:id(), tg) then
       self:far_defend(npc, r, enemy, far_pos, tg)
       return
     end
@@ -21906,7 +21935,8 @@ function action_squad_combat:execute()
   if not aim and not see and not sniper then
     aim = FIGHT.edge_aim(npc, st, r, enemy, ene_pos, stand, suppress_ms, proven, tg)
   end
-  local far_pos = not aim and not see and FIGHT.far_threat(npc, enemy, tg)
+  -- наступающие отвечают издалека только игроку: перебежки в бою отрядов NPC идут как раньше
+  local far_pos = not aim and not see and (enemy:id() == 0 or r.role == "hold") and FIGHT.far_threat(npc, enemy, tg)
   local far_fire = far_pos and (FIGHT.far_burst(npc, tg) or st.kind == "window" or st.kind == "corner")
   if far_fire then
     aim = FIGHT.far_aim(npc, far_pos, tg, stand)
@@ -22800,6 +22830,7 @@ local function forget(id, destroyed)
   end
   hit_at[id] = nil
   FIGHT.far_state[id] = nil
+  FIGHT.far_near[id] = nil
   fighter_squad[id] = nil
   local_contact[id] = nil
   actor_hit_at[id] = nil

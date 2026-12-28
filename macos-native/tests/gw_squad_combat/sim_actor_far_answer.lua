@@ -1,6 +1,7 @@
 -- SIM_SMART_COVER=1 luajit macos-native/tests/gw_squad_combat/sim_actor_far_answer.lua gamedata/scripts/gw_squad_combat.script gamedata/configs/ai_tweaks/gw_squad_combat.ltx
 -- Игрок обстреливает с 85-200 м, где NPC его не видят: винтовка отвечает короткими очередями рядом с последним
--- известным местом и приседает между ними, остальные прячутся. Ближе, без стрельбы и против NPC всё как раньше.
+-- известным местом и приседает между ними, остальные прячутся. Так же и против снайпера-NPC. Ближе и без стрельбы
+-- всё как раньше.
 assert(os.getenv("SIM_SMART_COVER") == "1")
 dofile((arg[0]:match("^(.*/)") or "") .. "sim_dynamics.lua")
 local F = assert(GW_COMBAT_FIXTURE)
@@ -70,9 +71,32 @@ case("a silent actor, a visible actor and an actor nearer than 85 m or beyond 20
   for _, d in ipairs({60, 84, 201}) do at(d); assert(post(men[1], 5000, true).none == 51, d .. " m") end
   at(95); men[1].can_see = nil; assert(men[1]:see(actor)); assert(post(men[1], 5000, true).none == 51)
 end)
-case("another NPC firing from the same distance changes nothing", function()
-  at(120); for _, n in ipairs(men) do n.enemy = foe end
-  assert(post(men[1], 8000, true, foe).none == 81)
+-- стрелок-NPC: с оптикой он видит дальше, чем видят его
+local function sniper(d, sees)
+  actor.pos = F.vec(x + 300, 0); foe.pos = F.vec(x, d)
+  if sees then foe.can_see = nil else foe.can_see = false end
+  for _, n in ipairs(men) do n.enemy, n.mem_at, n.mem_pos = foe, F.time(), F.vec(x, d) end
+end
+case("an NPC sniper out of sight gets the same answer, and it ends with his attack", function()
+  for _, d in ipairs({90, 130, 190}) do
+    sniper(d, true); local r = post(men[1], 20000, true, foe)
+    assert(r.fire > 40 and r.hide > 40 and r.bursts >= 3, ("%d m: fire %d hide %d"):format(d, r.fire, r.hide))
+  end
+  F.advance(12500); assert(M.far_post_answer(men[1], foe, F.time()) == nil)
+  for _, d in ipairs({60, 84}) do sniper(d, true); assert(post(men[1], 5000, true, foe).none == 51, d .. " m") end
+  sniper(120, true); foe.lying = true; assert(post(men[1], 5000, true, foe).none == 51, "a wounded shooter")
+  foe.lying = nil
+end)
+case("two posts that see nobody do not keep each other firing", function()
+  sniper(120, false)
+  foe.enemy, foe.mem_at, foe.mem_pos = men[1], F.time(), F.vec(men[1].pos.x, men[1].pos.z)
+  hit(foe, men[1])
+  local answered
+  for _ = 1, 60 do
+    F.advance(100); local _, _, fires = M.far_post_answer(foe, men[1], F.time()); answered = answered or fires
+  end
+  assert(answered, "the first one answers")
+  assert(post(men[1], 8000, true, foe).none == 81, "a blind answer is not an attack")
 end)
 case("the fire ends with the attack", function()
   at(120); post(men[1], 6000, true)
@@ -165,5 +189,24 @@ case("an enemy squad in sight comes first even while the actor keeps shooting fr
   end
   for _, n in ipairs(men) do n.see = nil end
   assert(at_foe > 40 and at_actor == 0, at_foe .. " / " .. at_actor)
+end)
+case("defenders under an NPC sniper's fire leave the open and stay inside their point", function()
+  sniper(120, true); F.walls({{x - 10, 3, x - 5, 3, 1.2}, {x + 5, 3, x + 10, 3, 1.2}}); F.engage(men, {foe})
+  local fire, late_open = 0, 0
+  for i = 1, 140 do
+    for k, n in ipairs(men) do
+      n.enemy, n.mem_at, n.mem_pos = foe, F.time(), F.vec(x, 120)
+      if (i + k * 3) % 6 == 0 then hit(n, foe) end
+    end
+    F.tick(men, 250)
+    for _, n in ipairs(men) do
+      assert(n.pos:distance_to(F.vec(x, 0)) < 33, "left the point")
+      if FIRE[n.state] then fire = fire + 1; assert(F.db.storage[n:id()].state_mgr.gw_fire_target_id == foe:id()) end
+      if i > 60 and level.ray_pick_cover(vector():set(n.pos.x, 0.9, n.pos.z), vector():set((x - n.pos.x) / 120, 0, (120 - n.pos.z) / 120):normalize(), 60) < 0 then
+        late_open = late_open + 1
+      end
+    end
+  end
+  assert(fire > 20 and late_open == 0, fire .. " / " .. late_open)
 end)
 print(passed .. " actor far answer cases passed")
