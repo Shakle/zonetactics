@@ -141,6 +141,13 @@ addons/zonetactics/             # Единственная папка аддон
 ### 3.8. `src/Layers/` (14 файлов, `+366 / -8`)
 - **`xrRenderGL/glHW.cpp`, `glUploadContext.{cpp,hpp}`, `glState.cpp`, `glBufferUtils.cpp`, `glTexture.cpp`, `xrRender/ShaderResourceTraits.h`, `dxImGuiRender.cpp`, `xrRender_R2/*`:** совместимость OpenGL-рендера на macOS / Apple Silicon и правки работы с ресурсами/ImGui.
 
+### 3.8.1. Скорость загрузки уровней (только macOS)
+- **Оптимизация компилятора:** у `ReleaseMasterGold` в CMake нет своих флагов, поэтому движок для Mac собирался без оптимизации (`-O0`). Флаги `-O2 -DNDEBUG -fno-strict-aliasing -fno-delete-null-pointer-checks` теперь передают `Build-Mac.command` и `build-zt.yml`. Последний нужен из-за проверок `if (this)`.
+- **`xrRender/ModelPool.cpp`:** внешний SSD по USB (от 400 МБ/с) больше не считается медленным диском, хотя первый блок при 11 потоках приходит позже 4 мс.
+- **`xrRender/ResourceManager.cpp`:** на быстром диске текстуры заранее читают 6 потоков, на медленном один, как раньше.
+- **`xrScriptEngine/script_engine.cpp`:** JIT в LuaJIT выключен на macOS ARM64. Он ни разу не получал память рядом с кодом виртуальной машины и только тратил время на повторные попытки. **Не включать:** с выделенной памятью эта версия LuaJIT роняла игру в первом же бою.
+- Всё под `#if defined(XR_PLATFORM_APPLE)`: на Windows порог диска, число потоков чтения и JIT прежние.
+
 ### 3.9. Инфраструктура сборки и запуска (`misc/windows/`, `.github/workflows/`)
 - **`misc/windows/Start-ZT.cpp` + `Start-ZT.rc`:** нативный Win32 GUI-пускач (`/SUBSYSTEM:WINDOWS`, иконка `stalker_cop.ico`, 0 окон консоли):
   - сам находит `fsgame.ltx` в родительской папке Global War (на 1–2 уровня выше), проверяет `bin\xrEngine.exe` и `gamedata` внутри папки аддона и задаёт рабочую директорию процесса на корень Global War;

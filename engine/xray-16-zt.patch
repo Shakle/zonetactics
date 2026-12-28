@@ -1,5 +1,5 @@
 diff --git a/src/Layers/xrRender/ModelPool.cpp b/src/Layers/xrRender/ModelPool.cpp
-index 759b325..a0ce286 100644
+index 759b325..b6c9fb3 100644
 --- a/src/Layers/xrRender/ModelPool.cpp
 +++ b/src/Layers/xrRender/ModelPool.cpp
 @@ -106,7 +106,7 @@ struct ModelPool_mtlock
@@ -11,6 +11,111 @@ index 759b325..a0ce286 100644
              xray::perf::AddTimeSlow(xray::perf::Metric::modelpool_lock_hold, xray::perf::Ticks() - t_hold0);
          ModelPool_Mutex.Leave();
          --g_modelpool_lock_depth;
+@@ -180,6 +180,10 @@ constexpr u32 kDiskProbeMinFiles = 20;
+ constexpr u64 kDiskProbeUs = 2000000;
+ constexpr double kDiskSlowMBps = 80.0;
+ constexpr u64 kDiskSlowMedianUs = 4000;
++#if defined(XR_PLATFORM_APPLE)
++// macOS: a USB / Thunderbolt SSD. 11 threads queue on one bridge, so the first chunk waits, but the disk is not slow.
++constexpr double kDiskFastMBps = 400.0;
++#endif
+ 
+ std::atomic_bool s_disk_slow{ false }; // measured slow (the profile's own Slow is read from the profile)
+ 
+@@ -241,7 +245,11 @@ private:
+         const u64 median_us = first_us[files / 2];
+         // the threads read at the same time: the speed of one of them times their number
+         const double mbps = read_us ? double(bytes) / double(1024 * 1024) / (double(read_us) / 1e6) * threads : 0.0;
++#if defined(XR_PLATFORM_APPLE)
++        const bool slow = mbps < kDiskSlowMBps || (median_us > kDiskSlowMedianUs && mbps < kDiskFastMBps);
++#else
+         const bool slow = mbps < kDiskSlowMBps || median_us > kDiskSlowMedianUs;
++#endif
+         const bool by_profile = disk_slow_by_profile();
+         Msg("* [prefetch] disk: %.0f MB/s, median %.2f ms to the first chunk over %u files (%u warm threads) -> %s%s",
+             mbps, median_us / 1000.0, static_cast<u32>(files), threads, slow ? "slow" : "fast",
+diff --git a/src/Layers/xrRender/ResourceManager.cpp b/src/Layers/xrRender/ResourceManager.cpp
+index 1e52f7b..7678e9e 100644
+--- a/src/Layers/xrRender/ResourceManager.cpp
++++ b/src/Layers/xrRender/ResourceManager.cpp
+@@ -56,6 +56,8 @@ struct TextureWarmReader
+     u32 loaded{}; // the textures created already: passed from the start
+     std::atomic_bool stop{};
+     std::atomic_bool finished{};
++    std::atomic<size_t> next_read{0}; // the next of to_read, shared by the reader threads
++    std::atomic<u32> running{1}; // reader threads not through yet (set before they start)
+     std::atomic<u32> files{0};
+     std::atomic<u64> waited_us{0};
+ 
+@@ -122,8 +124,11 @@ void texture_warm_thread(TextureWarmReader* R)
+ {
+     const size_t n = R->textures->size();
+     const size_t m = R->to_read.size();
+-    for (size_t k = 0; k < m && !R->stop.load(std::memory_order_relaxed); ++k)
++    while (!R->stop.load(std::memory_order_relaxed))
+     {
++        const size_t k = R->next_read.fetch_add(1, std::memory_order_relaxed);
++        if (k >= m)
++            break;
+         // The lead in textures to read: the loads take the created ones without waiting (the counter of the tasks
+         // runs past the end by up to a task each)
+         const auto taken_to_read = [R, n] {
+@@ -137,7 +142,8 @@ void texture_warm_thread(TextureWarmReader* R)
+             R->files.fetch_add(1, std::memory_order_relaxed);
+         R->passed[i].store(1, std::memory_order_release);
+     }
+-    R->finished.store(true, std::memory_order_release);
++    if (R->running.fetch_sub(1, std::memory_order_acq_rel) == 1)
++        R->finished.store(true, std::memory_order_release);
+ }
+ 
+ // 50r-slow-disk-async-textures.md (plans/optimization_mt): the async loading of textures on a slow disk (an HDD, USB or
+@@ -1268,10 +1274,15 @@ void CResourceManager::DeferredUpload()
+             reader->files.load(), static_cast<u32>(reader->waited_us.load() / 1000), reader->loaded);
+     }
+ #elif defined(USE_OGL) // XXX: OGL: Set additional contexts for all worker threads?
+-    if (ModelPoolDiskSlow() && !m_textures.empty())
++#if defined(XR_PLATFORM_APPLE)
++    const u32 readers = ModelPoolDiskSlow() ? 1 : 6; // several on an SSD: only main creates the textures here
++#else
++    const u32 readers = ModelPoolDiskSlow() ? 1 : 0;
++#endif
++    if (readers && !m_textures.empty())
+     {
+-        // 50a-stage1-prefetch.md: a slow disk - the reader goes ahead of the loads on main, the conversion and the
+-        // upload of a texture overlap the reading of the next ones
++        // 50a-stage1-prefetch.md: the readers go ahead of the loads on main, the conversion and the upload of a texture
++        // overlap the reading of the next ones
+         xr_vector<CTexture*> textures;
+         {
+             ScopeLock scope(&m_textures_lock);
+@@ -1282,7 +1293,10 @@ void CResourceManager::DeferredUpload()
+         std::atomic<size_t> next{0};
+         TextureWarmReader reader;
+         reader.prepare(textures, next);
+-        std::thread reader_thread = Threading::RunThread("Texture warm", &texture_warm_thread, &reader);
++        reader.running.store(readers, std::memory_order_relaxed);
++        xr_vector<std::thread> reader_threads;
++        for (u32 r = 0; r < readers; ++r)
++            reader_threads.emplace_back(Threading::RunThread("Texture warm", &texture_warm_thread, &reader));
+         for (size_t i = 0; i < textures.size(); ++i)
+         {
+             next.store(i + 1, std::memory_order_relaxed);
+@@ -1290,10 +1304,11 @@ void CResourceManager::DeferredUpload()
+             textures[i]->Load();
+         }
+         reader.stop.store(true, std::memory_order_relaxed);
+-        reader_thread.join();
+-        Msg("* [textures] slow disk: one reader in name order read %u files, the loads waited for it %u ms, %u already "
++        for (std::thread& reader_thread : reader_threads)
++            reader_thread.join();
++        Msg("* [textures] %u reader(s) in name order read %u files, the loads waited for it %u ms, %u already "
+             "loaded skipped",
+-            reader.files.load(), static_cast<u32>(reader.waited_us.load() / 1000), reader.loaded);
++            readers, reader.files.load(), static_cast<u32>(reader.waited_us.load() / 1000), reader.loaded);
+         return;
+     }
+     for (auto& texture : m_textures)
 diff --git a/src/Layers/xrRender/ShaderResourceTraits.h b/src/Layers/xrRender/ShaderResourceTraits.h
 index 3f2ff98..fb8ce08 100644
 --- a/src/Layers/xrRender/ShaderResourceTraits.h
@@ -13229,7 +13334,7 @@ index 445d6e1..034cead 100644
      m_physics_in_flight = true;
      m_physics_done.Reset();
 diff --git a/src/xrScriptEngine/script_engine.cpp b/src/xrScriptEngine/script_engine.cpp
-index c362b5e..b898480 100644
+index c362b5e..9e035a1 100644
 --- a/src/xrScriptEngine/script_engine.cpp
 +++ b/src/xrScriptEngine/script_engine.cpp
 @@ -960,9 +960,7 @@ void CScriptEngine::init(export_func exporter, bool loadGlobalNamespace)
@@ -13241,6 +13346,19 @@ index c362b5e..b898480 100644
 -#endif
  
      luaopen_xrluafix(lua());
+ 
+@@ -1008,6 +1006,12 @@ void CScriptEngine::init(export_func exporter, bool loadGlobalNamespace)
+         luajit::open_lib(lua(), LUA_JITLIBNAME, luaopen_jit);
+         // Xottab_DUTY: commented this. Let's use default opt level, which is 3
+         // RunJITCommand(lua(), "opt.start(2)");
++#if defined(XR_PLATFORM_APPLE) && defined(XR_ARCHITECTURE_ARM64)
++        // On macOS arm64 the compiler gets no memory within reach of the VM code: every attempt fails and drops
++        // all traces, so it only costs time (over 10 s of a new game) and the scripts run interpreted anyway.
++        // With memory given to it this LuaJIT (2021) crashes in battles. The library stays for scripts that ask for it.
++        luaJIT_setmode(lua(), 0, LUAJIT_MODE_ENGINE | LUAJIT_MODE_OFF);
++#endif
+     }
+     setup_auto_load();
  
 diff --git a/src/xrScriptEngine/script_engine.hpp b/src/xrScriptEngine/script_engine.hpp
 index 9cb48db..d924f74 100644

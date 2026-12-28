@@ -34,6 +34,8 @@ case "$GW_JOBS" in ''|*[!0-9]*|0) gw_die 'GW_BUILD_JOBS must be a positive integ
 {
     cmake -S "$GW_BUILD_SOURCE" -B "$GW_BUILD_DIR" -G Ninja \
         -DCMAKE_BUILD_TYPE=ReleaseMasterGold \
+        -DCMAKE_C_FLAGS_RELEASEMASTERGOLD="-O2 -DNDEBUG -fno-strict-aliasing -fno-delete-null-pointer-checks" \
+        -DCMAKE_CXX_FLAGS_RELEASEMASTERGOLD="-O2 -DNDEBUG -fno-strict-aliasing -fno-delete-null-pointer-checks" \
         -DCMAKE_UNITY_BUILD=ON \
         -DCMAKE_OSX_ARCHITECTURES=arm64 \
         -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
