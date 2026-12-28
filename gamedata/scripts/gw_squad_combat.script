@@ -238,6 +238,7 @@ local FIGHT = {
   move_fire_sqr = cfg_float("move_fire_dist", 36) ^ 2,
   -- 2026-12-28: огонь на бегу при прорыве базы (breach_run_fire); reserve - доля магазина, которая остаётся на вход
   breach_run = {on = cfg_bool("breach_run_fire", true), reserve = cfg_float("breach_run_reserve", 0.7)},
+  causeway_fire = cfg_bool("causeway_run_fire", true), -- 2026-12-28: огонь на бегу и на узких мостках (causeway_silent)
   -- 2026-11-04: к раненому или сдавшемуся врагу идёт один отряд (wounded_taken). enemy id -> {squad, last,
   -- at = {npc id -> время}, dist = {npc id -> м}}: кто из взявшего отряда недавно его оценивал и как близко
   wounded_claim_ms = cfg_float("wounded_claim_ms", 5000),
@@ -19402,6 +19403,15 @@ function FIGHT.move_look_ok(pos, dest_vid, look_pos, min_dot)
   return (mdir.x * ldir.x + mdir.z * ldir.z) >= (min_dot or 0.15)
 end
 
+-- 2026-12-28: на мостках и дамбах шириной в одну клетку, без стен, бежали молча, пока враг не окажется в 4-6 м (near),
+-- хотя укрыться там негде. Теперь стреляют на бегу и там (causeway_run_fire), как в любом другом узком месте, но только
+-- по врагу впереди, в пределах 45° от пути: дальше движок переводит ноги на боковой бег, он почти вдвое медленнее, а
+-- задерживаться на мостках нельзя.
+function FIGHT.causeway_silent(pos, dest_vid, fire_pos, near)
+  return pos:distance_to_sqr(fire_pos) > near ^ 2 and
+    not (FIGHT.causeway_fire and FIGHT.move_look_ok(pos, dest_vid, fire_pos, 0.72))
+end
+
 function action_squad_combat:move_to_cover(npc, r, enemy, see, ene_pos, tg)
   if self.st._no_sight_vid ~= self.st.vid then
     self.st.no_sight_since = nil
@@ -19587,7 +19597,8 @@ function action_squad_combat:move_to_cover(npc, r, enemy, see, ene_pos, tg)
     if on_stair or dest_d2 > 4 ^ 2 then fire_on_move = false end
     state = "assault"
   elseif clearing_choke or ((self.st.cover_upgrade or r.contact_cover or urgent_escape or urgent_post or (r.close_in and not tactics.under_fire(npc:id(), tg))) and not on_stair) then
-    if not r.leash_center and FIGHT.nav.open_causeway(npc:position(), npc:level_vertex_id()) and d_sqr > 4 ^ 2 then
+    if not r.leash_center and FIGHT.nav.open_causeway(npc:position(), npc:level_vertex_id()) and
+        FIGHT.causeway_silent(npc:position(), move_dest, ene_pos, 4) then
       fire_on_move = false
       state = "assault"
     else
@@ -20469,11 +20480,12 @@ function action_squad_combat:execute_entry(npc, r, enemy, see, focus, tg)
   local entry_cqb_clear = (pos:distance_to_sqr(fire_pos) <= 14 ^ 2 or
       (FIGHT.zombied.is_zombied(enemy) and pos:distance_to_sqr(fire_pos) <= 22 ^ 2)) and
     FIGHT.fire_from(pos, fire_pos, true) and FIGHT.center_muzzle_clear(pos, fire_pos, true)
+  local silent_lane = on_causeway and FIGHT.causeway_silent(pos, waypoint, fire_pos, 6)
   local run_fire, run_aim = false, false
-  if entry.base_breach and not on_causeway then
+  if entry.base_breach and not silent_lane and (FIGHT.causeway_fire or not on_causeway) then
     run_fire, run_aim = FIGHT.breach_run_fire(npc, st, see, pos, waypoint, fire_pos, tg)
   end
-  local fires = (not entry_ladder) and not (on_causeway and pos:distance_to_sqr(fire_pos) > 6 ^ 2) and
+  local fires = (not entry_ladder) and not silent_lane and
     not (nst_m and nst_m.rx_dont_shoot) and not (st.entry_rx_until and tg < st.entry_rx_until) and
     see and (run_fire or pos:distance_to_sqr(fire_pos) < entry_fire_lim) and
     not (not run_fire and not entry_under_fire and entry.base_breach and entry.door_pos and tactics.indoor and not tactics.indoor(pos) and
