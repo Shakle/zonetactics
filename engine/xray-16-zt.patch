@@ -13114,6 +13114,41 @@ index 2f6a1c3..1b53b08 100644
              vis = GMLib.GetMaterialByIdx(B.game_mtl_idx)->fVisTransparencyFactor;
          }
      }
+diff --git a/src/xrGame/weapon_inv_icon.cpp b/src/xrGame/weapon_inv_icon.cpp
+index cfc0c3c..7a2e84a 100644
+--- a/src/xrGame/weapon_inv_icon.cpp
++++ b/src/xrGame/weapon_inv_icon.cpp
+@@ -383,13 +383,6 @@ void ReloadSettings()
+     ++g_inv_icon_rt_epoch;
+ }
+ 
+-static void GetWeaponGridSize(const CWeapon* w, u32& out_gw, u32& out_gh)
+-{
+-    EnsureLoaded();
+-    VERIFY(w);
+-    VERIFY(TryGetWeaponGridSizeFromSection(w->cNameSect().c_str(), out_gw, out_gh));
+-}
+-
+ void GetWeaponIconRtTexelSize(const CWeapon* w, EWeaponInvIconPreset preset, u32& out_w, u32& out_h)
+ {
+     VERIFY(w);
+@@ -398,13 +391,9 @@ void GetWeaponIconRtTexelSize(const CWeapon* w, EWeaponInvIconPreset preset, u32
+ 
+ void GetWeaponIconUiTexelSize(const CWeapon* w, EWeaponInvIconPreset preset, u32& out_w, u32& out_h)
+ {
+-    u32 gw, gh;
+-    GetWeaponGridSize(w, gw, gh);
+-    const SPresetAngles P = ResolveWeaponPreset(w->cNameSect().c_str(), preset);
+-    out_w = u32(iFloor(float(gw) * P.ui_grid_w + 0.5f));
+-    out_h = u32(iFloor(float(gh) * P.ui_grid_h + 0.5f));
+-    clamp(out_w, 1u, 4096u);
+-    clamp(out_h, 1u, 4096u);
++    // The grid size used to be read inside VERIFY, which is empty in release: an optimized build got 0 and a 1x1 icon.
++    VERIFY(w);
++    GetWeaponIconUiTexelSizeForSection_Impl(w->cNameSect().c_str(), preset, out_w, out_h);
+ }
+ 
+ void GetWeaponIconUiTexelSizeForSection(pcstr section, EWeaponInvIconPreset preset, u32& out_w, u32& out_h)
 diff --git a/src/xrGame/xrServer_process_event_reject.cpp b/src/xrGame/xrServer_process_event_reject.cpp
 index 3e0839a..ac2397f 100644
 --- a/src/xrGame/xrServer_process_event_reject.cpp
@@ -14022,6 +14057,57 @@ index bdb9c3b..343195f 100644
      SetItem(m_curItem);
  }
  
+diff --git a/src/xrUICore/XML/UITextureMaster.cpp b/src/xrUICore/XML/UITextureMaster.cpp
+index 9af0d7d..930c741 100644
+--- a/src/xrUICore/XML/UITextureMaster.cpp
++++ b/src/xrUICore/XML/UITextureMaster.cpp
+@@ -193,10 +193,13 @@ bool CUITextureMaster::GetTextureWidth(const shared_str& texture_name, float& ou
+ 
+ TEX_INFO CUITextureMaster::FindItem(const shared_str& texture_name, pcstr default_texture /*= nullptr*/)
+ {
++    // Callers get this as is when nothing is found, and Frect has no default values.
+     TEX_INFO info;
++    info.rect.set_zero();
+ 
+-    VERIFY4(FindItem(texture_name, default_texture, info),
+-        "Can't find texture", texture_name.c_str(), default_texture);
++    // Keep the lookup outside of VERIFY: it is empty in release.
++    [[maybe_unused]] const bool found = FindItem(texture_name, default_texture, info);
++    VERIFY4(found, "Can't find texture", texture_name.c_str(), default_texture);
+ 
+     return info;
+ }
+@@ -208,20 +211,18 @@ bool CUITextureMaster::FindItem(const shared_str& texture_name, TEX_INFO& outVal
+ 
+ bool CUITextureMaster::FindItem(const shared_str& texture_name, pcstr default_texture, TEX_INFO& outValue)
+ {
+-    xr_string key{texture_name.c_str()};
+-    auto it = m_textures.find(key);
+-
+-    if (it != m_textures.end())
++    // Both names can be null, and a string can't be made from a null pointer.
++    for (pcstr name : { texture_name.c_str(), default_texture })
+     {
+-        outValue = it->second;
+-        return true;
+-    }
++        if (!name)
++            continue;
+ 
+-    it = m_textures.find(default_texture);
+-    if (it != m_textures.end())
+-    {
+-        outValue = it->second;
+-        return true;
++        const auto it = m_textures.find(name);
++        if (it != m_textures.end())
++        {
++            outValue = it->second;
++            return true;
++        }
+     }
+ 
+     return false;
 diff --git a/src/xr_3da/entry_point.cpp b/src/xr_3da/entry_point.cpp
 index 3c98142..dbd4d5b 100644
 --- a/src/xr_3da/entry_point.cpp
