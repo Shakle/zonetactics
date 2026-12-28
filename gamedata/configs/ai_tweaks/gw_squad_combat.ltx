@@ -83,6 +83,8 @@ assault_min_share        = 0.5    ; below this surviving share, regroup for reor
 crush_ratio              = 2      ; friendly power >= enemy power * this, with enough numbers: the main body bounds at once (0 = never)
 crush_cover_share        = 0.34   ; ...while this share of the squad (at least one) keeps covering fire
 move_fire_dist           = 36     ; fighters fire on the move up to this distance (closer to enemy)
+breach_run_fire          = true   ; 2026-12-28: a fighter running to breach a base fires at an enemy he sees ahead (within 45 deg of his way) beyond move_fire_dist too, as on an ordinary bound: up to 55 m after 0.9 s of view, up to the weapon's working range after 0.25 s in a firefight; false - he runs on in silence, as before
+breach_run_reserve       = 0.7    ; ...only while more than this share of the magazine is left, the rest is kept for the entrance: with an empty magazine he stops to reload in the open
 known_enemy_ms           = 15000  ; enemies seen by the group this recently count as known
 assault_line_dist        = 22     ; first the squad bounds up to this distance from the enemy
 bound_dist               = 14     ; length of a bound there

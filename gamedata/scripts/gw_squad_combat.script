@@ -236,6 +236,8 @@ local FIGHT = {
   hear_alerts = {}, -- throttle shared audible alerts separately from real hits/deaths
   crush_cover_share = cfg_float("crush_cover_share", 0.34),
   move_fire_sqr = cfg_float("move_fire_dist", 36) ^ 2,
+  -- 2026-12-28: огонь на бегу при прорыве базы (breach_run_fire); reserve - доля магазина, которая остаётся на вход
+  breach_run = {on = cfg_bool("breach_run_fire", true), reserve = cfg_float("breach_run_reserve", 0.7)},
   -- 2026-11-04: к раненому или сдавшемуся врагу идёт один отряд (wounded_taken). enemy id -> {squad, last,
   -- at = {npc id -> время}, dist = {npc id -> м}}: кто из взявшего отряда недавно его оценивал и как близко
   wounded_claim_ms = cfg_float("wounded_claim_ms", 5000),
@@ -20285,6 +20287,30 @@ function FIGHT.nav.entry_valid(npc, entry, tg)
     npc:position():distance_to_sqr(entry.center) <= (FIGHT.sweep.radius + 0.5) ^ 2
 end
 
+-- 2026-12-28: бегущий на прорыв базы видел врага, но дальше move_fire_dist молчал, пока в него самого не попадут (штурм
+-- блокпоста на Кордоне). Дистанции и задержки теперь как у обычной перебежки (move_to_cover): до 55 м после 0,9 с обзора,
+-- в перестрелке - до рабочей дальности после 0,25 с. Только по врагу впереди, в пределах 45° от пути: дальше движок
+-- переводит ноги на боковой бег, он почти вдвое медленнее. И только верхом магазина (breach_run.reserve): с пустым боец
+-- встаёт перезаряжаться на открытом месте. Второй результат - бежать лицом к врагу: пуля на бегу летит туда, куда
+-- смотрит голова, к началу очереди она должна быть уже наведена.
+function FIGHT.breach_run_fire(npc, st, see, pos, waypoint, fire_pos, tg)
+  if not (FIGHT.breach_run.on and see) then return false, false end
+  if not st.breach_seen_at or tg - st.breach_seen_at >= 500 then st.breach_see_at = tg end
+  st.breach_seen_at = tg
+  if not FIGHT.move_look_ok(pos, waypoint, fire_pos, 0.72) then return false, false end
+  local id = npc:id()
+  local sq_id = fighter_squad[id]
+  local hot = tactics.under_fire(id, tg) or (hit_at[id] ~= nil and tg - hit_at[id] < 4000) or
+    (sq_id ~= nil and squad_hot(groups[sq_id], tg))
+  local reach = FIGHT.effective_range(npc, npc:active_item() or npc:best_weapon(), tg)
+  local d2 = pos:distance_to_sqr(fire_pos)
+  if d2 > (hot and reach or math.min(reach, 55)) ^ 2 then return false, false end
+  local w = FIGHT.loaded_weapon(npc)
+  local delay = d2 < FIGHT.move_fire_sqr and 0 or (hot and 250 or 900)
+  return w ~= nil and w:get_ammo_in_magazine() > (FIGHT.mag_size(w) or 30) * FIGHT.breach_run.reserve and
+    tg - st.breach_see_at >= delay, true
+end
+
 function action_squad_combat:execute_entry(npc, r, enemy, see, focus, tg)
   local st, entry, pos = self.st, r.entry, npc:position()
   if entry.arrived then return false end
@@ -20443,10 +20469,14 @@ function action_squad_combat:execute_entry(npc, r, enemy, see, focus, tg)
   local entry_cqb_clear = (pos:distance_to_sqr(fire_pos) <= 14 ^ 2 or
       (FIGHT.zombied.is_zombied(enemy) and pos:distance_to_sqr(fire_pos) <= 22 ^ 2)) and
     FIGHT.fire_from(pos, fire_pos, true) and FIGHT.center_muzzle_clear(pos, fire_pos, true)
+  local run_fire, run_aim = false, false
+  if entry.base_breach and not on_causeway then
+    run_fire, run_aim = FIGHT.breach_run_fire(npc, st, see, pos, waypoint, fire_pos, tg)
+  end
   local fires = (not entry_ladder) and not (on_causeway and pos:distance_to_sqr(fire_pos) > 6 ^ 2) and
     not (nst_m and nst_m.rx_dont_shoot) and not (st.entry_rx_until and tg < st.entry_rx_until) and
-    see and pos:distance_to_sqr(fire_pos) < entry_fire_lim and
-    not (not entry_under_fire and entry.base_breach and entry.door_pos and tactics.indoor and not tactics.indoor(pos) and
+    see and (run_fire or pos:distance_to_sqr(fire_pos) < entry_fire_lim) and
+    not (not run_fire and not entry_under_fire and entry.base_breach and entry.door_pos and tactics.indoor and not tactics.indoor(pos) and
       pos:distance_to_sqr(entry.door_pos) > 7 ^ 2 and pos:distance_to_sqr(fire_pos) > 22 ^ 2 and
       pos:distance_to_sqr(entry.door_pos) < pos:distance_to_sqr(fire_pos)) and
     (entry_cqb_clear or (FIGHT.move_fire_clear(pos, waypoint, fire_pos, true) and
@@ -20457,7 +20487,7 @@ function action_squad_combat:execute_entry(npc, r, enemy, see, focus, tg)
   if fires then r.firing, r.fire_at = true, tg; tactics.order(npc, fire_pos, tg) end
   local fast_entry = entry.quick or (entry.home and entry.home < 0) or on_causeway
   local state = entry_ladder and "assault" or (fast_entry and (fires and "assault_fire" or "assault") or (fires and "raid_fire" or "raid"))
-  local entry_look = (not entry_ladder and (fires or (entry_under_fire and not FIGHT.wall_shielded(pos, fire_pos)))) and
+  local entry_look = (not entry_ladder and (fires or run_aim or (entry_under_fire and not FIGHT.wall_shielded(pos, fire_pos)))) and
     (see and {look_object = enemy} or {look_position = fire_pos}) or nil
   state_mgr.set_state(npc, state, nil, nil, entry_look,
     {fast_set = true, gw_fire_target_id = fires and enemy:id()})
