@@ -93,6 +93,11 @@ addons/zonetactics/             # Единственная папка аддон
 - **`x_ray.cpp` (1.0.2, macOS + Win64):** в `CApplication::Run()` после `while (!SDL_QuitRequested())` перед `Device.Shutdown()` добавлено штатное закрытие `g_pGameLevel` (`WaitForFrameTasks`, `net_Stop`, `DestroyLevel`, `Disconnect`) и остановка физического рабочего потока `CPHWorld` при прямом `SDL_QUIT` (`Cmd+Q` / Dock Quit / завершение ОС).
 - **`FDemoRecord.cpp/.h`, `EngineThreading.cpp`, `IGame_Level.cpp`, `Render.h`:** команда `demo_set_cam_lookat`, стабильность цикла кадра и потоков.
 
+### 3.5.1. `src/xrSound/`: звук вслед за устройством вывода (только macOS)
+- **`OpenALOutputFollower.{h,cpp}` (новые):** устройство OpenAL Soft привязано к тому устройству CoreAudio, на котором его открыли, поэтому после подключения наушников игра до перезапуска играла в динамики. Класс подписан на смену системного вывода (`ALC_SOFT_system_events`) и в своём потоке переоткрывает вывод (`ALC_SOFT_reopen_device`). Источники, буферы и контекст при этом сохраняются.
+- **`snd_device`:** по умолчанию `snd_system_default` («Как в системе»). Выбранное игроком устройство пишется в `user.ltx` как `snd_device pinned:<имя>`; пока оно отключено, звук идёт в системный вывод. Имя без `pinned:` записали старые сборки сами, без выбора игрока, поэтому оно читается как «Как в системе».
+- Код под `#if defined(XR_PLATFORM_APPLE)`, на Windows поведение прежнее. Название пункта меню лежит в `configs/text/{rus,eng}/st_zt_macos_sound.xml` (`macos-overlays`).
+
 ### 3.6. `src/xrGame/` (96 файлов, `+2905 / -540`)
 
 Разделено по подсистемам:
@@ -209,7 +214,7 @@ SIM_SMART_COVER=1 luajit macos-native/tests/gw_squad_combat/sim_companion_alert.
 | Спавн | `spawns/all.spawn` | Несовместимость сохранений и лишний размер |
 | Локальные настройки | `alife.ltx`, `axr_options.ltx`, `faction_editor_config*.ltx` | Персональные настройки разработчика |
 | Визуал / графика | 44 файла визуалов | Не относятся к логике ИИ |
-| macOS-специфика | `macos-overlays/gamedata/` (13 файлов) | Отделено от общего `gamedata/`, подключается только на macOS |
+| macOS-специфика | `macos-overlays/gamedata/` (15 файлов) | Отделено от общего `gamedata/`, подключается только на macOS |
 
 ---
 

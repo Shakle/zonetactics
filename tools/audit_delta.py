@@ -101,6 +101,8 @@ def classify(rel_posix: str) -> str:
         return "EXCLUDE_SAVE_BREAKING"
     if low.startswith("shaders/gl/") or low.startswith("textures/"):
         return "MACOS_ONLY"
+    if low.startswith("configs/text/") and name == "st_zt_macos_sound.xml":
+        return "MACOS_ONLY"
     if low.startswith("scripts/") and low.endswith(".script"):
         return "INCLUDE_ADDON"
     if low.startswith("configs/ai_tweaks/") and low.endswith(".ltx"):

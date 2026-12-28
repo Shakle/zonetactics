@@ -12,6 +12,8 @@
     "src/xrCDB/xrCDB_ray_filter.h",
     "src/xrGame/npc_surface_alignment.h",
     "src/xrGame/npc_update_cl_delta.h",
-    "src/xrMaterialSystem/GameMtlRayFilter.h"
+    "src/xrMaterialSystem/GameMtlRayFilter.h",
+    "src/xrSound/OpenALOutputFollower.cpp",
+    "src/xrSound/OpenALOutputFollower.h"
   ]
 }

@@ -4790,7 +4790,7 @@ index b0be1b6..a515e7c 100644
      }
      fp->vis *= vis;
 diff --git a/src/xrEngine/xr_ioc_cmd.cpp b/src/xrEngine/xr_ioc_cmd.cpp
-index 4d695d8..a7ec48a 100644
+index 4d695d8..0579cbe 100644
 --- a/src/xrEngine/xr_ioc_cmd.cpp
 +++ b/src/xrEngine/xr_ioc_cmd.cpp
 @@ -17,6 +17,12 @@
@@ -4913,7 +4913,40 @@ index 4d695d8..a7ec48a 100644
  
      string_path cfg_full_name;
  
-@@ -798,6 +857,9 @@ ENGINE_API shared_str current_player_hud_sect{};
+@@ -631,10 +690,16 @@ public:
+     virtual ~CCC_soundDevice() {}
+     virtual void Execute(pcstr args)
+     {
++#if defined(XR_PLATFORM_APPLE)
++        // before the check of tokens: user.ltx runs while the list of the devices is still being made
++        if (!Engine.Sound.SelectDevice(args))
++            InvalidSyntax();
++#else
+         GetToken();
+         if (!tokens)
+             return;
+         inherited::Execute(args);
++#endif
+     }
+ 
+     void GetStatus(TStatus& S) override
+@@ -653,10 +718,15 @@ public:
+ 
+     virtual void Save(IWriter* F)
+     {
++#if defined(XR_PLATFORM_APPLE)
++        cpcstr pinned = Engine.Sound.GetPinnedDevice();
++        F->w_printf("%s %s%s\r\n", cName, pinned[0] ? SND_DEVICE_PINNED : "", pinned[0] ? pinned : SND_DEVICE_SYSTEM);
++#else
+         GetToken();
+         if (!tokens)
+             return;
+         inherited::Save(F);
++#endif
+     }
+ };
+ 
+@@ -798,6 +868,9 @@ ENGINE_API shared_str current_player_hud_sect{};
  
  extern int ps_fps_limit;
  extern int ps_fps_limit_in_menu;
@@ -4923,7 +4956,7 @@ index 4d695d8..a7ec48a 100644
  
  void CCC_Register()
  {
-@@ -868,6 +930,7 @@ void CCC_Register()
+@@ -868,6 +941,7 @@ void CCC_Register()
      CMD3(CCC_Mask, "rs_render_dynamics", &psDeviceFlags, rsDrawDynamic);
      CMD3(CCC_Mask, "rs_render_particles", &psDeviceFlags, rsDrawParticles);
      CMD3(CCC_Mask, "rs_wireframe", &psDeviceFlags, rsWireframe);
@@ -13254,6 +13287,119 @@ index 6413f43..0d2efed 100644
  bool CSE_SmartCover::can_switch_online() const /* noexcept */ { return true; }
  bool CSE_SmartCover::can_switch_offline() const /* noexcept */ { return false; }
  bool CSE_SmartCover::interactive() const /* noexcept */ { return false; }
+diff --git a/src/xrSound/CMakeLists.txt b/src/xrSound/CMakeLists.txt
+index bd19036..858f61b 100644
+--- a/src/xrSound/CMakeLists.txt
++++ b/src/xrSound/CMakeLists.txt
+@@ -17,6 +17,8 @@ target_sources_grouped(
+     FILES
+     OpenALDeviceList.cpp
+     OpenALDeviceList.h
++    OpenALOutputFollower.cpp
++    OpenALOutputFollower.h
+     SoundRender_CoreA.cpp
+     SoundRender_CoreA.h
+ )
+diff --git a/src/xrSound/OpenALDeviceList.cpp b/src/xrSound/OpenALDeviceList.cpp
+index 500133b..09bbf99 100644
+--- a/src/xrSound/OpenALDeviceList.cpp
++++ b/src/xrSound/OpenALDeviceList.cpp
+@@ -140,8 +140,11 @@ void ALDeviceList::Enumerate()
+     const auto _cnt = GetNumDevices();
+ 
+     auto& devices = SoundRender->Parent.GetDevicesList();
+-    devices.reserve(_cnt + 1);
++    devices.reserve(_cnt + 2);
+ 
++#if defined(XR_PLATFORM_APPLE)
++    devices.emplace_back(xr_strdup(SND_DEVICE_SYSTEM), -1);
++#endif
+     for (u32 i = 0; i < _cnt; ++i)
+     {
+         devices.emplace_back(xr_strdup(m_devices[i].name), i);
+diff --git a/src/xrSound/Sound.cpp b/src/xrSound/Sound.cpp
+index 1b057ee..6dce2d7 100644
+--- a/src/xrSound/Sound.cpp
++++ b/src/xrSound/Sound.cpp
+@@ -34,6 +34,40 @@ void CSoundManager::Create()
+     }
+ }
+ 
++#if defined(XR_PLATFORM_APPLE)
++bool CSoundManager::SelectDevice(pcstr name)
++{
++    const size_t prefix = xr_strlen(SND_DEVICE_PINNED);
++    const bool saved_choice = strncmp(name, SND_DEVICE_PINNED, prefix) == 0;
++    if (saved_choice)
++        name += prefix;
++
++    if (!SoundRender || !SoundRender->bReady)
++    {
++        // user.ltx: the list of the devices is still being made on another thread. Create() looks the name up
++        xr_strcpy(pinnedDevice, saved_choice ? name : "");
++        return true;
++    }
++
++    xr_token selected{nullptr, -1};
++    if (xr_stricmp(name, SND_DEVICE_SYSTEM) != 0)
++    {
++        const auto it = std::find_if(soundDevices.begin(), soundDevices.end(),
++            [name](const xr_token& token) { return token.name && xr_stricmp(token.name, name) == 0; });
++        if (it == soundDevices.end())
++            return false;
++        selected = *it;
++    }
++    if (snd_device_id == u32(selected.id))
++        return true; // the options save it on every "Accept"
++
++    snd_device_id = u32(selected.id);
++    xr_strcpy(pinnedDevice, selected.name ? selected.name : "");
++    SoundRender->select_output(pinnedDevice);
++    return true;
++}
++#endif
++
+ void CSoundManager::Destroy()
+ {
+     ZoneScoped;
+diff --git a/src/xrSound/Sound.h b/src/xrSound/Sound.h
+index f1aba2a..16db103 100644
+--- a/src/xrSound/Sound.h
++++ b/src/xrSound/Sound.h
+@@ -59,6 +59,14 @@ XRSOUND_API extern float psSoundCacheShortSec;
+ // loaded cold inside a game event. Always on since 2026-10-18 (snd_source_prefetch removed, see plan 41; its mode 2,
+ // loading such folders as sources, removed with it).
+ XRSOUND_API extern u32 snd_device_id;
++#if defined(XR_PLATFORM_APPLE)
++// macOS, snd_device: the game plays to the system output device and moves with it (headphones connected, disconnected)
++// unless the player picked a device in the options (OpenALOutputFollower.h). snd_device_id is -1 (this token) then.
++constexpr pcstr SND_DEVICE_SYSTEM = "snd_system_default";
++// How user.ltx keeps a picked device: "snd_device pinned:<name>". A name without it was not a choice of the player: the
++// older builds saved there the device they happened to use.
++constexpr pcstr SND_DEVICE_PINNED = "pinned:";
++#endif
+ 
+ XRSOUND_API extern ISoundScene* DefaultSoundScene;
+ 
+@@ -308,6 +316,18 @@ public:
+     void  CreateDevicesList();
+     auto& GetDevicesList() { return soundDevices; }
+ 
++#if defined(XR_PLATFORM_APPLE)
++private:
++    string256 pinnedDevice{};
++
++public:
++    // The device the player picked, "" = the system output device
++    [[nodiscard]]
++    pcstr GetPinnedDevice() const { return pinnedDevice; }
++    // snd_device: SND_DEVICE_SYSTEM or a device name, applied at once. false = there is no such device
++    bool SelectDevice(pcstr name);
++#endif
++
+     void Create();
+     void Destroy();
+ 
 diff --git a/src/xrSound/SoundRender_Core.cpp b/src/xrSound/SoundRender_Core.cpp
 index b30bb8a..c93be64 100644
 --- a/src/xrSound/SoundRender_Core.cpp
@@ -13296,7 +13442,7 @@ index b30bb8a..c93be64 100644
      {
          CSoundRender_Source* s = kv.second;
 diff --git a/src/xrSound/SoundRender_Core.h b/src/xrSound/SoundRender_Core.h
-index 69c4161..f8e8456 100644
+index 69c4161..3d38227 100644
 --- a/src/xrSound/SoundRender_Core.h
 +++ b/src/xrSound/SoundRender_Core.h
 @@ -4,6 +4,7 @@
@@ -13317,6 +13463,145 @@ index 69c4161..f8e8456 100644
  
      // 34-sound-cold-load.md (always on since 2026-10-18, see plan 41): the queue and the thread of the sound prefetch,
      // SoundRender_Core_SourceManager.cpp. Created in the constructor, the thread on the first folder.
+@@ -122,6 +126,9 @@ public:
+     virtual void _initialize_devices_list() = 0;
+     virtual void _initialize() = 0;
+     virtual void _clear() = 0;
++#if defined(XR_PLATFORM_APPLE)
++    virtual void select_output(pcstr pinned_device) = 0; // "" = the system output device
++#endif
+ 
+     ISoundScene* create_scene() override;
+     void destroy_scene(ISoundScene*&) override;
+diff --git a/src/xrSound/SoundRender_CoreA.cpp b/src/xrSound/SoundRender_CoreA.cpp
+index 3ada373..0c751f4 100644
+--- a/src/xrSound/SoundRender_CoreA.cpp
++++ b/src/xrSound/SoundRender_CoreA.cpp
+@@ -4,6 +4,7 @@
+ #include "SoundRender_CoreA.h"
+ #include "SoundRender_TargetA.h"
+ #include "OpenALDeviceList.h"
++#include "OpenALOutputFollower.h"
+ #include "SoundRender_EffectsA_EAX.h"
+ 
+ CSoundRender_CoreA::CSoundRender_CoreA(CSoundManager& p)
+@@ -29,6 +30,45 @@ void CSoundRender_CoreA::_initialize_devices_list()
+     bPresent = true;
+ }
+ 
++#if defined(XR_PLATFORM_APPLE)
++void CSoundRender_CoreA::open_output()
++{
++    m_follower = xr_new<OpenALOutputFollower>(); // before the device: no change of the output is missed
++
++    cpcstr pinned = Parent.GetPinnedDevice();
++    snd_device_id = u32(-1);
++    if (pinned[0])
++    {
++        auto& tokens = Parent.GetDevicesList(); // the last one is the end of the list
++        const auto it = std::find_if(tokens.begin(), tokens.end(),
++            [pinned](const xr_token& token) { return token.name && xr_strcmp(token.name, pinned) == 0; });
++        if (it != tokens.end())
++            snd_device_id = it->id;
++        else
++        {
++            // Not connected now. It stays the player's choice: in the options, in user.ltx, and when it is back
++            snd_device_id = u32(tokens.size());
++            tokens.emplace(tokens.end() - 1, xr_strdup(pinned), int(snd_device_id));
++        }
++        m_follower->SetPinned(pinned);
++
++        if (OpenALOutputFollower::IsConnected(pinned))
++            pDevice = alcOpenDevice(pinned);
++    }
++    if (!pDevice)
++        pDevice = alcOpenDevice(nullptr);
++    if (pDevice)
++        Msg("SOUND: Selected device is %s%s", alcGetString(pDevice, ALC_ALL_DEVICES_SPECIFIER),
++            pinned[0] ? "" : " (system default)");
++}
++
++void CSoundRender_CoreA::select_output(pcstr pinned_device)
++{
++    if (m_follower)
++        m_follower->SetPinned(pinned_device);
++}
++#endif
++
+ void CSoundRender_CoreA::_initialize()
+ {
+     ZoneScoped;
+@@ -40,12 +80,16 @@ void CSoundRender_CoreA::_initialize()
+         return;
+     }
+ 
++#if defined(XR_PLATFORM_APPLE)
++    open_output();
++#else
+     pDeviceList->SelectBestDevice();
+     R_ASSERT(snd_device_id >= 0 && snd_device_id < pDeviceList->GetNumDevices());
+     const ALDeviceDesc& deviceDesc = pDeviceList->GetDeviceDesc(snd_device_id);
+ 
+     // OpenAL device
+     pDevice = alcOpenDevice(deviceDesc.name);
++#endif
+     if (!pDevice)
+     {
+         Log("! SOUND: OpenAL: Failed to create device.");
+@@ -100,6 +144,10 @@ void CSoundRender_CoreA::_initialize()
+ #endif
+     inherited::_initialize();
+ 
++#if defined(XR_PLATFORM_APPLE)
++    m_follower->Start(pDevice);
++#endif
++
+     // Pre-create targets
+     CSoundRender_Target* T = nullptr;
+     for (u32 tit = 0; tit < u32(psSoundTargets); tit++)
+@@ -128,6 +176,9 @@ void CSoundRender_CoreA::set_master_volume(float f)
+ void CSoundRender_CoreA::_clear()
+ {
+     inherited::_clear();
++#if defined(XR_PLATFORM_APPLE)
++    xr_delete(m_follower); // its thread uses pDevice
++#endif
+     xr_delete(m_effects);
+     // remove targets
+     for (auto& T : s_targets)
+diff --git a/src/xrSound/SoundRender_CoreA.h b/src/xrSound/SoundRender_CoreA.h
+index 7dc9c9e..f99b53d 100644
+--- a/src/xrSound/SoundRender_CoreA.h
++++ b/src/xrSound/SoundRender_CoreA.h
+@@ -49,6 +49,7 @@
+ #endif
+ 
+ class ALDeviceList;
++class OpenALOutputFollower;
+ 
+ class CSoundRender_CoreA : public CSoundRender_Core
+ {
+@@ -57,6 +58,10 @@ class CSoundRender_CoreA : public CSoundRender_Core
+     ALCdevice* pDevice;
+     ALCcontext* pContext;
+     ALDeviceList* pDeviceList;
++#if defined(XR_PLATFORM_APPLE)
++    OpenALOutputFollower* m_follower{};
++    void open_output();
++#endif
+ 
+ protected:
+     void update_listener(const Fvector& P, const Fvector& D, const Fvector& N, const Fvector& R, float dt) override;
+@@ -68,6 +73,9 @@ public:
+     void _initialize() override;
+     void _clear() override;
+     void _restart() override;
++#if defined(XR_PLATFORM_APPLE)
++    void select_output(pcstr pinned_device) override;
++#endif
+ 
+     void set_master_volume(float f) override;
+ 
 diff --git a/src/xrSound/SoundRender_Core_SourceManager.cpp b/src/xrSound/SoundRender_Core_SourceManager.cpp
 index 3e30a83..c8add24 100644
 --- a/src/xrSound/SoundRender_Core_SourceManager.cpp
