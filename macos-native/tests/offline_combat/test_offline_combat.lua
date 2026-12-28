@@ -613,5 +613,72 @@ do
     "17 rebuild_squads_by_level repopulates level index right after load")
 end
 
+-- 18. numbers help but do not cancel rank: full garrison of 5 squads against squads coming one by one (2026-12-28) --
+do
+  local boost = {army = 15, csky = 9}
+  local saved_boost = ui_mm_faction_editor.GetFactionBoost
+  ui_mm_faction_editor.GetFactionBoost = function(f) return boost[f] or 9 end
+  local ranks = {novice = 25, nachunaushu = 27, legend = 37}
+  sim_tables.squads_power_by_rank = {army = ranks, csky = ranks}
+  set_enemies("army", "csky")
+  local function ranked(faction, rank, target, phase)
+    local s = squad(faction, 3, 0, 0, {target = target, phase = phase})
+    function s:section_name() return faction .. "_sim_squad_" .. rank end
+    return s
+  end
+  local function storm(faction, rank, def_faction, def_rank, waves, seed)
+    reset()
+    math.randomseed(seed)
+    local garrison = {}
+    for i = 1, 5 do
+      garrison[i] = ranked(def_faction, def_rank, 1, math.random(0, 25000))
+      garrison[i].current_action = 1
+    end
+    local function men()
+      local n = 0
+      for _, g in ipairs(garrison) do if not rawget(g, "__gw_released") then n = n + g:npc_count() end end
+      return n
+    end
+    for _ = 1, waves do
+      local a = ranked(faction, rank, 1, now + math.random(0, 3000))
+      local list = {a}
+      for _, g in ipairs(garrison) do list[#list + 1] = g end
+      run(list, now + 1200000, function() return rawget(a, "__gw_released") or men() == 0 end)
+      if men() == 0 then return true end
+      now = now + 60000
+    end
+    return false
+  end
+  local tries, strong, weak = 100, 0, 0
+  for t = 1, tries do
+    if storm("army", "legend", "csky", "nachunaushu", 3, base_seed * 900 + t) then strong = strong + 1 end
+    if storm("csky", "novice", "army", "legend", 3, base_seed * 901 + t) then weak = weak + 1 end
+  end
+  check(strong >= 40 and strong <= 90,
+    string.format("18 three legend squads one by one take a full experienced base: %d/%d", strong, tries))
+  check(weak == 0, string.format("18 three novice squads never take a full legend base: %d/%d", weak, tries))
+
+  -- The same bonus against a packed garrison of equal power: 1 squad against 5 entries needs a roll of 55 (bonus 5),
+  -- against 2 entries 54 (bonus 4, as before the cap was lowered).
+  local rolls = {{54, false, 5}, {55, true, 5}, {53, false, 2}, {54, true, 2}}
+  for _, r in ipairs(rolls) do
+    reset()
+    local smart = {id = 77, is_smart = true, position = V(10, 0, 0)}
+    function smart:name() return "smart_77" end
+    objects[77] = smart
+    local a = ranked("army", "legend", 1, 0)
+    local p = sim_offline_control.calculate_squad_power(a)
+    meta[77] = {}
+    for i = 1, r[3] do meta[77][i] = {faction = "csky", power = p, npc_count = 3, section = "csky_sim_squad_legend"} end
+    sim_offline_control.math = setmetatable({random = function(_, high) return high and r[1] or 1 end}, {__index = math})
+    sim_offline_control.squad_on_update(a)
+    check((#meta[77] == r[3] - 1) == r[2] and (a.deaths == nil) == r[2],
+      string.format("18 packed garrison %d to 1: roll %d %s", r[3], r[1], r[2] and "wins" or "loses"))
+  end
+  sim_offline_control.math = nil
+  ui_mm_faction_editor.GetFactionBoost = saved_boost
+  sim_tables.squads_power_by_rank = {}
+end
+
 for _, line in ipairs(report) do print("     " .. line) end
 os.exit(fails == 0 and 0 or 1)

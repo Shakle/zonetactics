@@ -817,8 +817,9 @@ local function meta_combat_tick(squad)
 
     local entry = meta[idx]
     local allies, enemies = meta_combat_side_counts(squad, smart, faction, meta)
-    local flank_bonus = allies > enemies and math.min(12, (allies - enemies) * 4) or 0
-    local enemy_flank = enemies > allies and math.min(12, (enemies - allies) * 4) or 0
+    -- Бонус за численность тот же, что в sim_combat_manager.exchange: 4 за лишний отряд, не больше 5.
+    local flank_bonus = allies > enemies and math.min(5, (allies - enemies) * 4) or 0
+    local enemy_flank = enemies > allies and math.min(5, (enemies - allies) * 4) or 0
     local roll = math.random(30, 70) + ((live_squad_power(squad) + flank_bonus) - (meta_entry_power(entry) + enemy_flank))
 
     if roll >= 50 then
@@ -847,7 +848,7 @@ local function meta_combat_tick(squad)
           return
         end
       end
-    elseif not (allies > enemies and math.random() > (enemies / allies)) then
+    elseif not (allies > enemies and math.random() > math.max(0.5, enemies / allies)) then
       local squad_npcs = {}
       for k in squad:squad_members() do
         squad_npcs[#squad_npcs + 1] = k
