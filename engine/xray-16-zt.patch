@@ -594,6 +594,20 @@ index 304a5b2..7792951 100644
      PGO(Msg("PGO:DIP:%dv/%df", iIndexCount, PC));
  }
  
+diff --git a/src/Layers/xrRenderGL/glSH_RT.cpp b/src/Layers/xrRenderGL/glSH_RT.cpp
+index a9a7870..1d2a5e5 100644
+--- a/src/Layers/xrRenderGL/glSH_RT.cpp
++++ b/src/Layers/xrRenderGL/glSH_RT.cpp
+@@ -32,6 +32,9 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount /*= 1*/
+     dwHeight = h;
+     fmt = f;
+     sampleCount = SampleCount;
++    // Every target here has one slice. While this stayed 0, _CreateRT never matched a live target: it made a new one,
++    // and the old one then cleared their common texture (an inventory icon rendered again was black).
++    n_slices = 1;
+ 
+     // Get caps
+     GLint max_width, max_height;
 diff --git a/src/Layers/xrRenderGL/glState.cpp b/src/Layers/xrRenderGL/glState.cpp
 index 6fb19b2..ebc6f49 100644
 --- a/src/Layers/xrRenderGL/glState.cpp
