@@ -128,6 +128,9 @@ local FIGHT = {
   -- 2026-11-10: никто в отряде врага не видит и по отряду не стреляют - к бою подтягиваются все разом, шагом длиннее
   far_march_step = cfg_float("far_march_step", 30),
   far_march = cfg_bool("far_march", true),
+  far_answer = cfg_bool("far_answer", true),
+  far_answer_dist = cfg_range("far_answer_dist", 85, 200),
+  far_state = {},
   route_bounds = cfg_bool("route_bounds", true),
   -- 2026-11-10: отряд - одно целое: стрелок с рабочей линией не остаётся дальше этого позади закрепившихся передних
   cohesion_lag = cfg_float("cohesion_lag", 18),
@@ -10005,6 +10008,79 @@ function FIGHT.edge_aim(npc, st, r, enemy, ene_pos, stand, suppress_ms, proven, 
   return nil
 end
 
+-- 2026-12-28. Игрок обстреливает издалека, откуда NPC его не видят (зрение около 80 м). Раньше боец на посту стоял
+-- под пулями и смотрел в его сторону. Теперь винтовка коротко отвечает по последнему известному месту, если линия
+-- огня чистая, а между очередями боец приседает. Только против игрока и только пока он стреляет (under_fire_from):
+-- бои ближе far_answer_dist и бои NPC между собой идут как раньше.
+function FIGHT.far_threat(npc, enemy, tg)
+  if not (FIGHT.far_answer and enemy and enemy:id() == 0 and enemy:alive()) or npc:see(enemy) or
+      not under_fire_from(npc, enemy) then return nil end
+  local pos = tactics.known_position(npc, enemy, tg, nil, FIGHT.hot_ms)
+  local d2 = pos and npc:position():distance_to_sqr(pos)
+  if not d2 or d2 < FIGHT.far_answer_dist[1] ^ 2 or d2 > FIGHT.far_answer_dist[2] ^ 2 then return nil end
+  return pos
+end
+
+-- Стреляет по памяти, поэтому кладёт очередь рядом: игрока прижимает и заставляет сменить место, а не убивает
+-- из невидимости. Чистый ствол проверяется по самой линии: дальняя цель почти не сдвигает ствол вбок.
+function FIGHT.far_aim(npc, pos, tg, stand)
+  local w = FIGHT.loaded_weapon(npc)
+  local kind = w and tactics.weapon_kind(w)
+  if kind ~= "rifle" and kind ~= "sniper" and kind ~= "lmg" then return nil end
+  local s = FIGHT.far_state[npc:id()]
+  local from = npc:position()
+  local muzzle = at_height(from, stand and 1.4 or 0.85)
+  local dir = flat_dir(from, pos)
+  if not (s and s.side and dir) then return nil end
+  for _, side in ipairs({s.side, -s.side}) do
+    for _, h in ipairs({TARGET_HEIGHT, FIGHT.head_height}) do
+      local aim = vector():set(pos.x - dir.z * side, pos.y + h, pos.z + dir.x * side)
+      if FIGHT.bullet_line(muzzle, aim) and tactics.safe_lane(npc, aim, tg) then return aim end
+    end
+  end
+end
+
+-- Очередь - присел - очередь. Возвращает true, пока идёт время очереди.
+function FIGHT.far_burst(npc, tg)
+  local id = npc:id()
+  local s = FIGHT.far_state[id]
+  if not s or tg - s.at > 3000 then
+    s = {fire = false, until_at = tg + 500 + 1200 * (1 - tactics.skill(npc))}
+    FIGHT.far_state[id] = s
+  end
+  s.at = tg
+  if tg >= s.until_at then
+    s.fire = not s.fire
+    s.until_at = tg + (s.fire and math.random(1800, 3000) or math.random(2200, 3800))
+    s.side = math.random(12, 28) / 10 * (math.random(2) == 1 and 1 or -1)
+  end
+  return s.fire
+end
+
+-- Для поста кемпера (вышка): состояние и точка, куда смотреть или стрелять; nil - дальнего обстрела нет.
+function far_post_answer(npc, enemy, tg)
+  if not ENABLED or FIGHT.nav.on_ladder_now(npc) then return nil end
+  local pos = FIGHT.far_threat(npc, enemy, tg)
+  if not pos then return nil end
+  if FIGHT.far_burst(npc, tg) then
+    local aim, stand = FIGHT.far_aim(npc, pos, tg, false), false
+    if not aim then aim, stand = FIGHT.far_aim(npc, pos, tg, true), true end
+    if aim then
+      tactics.order(npc, aim, tg)
+      local sniper = FIGHT.use_sniper_fire(npc, npc:best_weapon(), pos)
+      return stand and (sniper and "threat_sniper_fire" or "threat_fire") or
+        (sniper and "hide_sniper_fire" or "hide_fire"), aim, true
+    end
+  end
+  -- присесть здесь не помогает (перила, низкий борт): пауза короче, чтобы не сидеть под пулями молча
+  local s = FIGHT.far_state[npc:id()]
+  if not s.fire and s.until_at > tg + 1200 and
+      FIGHT.bullet_line(at_height(pos, EYE_STAND), at_height(npc:position(), EYE_CROUCH)) then
+    s.until_at = tg + 1200
+  end
+  return "hide_na", at_height(pos, TARGET_HEIGHT), false
+end
+
 function FIGHT.allied_cover(npc, focus, tg, ctx)
   local pos = npc:position()
   local cover_dist_sqr = 85 ^ 2
@@ -18365,6 +18441,49 @@ function FIGHT.find_shelter(npc, r, st, focus, tg, radius, range, steps, support
   return best, best_kind, best_peek, best_protected
 end
 
+-- 2026-12-28. Защитник точки под дальним обстрелом игрока. Обзора отсюда всё равно нет, поэтому из укрытия он за ним
+-- не выходит; кто на виду - идёт в ближайшее защищённое место в пределах точки. Винтовка на месте отвечает
+-- короткими очередями, остальные сидят пригнувшись.
+function action_squad_combat:far_defend(npc, r, enemy, pos, tg)
+  local st, lvid = self.st, npc:level_vertex_id()
+  st.bad = st.bad or {}
+  if not FIGHT.protected(npc, lvid, pos) then
+    local goal = st.far_vid and FIGHT.nav.vpos(st.far_vid)
+    local walking = goal and npc:position():distance_to_sqr(goal) > 0.65 ^ 2
+    if st.far_vid and not (usable_vid(npc, st.far_vid, st.bad) and FIGHT.protected(npc, st.far_vid, pos) and
+        (not walking or FIGHT.nav.progress(npc, st, st.far_vid, tg))) then
+      st.bad[st.far_vid] = tg + 6000
+      st.far_vid, walking = nil, nil
+    end
+    if not st.far_vid and tg >= (st.far_search_at or 0) and FIGHT.heavy_search_ok(3) then
+      st.far_search_at = tg + 3000
+      local vid, kind, peek = FIGHT.find_shelter(npc, r, st, pos, tg, 14.5, nil, {2, 4, 6.5, 9, 11.5, 14})
+      if vid and vid ~= lvid then
+        claim_vid(npc, st, vid)
+        st.far_vid, st.kind, st.peek_vid, st.at_cover, st.nav_trail = vid, kind, peek, nil, nil
+        tactics.reserve(npc, vid, tg)
+        walking = true
+      end
+    end
+    if walking then
+      if st.vid ~= st.far_vid then claim_vid(npc, st, st.far_vid) end
+      self:move_to_cover(npc, r, enemy, false, pos, tg)
+      return
+    end
+  end
+  if st.vid ~= lvid then
+    claim_vid(npc, st, lvid)
+    st.kind, st.peek_vid = rate_position(npc, lvid, pos, st.bad)
+  end
+  if not st.at_cover then st.at_cover, st.arrived_at = true, tg end
+  if self:reload_if_needed(npc, pos, tg) then return end
+  npc:set_dest_level_vertex_id(lvid)
+  local state, aim, fires = far_post_answer(npc, enemy, tg)
+  if fires then r.firing, r.fire_at = true, tg end
+  state_mgr.set_state(npc, state or "hide_na", nil, nil, {look_position = aim or pos},
+    {fast_set = true, gw_fire_target_id = fires and enemy:id() or nil})
+end
+
 function action_squad_combat:improve_cover(npc, r, enemy, focus, tg, seeking)
   local st, id = self.st, npc:id()
   local g = groups[fighter_squad[id]]
@@ -20848,6 +20967,15 @@ function action_squad_combat:execute()
       {vid = st.vid, kind = st.kind, at_cover = st.at_cover, hit = hit_at[id], pinned = pinned,
       storm_push = (groups[sq_id_ex] and groups[sq_id_ex].stage == "storm") or r.push == true or r.objective_push == true,
       answering = pinned and (st.at_cover or (hit_at[id] ~= nil and tg - hit_at[id] < 2500)) and FIGHT.answer_posture(npc, ene_pos, tg, see)}) then return end
+  if r.role == "hold" and r.leash_center and not (see or ladder_now or owns_cover or r.entry or r.redeploy or
+      r.zomb_fallback or r.service_post or r.rear_look or r.ladder_hold) then
+    local far_pos = FIGHT.far_threat(npc, enemy, tg)
+    if far_pos then
+      self:far_defend(npc, r, enemy, far_pos, tg)
+      return
+    end
+  end
+  st.far_vid = nil
 
   if npc:path_type() ~= game_object.level_path then
     npc:set_path_type(game_object.level_path)
@@ -21778,6 +21906,16 @@ function action_squad_combat:execute()
   if not aim and not see and not sniper then
     aim = FIGHT.edge_aim(npc, st, r, enemy, ene_pos, stand, suppress_ms, proven, tg)
   end
+  local far_pos = not aim and not see and FIGHT.far_threat(npc, enemy, tg)
+  local far_fire = far_pos and (FIGHT.far_burst(npc, tg) or st.kind == "window" or st.kind == "corner")
+  if far_fire then
+    aim = FIGHT.far_aim(npc, far_pos, tg, stand)
+    if not aim and not stand then
+      aim = FIGHT.far_aim(npc, far_pos, tg, true)
+      stand = aim ~= nil
+    end
+    far_fire = aim ~= nil
+  end
   r.suppress_aim = aim
   local suppress = aim ~= nil
   local fire_lane = see or suppress
@@ -22098,7 +22236,7 @@ function action_squad_combat:execute()
       st.reed_line_at ~= nil and tg - st.reed_line_at < suppress_ms and
       not FIGHT.bullet_line(at_height(npc:position(), 1.4), at_height(aim, 1.4)) and
       not FIGHT.muzzle_clear(npc:position(), aim, true, 0)
-    if not legacy_reed_sup and (not FIGHT.muzzle_clear(npc:position(), aim, stand, 0, sup_narrow) or
+    if not legacy_reed_sup and not far_fire and (not FIGHT.muzzle_clear(npc:position(), aim, stand, 0, sup_narrow) or
         not (FIGHT.muzzle_clear(npc:position(), ene_pos, true, 1.35, sup_narrow) or
           (sup_narrow and FIGHT.window_fire_clear(npc:position(), ene_pos, true, true))) or
         not (FIGHT.muzzle_clear(npc:position(), enemy:position(), true, 1.35, sup_narrow) or
@@ -22661,6 +22799,7 @@ local function forget(id, destroyed)
     if not f.shooters or next(f.shooters) == nil then f.shooter_squads = nil end
   end
   hit_at[id] = nil
+  FIGHT.far_state[id] = nil
   fighter_squad[id] = nil
   local_contact[id] = nil
   actor_hit_at[id] = nil

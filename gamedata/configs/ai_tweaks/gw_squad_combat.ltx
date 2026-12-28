@@ -169,6 +169,8 @@ unseen_ms                = 10000  ; the enemy not seen for this long...
 unseen_hide_factor       = 1      ; ...multiply hide time (1 = do not become passive after losing sight)
 suppress_memory_ms       = 8000   ; defenders and cover men suppress this recently seen place if the line of fire is clear
 suppress_max_dist        = 70
+far_answer               = true   ; 2026-12-28: the player shoots from beyond the sight of the NPCs (far_answer_dist): rifles answer with short bursts at his last known place and duck in between, others stay down
+far_answer_dist          = 85, 200
 cover_check_ms           = 2000   ; how often the npc checks that his position still covers him
 
 ; --- shared tactical decisions and active firing lines ---

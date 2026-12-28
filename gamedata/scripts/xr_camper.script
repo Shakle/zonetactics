@@ -270,6 +270,17 @@ local function camper_move_stalled(npc, a, tg, be, enemy_pos)
   return false
 end
 
+-- На посту или уже полторы секунды не сходит с места.
+function action_patrol:standing_still(npc, tg)
+  local p, s = npc:position(), self.still
+  if not s or (p.x - s.x) ^ 2 + (p.y - s.y) ^ 2 + (p.z - s.z) ^ 2 > 0.3 ^ 2 or tg - s.seen > 1500 then
+    s = {x = p.x, y = p.y, z = p.z, since = tg}
+    self.still = s
+  end
+  s.seen = tg
+  return tg - s.since >= 1500 or self:on_place() == true
+end
+
 function action_patrol:execute()
   --alun_utils.debug_write("action_patrol:execute")
   action_base.execute(self)
@@ -410,6 +421,18 @@ function action_patrol:execute()
       self.a.scan_table[-1][#self.a.scan_table[-1] + 1] = {key = 0, pos = self.point_0}
       self.a.scan_table[-1][#self.a.scan_table[-1] + 1] = {key = 1, pos = self.enemy_position}
       self.a.scan_table[-1][#self.a.scan_table[-1] + 1] = {key = 2, pos = self.point_2}
+    end
+  end
+
+  -- 2026-12-28: игрок обстреливает пост издалека - короткая очередь в ответ и присесть, а не стоять под пулями.
+  -- Так же отвечает и тот, кто остановился в шаге от своей точки; кто ещё идёт на пост, продолжает идти.
+  if gw_squad_combat and type(gw_squad_combat.far_post_answer) == "function" and self:standing_still(npc, tg) then
+    local state, aim, fires = gw_squad_combat.far_post_answer(npc, be, tg)
+    if state then
+      self.a.__stuck_pos, self.a.__stuck_since, self.a.__stuck_hold_until = nil, nil, nil
+      state_mgr.set_state(npc, state, nil, nil, {look_position = aim},
+        {fast_set = true, gw_fire_target_id = fires and be:id() or nil})
+      return
     end
   end
 
