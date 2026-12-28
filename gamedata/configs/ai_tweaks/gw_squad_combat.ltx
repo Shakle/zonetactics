@@ -15,6 +15,8 @@ alert_squad_radius       = 120    ; own squad members within this distance of th
 alert_base_radius        = 90     ; garrison members within this distance of the enemy
 alert_friends_radius     = 80     ; friendly NPCs of other squads within this distance of the reporter join (0 = off)
 alert_monster_radius     = 40     ; these radii when the enemy is a mutant
+monster_help             = true   ; 2026-12-28: a mutant fighting one squad member is a target for the whole squad (the engine drops mutants beyond max_ignore_distance = 25 m until they hit this very NPC); other mutants, rats, poltergeists and a cloaked bloodsucker keep the old limit
+monster_help_dist        = 70     ; ...up to this distance (m)
 hit_reveal_radius        = 175    ; reveal_attacker_on_hit only for shooters closer than this
 
 ; --- roles ---

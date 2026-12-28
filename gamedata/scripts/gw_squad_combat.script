@@ -110,6 +110,11 @@ local FIGHT = {
   alert_squad_sqr = cfg_float("alert_squad_radius", 120) ^ 2,
   alert_base_sqr = cfg_float("alert_base_radius", 90) ^ 2,
   alert_monster_sqr = cfg_float("alert_monster_radius", 40) ^ 2,
+  -- 2026-12-28: бой с мутантом - бой всего отряда (см. FIGHT.rally_vs_monster)
+  monster_help_on = cfg_bool("monster_help", true),
+  monster_help_dist = cfg_float("monster_help_dist", 70),
+  monster_help_ms = 8000,
+  monster_help = {}, monster_rally = {}, monster_told = {},
   hit_reveal_sqr = cfg_float("hit_reveal_radius", 175) ^ 2,
   alert_friends_sqr = cfg_float("alert_friends_radius", 80) ^ 2,
   friend_scan_ms = 5000,
@@ -1563,12 +1568,115 @@ function squad_fighting_id(squad_id, tg)
   return false
 end
 
+-- 2026-12-28: бой с мутантом - бой всего отряда. Движок не берёт целью мутанта дальше max_ignore_distance (25 м,
+-- m_stalker.ltx), пока тот не ударит самого бойца (CEnemyManager::useful), и тревога от товарища до цели не доходила:
+-- один боец стрелял, остальные смотрели. Пока мутант дерётся с бойцом отряда, для всех его бойцов предел -
+-- monster_help_dist, и только для этого мутанта и его стаи; остальных мутантов отряд по-прежнему не трогает издалека.
+-- FIGHT.monster_help: npc id -> {prev = прежний предел, until_at, mobs = {id стаи или мутанта -> до какого времени}}
+function FIGHT.monster_key(monster)
+  local pack = get_object_squad(monster)
+  return IsSquad(pack) and pack.id or monster:id()
+end
+
+-- Кровосос под маскировкой не виден и движку (CAI_Bloodsucker::can_be_seen): о нём не докладывают, пока не проявится
+function FIGHT.monster_hidden(monster)
+  if not (clsid and clsid.bloodsucker_s and type(monster.clsid) == "function") then return false end
+  return monster:clsid() == clsid.bloodsucker_s and type(monster.get_visibility_state) == "function" and
+    monster:get_visibility_state() ~= 2
+end
+
+-- Крысы и тушканчики - не повод поднимать весь отряд, полтергейст невидим почти всё время: для них предел прежний
+function FIGHT.monster_help_worthy(monster)
+  local cid = type(monster.clsid) == "function" and monster:clsid() or nil
+  if cid == nil or not clsid then return true end
+  return cid ~= clsid.rat_s and cid ~= clsid.tushkano_s and cid ~= clsid.poltergeist_s
+end
+
+function FIGHT.help_vs_monster(npc, key, tg)
+  if not FIGHT.monster_help_on or type(npc.max_ignore_monster_distance) ~= "function" then return end
+  local id = npc:id()
+  local h = FIGHT.monster_help[id]
+  if not h then
+    local prev = npc:max_ignore_monster_distance()
+    if type(prev) ~= "number" or prev >= FIGHT.monster_help_dist then return end
+    h = {prev = prev, mobs = {}}
+    FIGHT.monster_help[id] = h
+    npc:max_ignore_monster_distance(FIGHT.monster_help_dist)
+  end
+  h.until_at = tg + FIGHT.monster_help_ms
+  h.mobs[key] = h.until_at
+end
+
+function FIGHT.monster_help_update(npc, id, tg)
+  local h = FIGHT.monster_help[id]
+  if not h or tg < h.until_at then return end
+  FIGHT.monster_help[id] = nil
+  -- логика могла за это время задать свой предел (stalker_generic.reset_threshold): его не трогаем
+  if npc:max_ignore_monster_distance() == FIGHT.monster_help_dist then npc:max_ignore_monster_distance(h.prev) end
+end
+
+-- true - мутант из боя отряда; false - посторонний и дальше обычного предела; nil - решают прежние правила
+function FIGHT.monster_help_state(npc, enemy, gap, tg)
+  local id = npc:id()
+  local h = FIGHT.monster_help[id]
+  if not h then return nil end
+  local known = h.mobs[FIGHT.monster_key(enemy)]
+  if known and tg < known then
+    -- исчезнувшего под маскировкой издалека помнит только тот, кто сам его недавно видел или слышал
+    if gap >= h.prev ^ 2 and FIGHT.monster_hidden(enemy) and tg - (npc:memory_time(enemy) or 0) > 4000 then return false end
+    return gap < FIGHT.monster_help_dist ^ 2 or nil
+  end
+  local mh = FIGHT.monster_hits and FIGHT.monster_hits[id]
+  if mh and mh.id == enemy:id() then return nil end
+  if gap >= h.prev ^ 2 then return false end
+  return nil
+end
+
+function FIGHT.rally_vs_monster(npc, monster, tg)
+  if not FIGHT.monster_help_on or npc:relation(monster) < game_object.enemy or
+      not FIGHT.monster_help_worthy(monster) then return end
+  local squad = get_object_squad(npc)
+  if not IsSquad(squad) or is_service_squad(squad) or squad.player_id == "zombied" then return end
+  local key = FIGHT.monster_key(monster)
+  local last = FIGHT.monster_rally[squad.id]
+  if last and last.key == key and tg - last.at < 500 then return end
+  FIGHT.monster_rally[squad.id] = {key = key, at = tg}
+  for m in squad:squad_members() do
+    local st = db.storage[m.id]
+    local mate = st and st.object
+    if mate and IsStalker(mate) and mate:alive() then FIGHT.help_vs_monster(mate, key, tg) end
+  end
+end
+
+-- Мутант выбрал целью бойца отряда: кто его видит, встречает огнём сразу, а не после первого удара
+function FIGHT.monster_on_update(monster, st)
+  local tg = time_global()
+  if not st or tg < (st.gw_rally_at or 0) then return end
+  st.gw_rally_at = tg + 700
+  if not monster:alive() then return end
+  local prey = monster:get_enemy()
+  if not (prey and prey:id() ~= 0 and IsStalker(prey) and prey:alive()) then return end
+  local gap = prey:position():distance_to_sqr(monster:position())
+  if gap >= FIGHT.monster_help_dist ^ 2 or FIGHT.monster_hidden(monster) then return end
+  if gap < 8 ^ 2 then
+    FIGHT.monster_attack(prey, monster, tg, get_object_squad(prey)) -- вплотную к бойцу проявляется и кровосос
+  else
+    FIGHT.rally_vs_monster(prey, monster, tg)
+  end
+end
+
 -- xr_combat_ignore.is_enemy: противник вне задачи отряда - не враг, пока не стреляет по бойцу или по отряду
 function task_ignores(npc, enemy)
   local is_stalker = IsStalker(enemy)
   local is_monster = not is_stalker and IsMonster(enemy)
-  if not ENABLED or FIGHT.duty_zone <= 0 or not (is_stalker or is_monster) then return false end
+  if not ENABLED or not (is_stalker or is_monster) then return false end
   local id = npc:id()
+  local helping
+  if is_monster and FIGHT.monster_help[id] then
+    helping = FIGHT.monster_help_state(npc, enemy, enemy:position():distance_to_sqr(npc:position()), time_global())
+    if helping == false then return true end
+  end
+  if FIGHT.duty_zone <= 0 then return false end
   if is_companion(npc) or get_object_story_id(id) then return false end
   local squad = get_object_squad(npc)
   if not IsSquad(squad) then return false end
@@ -1643,6 +1751,7 @@ function task_ignores(npc, enemy)
   local k = ((current and current:id() == enemy:id()) or has_role) and FIGHT.duty_hysteresis or 1
   local sees = type(npc.see) == "function" and npc:alive() and enemy:alive() and npc:see(enemy)
   if is_monster then
+    if helping then return false end
     local m_near = sees and FIGHT.march_monster_seen or FIGHT.march_monster_unseen
     if gap < (m_near * k) ^ 2 then return false end
     if epos:distance_to_sqr(area.center) < (FIGHT.duty_zone * k) ^ 2 and
@@ -7922,6 +8031,9 @@ local function alert_members(squad, enemy, center, radius_sqr, skip_id, garrison
         npc and IsStalker(npc) and npc:position():distance_to_sqr(center) < radius_sqr and
           can_be_alerted(npc, enemy, garrison)
        then
+        if IsMonster(enemy) and FIGHT.monster_help_on and FIGHT.monster_help_worthy(enemy) then
+          FIGHT.help_vs_monster(npc, FIGHT.monster_key(enemy), time_global())
+        end
         npc:make_object_visible_somewhen(enemy)
         local_contact[npc:id()] = time_global()
         count = count + 1
@@ -7963,6 +8075,10 @@ local function alert_group(reporter, enemy, tg)
   local sector = sector_context(squad, tg)
 
   local monster = IsMonster(enemy)
+  if monster and FIGHT.monster_help_on then
+    FIGHT.rally_vs_monster(reporter, enemy, tg)
+    if FIGHT.monster_hidden(enemy) then return end
+  end
   local count =
     alert_members(squad, enemy, reporter:position(), monster and FIGHT.alert_monster_sqr or FIGHT.alert_squad_sqr, id)
 
@@ -8037,6 +8153,7 @@ local function alert_group(reporter, enemy, tg)
               local og = groups[other.id]
               if og then og.next_update = 0 end
             end
+            if monster and FIGHT.monster_help_worthy(enemy) then FIGHT.help_vs_monster(npc, FIGHT.monster_key(enemy), tg) end
             npc:make_object_visible_somewhen(enemy)
             count = count + 1
           end
@@ -22385,6 +22502,7 @@ local function npc_on_update(npc, st)
   tactics.track(npc, tg, true)
   local enemy = FIGHT.native_enemy(npc)
   if enemy or roles[id] then tactics.sample(npc, tg) end
+  if FIGHT.monster_help[id] then FIGHT.monster_help_update(npc, id, tg) end
   -- 2026-11-14: раненый враждебным NPC и лежащий известен врагам (FIGHT.finish)
   if FIGHT.finish.hit[id] and npc.health * 100 <= WOUNDED_HP then
     if tg - FIGHT.finish.hit[id] > FIGHT.finish.known_ms then
@@ -22697,6 +22815,15 @@ end
 -- WOUNDED: смертельное попадание не в голову с шансом wound_instead_of_death оставляет бойца лежать раненым
 -- (событие движка npc_on_before_hit меняет силу попадания до урона)
 --------------------------------------------------------------------------------------------------------------------
+-- 2026-12-28: мутант ударил или убил бойца - о нём знает весь отряд, даже если сам боец уже не ответит
+function FIGHT.monster_attack(victim, monster, tg, squad)
+  if not (FIGHT.monster_help_on and FIGHT.alert_enabled) or not IsSquad(squad) then return end
+  FIGHT.rally_vs_monster(victim, monster, tg)
+  if tg - (FIGHT.monster_told[squad.id] or -1000) < 1000 then return end
+  FIGHT.monster_told[squad.id] = tg
+  alert_members(squad, monster, victim:position(), FIGHT.alert_monster_sqr, victim:id())
+end
+
 -- Здоровье считывается после применения отложенного ConditionHit; см. отдельный модуль.
 function wounded_health()
   return ENABLED and WOUNDED_HP or 20
@@ -22740,6 +22867,7 @@ local function npc_on_hit_callback(npc, amount, local_direction, who, bone_index
       if IsMonster(who) and who:alive() and IsStalker(npc) then
         FIGHT.monster_hits = FIGHT.monster_hits or {}
         FIGHT.monster_hits[npc:id()] = {id = who:id(), at = tg}
+        FIGHT.monster_attack(npc, who, tg, sq)
       end
     end
   end
@@ -22836,6 +22964,7 @@ local function forget(id, destroyed)
   actor_hit_at[id] = nil
   other_enemy_cache[id] = nil
   if FIGHT.monster_hits then FIGHT.monster_hits[id] = nil end
+  FIGHT.monster_help[id] = nil
   if FIGHT.rpg_backup then FIGHT.rpg_backup[id] = nil end
   FIGHT.sweep.next_npc[id], FIGHT.nav.blocked[id] = nil, nil
   if FIGHT.nav then
@@ -22912,6 +23041,9 @@ local function npc_on_death_callback(victim, who)
     next_shooter_alert[id] = nil
     record_incoming_fire(victim, who, time_global(), get_object_squad(victim), nil, false, true)
     alert_about_shooter(victim, who, time_global())
+  elseif not is_zombied_npc(victim) and type(victim.position) == "function" and IsStalker(victim) and who and
+      type(who.id) == "function" and IsMonster(who) and who:alive() then
+    FIGHT.monster_attack(victim, who, time_global(), get_object_squad(victim))
   end
   for _, entry in pairs(battle_squads) do entry.enemies[id] = nil end
   forget(id)
@@ -22964,6 +23096,7 @@ local function squad_on_remove(squad)
     FIGHT.duty_cache[squad.id] = nil
     FIGHT.own_fight_cache[squad.id] = nil
     FIGHT.evade_until[squad.id] = nil
+    FIGHT.monster_rally[squad.id], FIGHT.monster_told[squad.id] = nil, nil
     if FIGHT.depart_auto_chk then FIGHT.depart_auto_chk[squad.id] = nil end
   end
 end
@@ -22992,6 +23125,7 @@ function on_game_start()
   end
   FIGHT.evade_until = {}
   FIGHT.monster_hits = {}
+  FIGHT.monster_help, FIGHT.monster_rally, FIGHT.monster_told = {}, {}, {}
   FIGHT.rpg_backup = {}
   FIGHT.sweep.claims, FIGHT.sweep.next_npc, FIGHT.nav.blocked, FIGHT.nav.dangerous_entries = {}, {}, {}, {}
   FIGHT.nav.doors = {cache = {}, count = 0}
@@ -23038,6 +23172,7 @@ function on_game_start()
   gw_combat_wounds.reset()
   gw_combat_wounds.configure(WOUND_CHANCE, WOUNDED_HP, DEBUG)
   RegisterScriptCallback("npc_on_update", npc_on_update)
+  if FIGHT.monster_help_on then RegisterScriptCallback("monster_on_update", FIGHT.monster_on_update) end
   dbg("readiness rules: heard hostile sector and alerted posts, south-camp-alert-20261115")
   dbg("state rules: observed targets, safe help and assault lifecycle, state-stability-20261116")
   dbg("navigation rules: storey guard, free stair flights, native cover lifetime and squad aid, navigation-engagement-20261116")
