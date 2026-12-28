@@ -5202,7 +5202,7 @@ index b35ed3b..1191ef6 100644
  
  IC bool should_run_character_ik_update(
 diff --git a/src/xrGame/ClimableObject.cpp b/src/xrGame/ClimableObject.cpp
-index 260c90e..4063460 100644
+index 260c90e..7b6f4df 100644
 --- a/src/xrGame/ClimableObject.cpp
 +++ b/src/xrGame/ClimableObject.cpp
 @@ -16,8 +16,8 @@
@@ -5259,6 +5259,22 @@ index 260c90e..4063460 100644
          InRange(actor);
  }
  
+@@ -331,6 +333,15 @@ void CClimableObject::ObjectContactCallback(
+         return;
+     }
+     VERIFY(ch);
++    // The box of a ladder is what the player climbs. An AI character goes up a ladder along its path, which runs
++    // through the box: with nobody near it is moved kinematically and passes, but as soon as a neighbour turned on
++    // collisions the box held it at the foot or at the upper edge for as long as the neighbour was there (predban,
++    // the wall ladders of pre_baza2). So the box does not hold AI characters; the level geometry still does.
++    if (ch->CastAICharacter())
++    {
++        do_colide = false;
++        return;
++    }
+     VERIFY(usr_data_lad);
+     this_object = static_cast<CClimableObject*>(usr_data_lad->ph_ref_object);
+     VERIFY(this_object);
 diff --git a/src/xrGame/CustomMonster.cpp b/src/xrGame/CustomMonster.cpp
 index 528c575..d26b07e 100644
 --- a/src/xrGame/CustomMonster.cpp

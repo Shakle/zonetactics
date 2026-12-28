@@ -105,6 +105,7 @@ addons/zonetactics/             # Единственная папка аддон
 1. **Движение, многоэтажки и обход препятствий:**
    - **`movement_manager_physic.cpp` (`+599 / -125`):** ключевой фикс многоэтажных локаций — `ground_snap()` вычисляет высоту AI-пола по плоскости текущей ячейки или **связанной соседней ячейки**, а не через `CLevelGraph::vertex()` по высоте (который возвращал нижний этаж, если плоскость соседа была на миллиметр выше, и проваливал NPC сквозь перекрытие).
    - **`movement_manager_level.cpp` (`+85 / -1`), `movement_manager.{h,cpp}`, `detail_path_manager_smooth.cpp`, `stalker_movement_manager_*`, `static_obstacles_avoider.cpp`, `doors_actor.cpp`, `ClimableObject.cpp`, `PHMovementControl.cpp`:** улучшено сглаживание пути, проход через двери и лестницы, анти-застревание и обработка препятствий.
+   - **`ClimableObject.cpp`, `ObjectContactCallback`:** невидимая коробка лестницы больше не держит NPC и мутантов, она нужна только для лазания игрока. Путь NPC идёт сквозь неё, и когда рядом кто-то был, боец застревал у низа или у верхнего края вертикальной лестницы (Предбанник, `pre_baza2`). Проверка: `macos-native/tests/engine/test_ladder_box.py`.
 
 2. **Бой, стрельба, память, зрение и оружие:**
    - **`ai/stalker/ai_stalker_fire.cpp` (`+111 / -31`):**
