@@ -226,6 +226,39 @@ check("a new attacker cannot inherit another shooter's aim or pause", function(m
   assert(fled, "an old script danger blocked grenade escape")
 end)
 
+check("crossfire does not restart the run to cover with every bullet", function(men, foes, event, ev)
+  local n=men[1]
+  local act=setmetatable({object=n,a=ev.a}, {__index=D.action_danger})
+  local plans, here, dest = 0, n:level_vertex_id(), nil
+  n.level_vertex_id=function() return here end
+  D.random_choice=function(vid) return vid end
+  D.alun_utils.try_to_strafe=function() plans=plans+1; return here+20 end
+  D.alun_utils.try_go_backward=function() end
+  D.alun_utils.try_go_cover=function() end
+  D.utils={send_to_nearest_accessible_vertex=function(_,vid) dest=vid; return vid end}
+  local function crossfire(ms, scripted)
+    for i=1,ms/200 do
+      local foe=foes[i%2+1]
+      if scripted then D.set_script_danger(n,7000,foe:id(),foe:position()) end
+      event(kind.attacked, foe, F.time())
+      act:execute()
+      F.advance(200)
+    end
+  end
+  for _, scripted in ipairs({false,true}) do
+    act:finalize()
+    plans=0
+    crossfire(4000, scripted)
+    assert(plans==1 and ev.a.stage==2, "the run to cover was replanned " .. plans .. " times")
+    here=dest
+    crossfire(200, scripted)
+    plans=0
+    crossfire(4000, scripted)
+    assert(plans<=2, "left the spot " .. plans .. " times in 4 s")
+    here=dest
+  end
+end)
+
 check("two quiet minutes after a long fight release both planners", function(men, foes, event, ev, script)
   local post = setmetatable({xr_danger=D, xr_conditions={surge_started=function() return false end}}, {__index=D})
   post.class = function(name) return function(parent)

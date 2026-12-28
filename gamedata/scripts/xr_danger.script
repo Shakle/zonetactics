@@ -1661,8 +1661,21 @@ function action_danger:execute()
   local bd_type = best_danger_data.type
   local scripted = bd_type ~= danger_object.grenade and check_script_danger(npc:id())
   local source = scripted and script_danger[npc:id()].id or best_danger_data.resolved_id
-  if self.a.action_type ~= bd_type or self.a.action_source ~= source or self.a.scripted ~= scripted then
-    self.a.action_type, self.a.action_source, self.a.scripted = bd_type, source, scripted
+  local kind, now = scripted and "scripted" or bd_type, time_global()
+  local fresh = self.a.action_type ~= kind
+  if not fresh and self.a.action_source ~= source then
+    -- 2026-12-29: под перекрёстным огнём источник меняется с каждой пулей. Боец сначала добегает до укрытия,
+    -- а к другому стрелку поворачивается не чаще раза в 3 с. Граната и тело - всегда новый план.
+    if kind == danger_object.grenade or kind == danger_object.entity_corpse or
+        (self.a.stage ~= 2 and now >= (self.a.next_switch or 0)) then
+      fresh, self.a.next_switch = true, now + 3000
+    else
+      self.a.action_source = source
+      if best_danger_data.position then self.a.last_pos = vector():set(best_danger_data.position) end
+    end
+  end
+  if fresh then
+    self.a.action_type, self.a.action_source = kind, source
     self.a.stage, self.a.last_pos, self.a.searched = 1, nil, nil
     self.a.dtimer, self.a.__dtimer = nil, nil
   end
@@ -1697,7 +1710,7 @@ function action_danger:execute()
 end
 
 function action_danger:finalize()
-  self.a.action_type, self.a.action_source, self.a.scripted = nil, nil, nil
+  self.a.action_type, self.a.action_source, self.a.next_switch = nil, nil, nil
   self.a.stage = 1
   if (self.a.last_state) then
     state_mgr.set_state(self.object, self.a.last_state)
