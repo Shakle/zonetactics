@@ -6,6 +6,10 @@ packed_squads_on_level = packed_squads_on_level or {}
 packed_npc_on_level = packed_npc_on_level or {}
 
 local SERVICE_SQUAD_PATTERNS = {"_trader", "_mechanic", "_medik", "_barmen", "_explorer"}
+-- Сюжетные отряды, которые стоят в гарнизоне и воюют офлайн наравне с ним, как в оригинале. Прочие сюжетные отряды от
+-- офлайн-боя защищены, но sim_smart.check_owner считает и их: Круглов и Васильев были бессмертны, и бункер учёных на
+-- Янтаре никто не мог взять (2026-12-28). Заданий у них нет.
+local STORY_GARRISON_SQUADS = {yan_ecolog_kruglov_squad = true, yan_ecolog_vasilyev_squad = true}
 
 local function mutant_section_power(section)
   local s = string.lower(section or "")
@@ -292,16 +296,17 @@ local function can_participate_in_offline_combat(squad, allow_in_manager)
   if gm_actor_hunter and gm_actor_hunter.isHuntersSquad and gm_actor_hunter.isHuntersSquad(squad) then
     return false
   end
-  if type(get_object_story_id) == "function" and get_object_story_id(squad.id) ~= nil then
+  local section = type(squad.section_name) == "function" and squad:section_name() or ""
+  local story_protected = type(get_object_story_id) == "function" and not STORY_GARRISON_SQUADS[section]
+  if story_protected and get_object_story_id(squad.id) ~= nil then
     return false
   end
-  local section = type(squad.section_name) == "function" and squad:section_name() or ""
   for i = 1, #SERVICE_SQUAD_PATTERNS do
     if string.find(section, SERVICE_SQUAD_PATTERNS[i]) then
       return false
     end
   end
-  if type(get_object_story_id) == "function" and type(squad.squad_members) == "function" then
+  if story_protected and type(squad.squad_members) == "function" then
     for k in squad:squad_members() do
       if k and k.id and get_object_story_id(k.id) ~= nil then
         return false

@@ -680,5 +680,28 @@ do
   sim_tables.squads_power_by_rank = {}
 end
 
+-- 19. Kruglov and Vasilyev hold the scientists' bunker on Yantar, so they fight offline like its garrison (2026-12-28) --
+do
+  set_enemies("army", "ecolog")
+  local function meet(section)
+    reset()
+    local story = {}
+    get_object_story_id = function(id) return story[id] end
+    local s = squad("ecolog", 1, 0, 0, {target = 1})
+    s.current_action = 1
+    function s:section_name() return section end
+    story[s.id] = section
+    for m in s:squad_members() do story[m.id] = section .. "_npc" end
+    local list = {s}
+    for i = 1, 4 do list[i + 1] = squad("army", 5, 10, 0, {target = 1, phase = i * 1000}) end
+    run(list, now + 1200000, function() return rawget(s, "__gw_released") end)
+    get_object_story_id = nil
+    return rawget(s, "__gw_released") == true
+  end
+  check(meet("yan_ecolog_kruglov_squad") and meet("yan_ecolog_vasilyev_squad"),
+    "19 Kruglov and Vasilyev can be beaten offline, the bunker can change hands")
+  check(not meet("yan_ecolog_semenov_squad"), "19 other story squads stay protected")
+end
+
 for _, line in ipairs(report) do print("     " .. line) end
 os.exit(fails == 0 and 0 or 1)
