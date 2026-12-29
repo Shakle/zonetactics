@@ -4,7 +4,7 @@ local pending, ratios, attempted = {}, {}, {}
 local chance, threshold, debug = 0, 30, false
 local states, diagnostic, report_at = {}, {hits = 0, ready = 0, samples = 0, intercepted = 0}, 0
 local function log(fmt, ...)
-  if debug then printf("[gw_squad_combat] " .. fmt, ...) end
+  if debug then printf("[gw_squad_combat] %s " .. fmt, string.format("%.2f", time_global() / 1000), ...) end
 end
 
 function configure(c, hp, dbg)
