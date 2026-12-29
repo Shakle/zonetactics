@@ -115,6 +115,12 @@ function add_to_binder(npc, ini, scheme, section, storage, temp)
   action:add_precondition(world_property(xr_evaluators_id.script_combat, false))
 end
 
+function configure_actions(npc, ini, scheme, section, stype, temp)
+  if (temp.section or temp.is_zombied) and xr_combat_zombied and type(xr_combat_zombied.configure_actions) == "function" then
+    xr_combat_zombied.configure_actions(npc, ini, scheme, section, stype, temp)
+  end
+end
+
 function disable_scheme(npc, scheme, stype)
   local db_storage = db.storage[npc:id()]
   local st = db_storage and db_storage["combat"]

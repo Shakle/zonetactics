@@ -21,6 +21,43 @@ end
 
 --------------------------------------------------------------------------------------------------------------
 
+local function is_reloading(npc)
+  if not (npc and type(npc.active_item) == "function") then return false end
+  local active = npc:active_item()
+  if not (active and IsWeapon and IsWeapon(active) and type(active.get_state) == "function") then
+    return false
+  end
+  return active:get_state() == 14
+end
+
+local function is_alive_obj(o)
+  return o ~= nil and (type(o.alive) ~= "function" or o:alive())
+end
+
+local function make_vec(x, y, z)
+  if vector ~= nil then
+    return vector():set(x, y, z)
+  end
+  return { x = x, y = y, z = z }
+end
+
+local function wall_blocks_line(npc, target_pos)
+  if not (npc and target_pos and level and type(level.ray_pick_cover) == "function") then
+    return false
+  end
+  local np = type(npc.position) == "function" and npc:position()
+  if not np then return false end
+  local fx, fy, fz = np.x or 0, (np.y or 0) + 1.45, np.z or 0
+  local tx, ty, tz = target_pos.x or 0, (target_pos.y or 0) + 1.25, target_pos.z or 0
+  local dx, dy, dz = tx - fx, ty - fy, tz - fz
+  local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+  if dist <= 1.2 then return false end
+  local dir = make_vec(dx / dist, dy / dist, dz / dist)
+  local from = make_vec(fx, fy, fz)
+  local d = level.ray_pick_cover(from, dir, math.min(dist, 60))
+  return type(d) == "number" and d >= 0 and d < dist - 0.6
+end
+
 class "action_zombie_shoot"(action_base)
 
 function action_zombie_shoot:__init(name, storage)
@@ -40,16 +77,28 @@ function action_zombie_shoot:initialize()
 
   self.last_state = nil
   local be = self.object:best_enemy()
-  if (be) then
+  if is_alive_obj(be) then
     self.enemy_last_seen_pos = be:position()
     self.enemy_last_seen_vid = be:level_vertex_id()
   end
   self.last_vid = nil
   self.valid_path = false
   self.turn_time = 0
+  self.progress_pos = self.object:position()
+  self.progress_at = type(time_global) == "function" and time_global() or 0
+  self.stall_hold_until = 0
+  self.pause_fire_until = 0
+  self.next_pause_fire_at = self.progress_at + math.random(5000, 7500)
   self.st.cur_act = 1
 
-  --	xr_sound.set_sound_play(self.object:id(), "fight_enemy")
+  if gw_zombied then
+    if type(gw_zombied.play_voice) == "function" then
+      gw_zombied.play_voice(self.object, "enemy")
+    end
+    if type(gw_zombied.alert_horde) == "function" and is_alive_obj(be) then
+      gw_zombied.alert_horde(self.object, be, false)
+    end
+  end
 end
 
 function action_zombie_shoot:set_state(state, be, pos)
@@ -59,6 +108,17 @@ function action_zombie_shoot:set_state(state, be, pos)
   else
     self.t.look_position = pos
   end
+  if is_reloading(self.object) then
+    if state == "raid_fire" then
+      state = "raid"
+    elseif state == "threat_fire" then
+      state = "threat_na"
+    end
+    self.last_state = state
+    state_mgr.set_state(self.object, state, nil, nil, self.t)
+    return
+  end
+  self.last_state = state
   state_mgr.set_state(self.object, state, nil, nil, self.t, {fast_set = true})
 end
 
@@ -66,13 +126,27 @@ function action_zombie_shoot:execute()
   action_base.execute(self)
 
   local be = self.object:best_enemy()
-  if not (be) then
+  if not is_alive_obj(self.object) or not is_alive_obj(be) then
     return
   end
   local see = self.object:see(be)
+  local tg = type(time_global) == "function" and time_global() or 0
 
   --' Если видим врага - то запоминаем его позицию и ноду
   if see then
+    self.enemy_last_seen_pos = be:position()
+    self.enemy_last_seen_vid = be:level_vertex_id()
+    self.stall_hold_until = 0
+    if gw_zombied then
+      if type(gw_zombied.play_voice) == "function" then
+        gw_zombied.play_voice(self.object, "attack")
+      end
+      if type(gw_zombied.alert_horde) == "function" then
+        gw_zombied.alert_horde(self.object, be, false)
+      end
+    end
+  end
+  if not self.enemy_last_seen_pos then
     self.enemy_last_seen_pos = be:position()
     self.enemy_last_seen_vid = be:level_vertex_id()
   end
@@ -97,26 +171,104 @@ function action_zombie_shoot:execute()
 
   self.object:set_path_type(game_object.level_path)
 
-  --' Если мы дальше чем в 3 метрах от позиции, идем в нее.
-  if self.object:position():distance_to_sqr(self.enemy_last_accessible_position) > 9 then
-    if self.valid_path == false then
-      self.valid_path = true
-      self.object:set_dest_level_vertex_id(self.enemy_last_accessible_vid)
+  --' Если мы дальше чем в 1.5 метрах от позиции, идем в нее (сближаемся вплотную под рукопашную/укус xrs_facer < 2.3м).
+  local dist_sqr = self.object:position():distance_to_sqr(self.enemy_last_accessible_position)
+  if dist_sqr > 2.25 then
+    if not see then
+      if tg < (self.stall_hold_until or 0) then
+        self:set_state("threat_na", nil, self.enemy_last_seen_pos)
+        return
+      end
+      if tg - (self.progress_at or tg) >= 4000 then
+        local moved_sqr = self.progress_pos and self.object:position():distance_to_sqr(self.progress_pos) or 999
+        self.progress_pos = self.object:position()
+        self.progress_at = tg
+        if moved_sqr < 0.35 then
+          self.stall_hold_until = tg + 2500
+          self.valid_path = false
+          self:set_state("threat_na", nil, self.enemy_last_seen_pos)
+          return
+        end
+      end
+    else
+      self.progress_pos = self.object:position()
+      self.progress_at = tg
     end
+
     if see then
+      local on_ladder = gw_squad_combat ~= nil and type(gw_squad_combat.on_ladder_now) == "function"
+        and gw_squad_combat.on_ladder_now(self.object) ~= nil
+      if on_ladder then
+        if self.valid_path == false then
+          self.valid_path = true
+          self.object:set_dest_level_vertex_id(self.enemy_last_accessible_vid)
+        end
+        self.pause_fire_until = 0
+        self:set_state("raid", nil, nil)
+        self.turn_time = 0
+        return
+      end
+      if dist_sqr > 2025 and not is_reloading(self.object) then
+        if tg < (self.pause_fire_until or 0) then
+          self.object:set_dest_level_vertex_id(self.object:level_vertex_id())
+          self.valid_path = false
+          self.progress_pos = self.object:position()
+          self.progress_at = tg
+          self:set_state("threat_fire", be)
+          self.turn_time = 0
+          return
+        elseif tg >= (self.next_pause_fire_at or 0) then
+          self.pause_fire_until = tg + math.random(1000, 1500)
+          self.next_pause_fire_at = self.pause_fire_until + math.random(6500, 9000)
+          self.object:set_dest_level_vertex_id(self.object:level_vertex_id())
+          self.valid_path = false
+          self.progress_pos = self.object:position()
+          self.progress_at = tg
+          self:set_state("threat_fire", be)
+          self.turn_time = 0
+          return
+        end
+      elseif dist_sqr <= 2025 then
+        self.pause_fire_until = 0
+      end
+      if self.valid_path == false then
+        self.valid_path = true
+        self.object:set_dest_level_vertex_id(self.enemy_last_accessible_vid)
+      end
       self:set_state("raid_fire", be)
     elseif self.was_hit then
+      if self.valid_path == false then
+        self.valid_path = true
+        self.object:set_dest_level_vertex_id(self.enemy_last_accessible_vid)
+      end
       self.was_hit = false
-      self.hit_reaction_end_time = time_global() + 5000
-
-      self:set_state("raid_fire", nil, self.enemy_last_seen_pos)
-    elseif self.hit_reaction_end_time > time_global() then
-      --' продолжать идти и стрелять в точку, из которой был нанесён хит
+      if not wall_blocks_line(self.object, self.enemy_last_seen_pos) then
+        self.hit_reaction_end_time = tg + math.random(3000, 3500)
+        self:set_state("raid_fire", nil, self.enemy_last_seen_pos)
+      else
+        self.hit_reaction_end_time = 0
+        self:set_state("raid", nil, self.enemy_last_seen_pos)
+      end
+    elseif self.hit_reaction_end_time > tg then
+      if self.valid_path == false then
+        self.valid_path = true
+        self.object:set_dest_level_vertex_id(self.enemy_last_accessible_vid)
+      end
+      if is_reloading(self.object) or wall_blocks_line(self.object, self.enemy_last_seen_pos) then
+        self.hit_reaction_end_time = 0
+        self:set_state("raid", nil, self.enemy_last_seen_pos)
+      end
     else
+      if self.valid_path == false then
+        self.valid_path = true
+        self.object:set_dest_level_vertex_id(self.enemy_last_accessible_vid)
+      end
       self:set_state("raid", nil, self.enemy_last_seen_pos)
     end
     self.turn_time = 0
   else
+    self.progress_pos = self.object:position()
+    self.progress_at = tg
     --' Стоим в позиции.
     if see then
       self:set_state("threat_fire", be)
@@ -125,11 +277,11 @@ function action_zombie_shoot:execute()
       --' Время от времени поворачиваем в случайном направлении, типа осматриваемся.
       if self.was_hit then
         self.was_hit = false
-        self.turn_time = time_global() + math.random(5000, 7000)
+        self.turn_time = tg + math.random(5000, 7000)
         self:set_state("threat_na", nil, self.enemy_last_seen_pos)
-      elseif self.turn_time < time_global() then
+      elseif self.turn_time < tg then
         --'printf("[zombied_combat %s] turning", self.object:name())
-        self.turn_time = time_global() + math.random(3000, 5000)
+        self.turn_time = tg + math.random(3000, 5000)
         self:set_state("threat_na", nil, self:calc_random_direction())
       end
     end
@@ -153,16 +305,42 @@ end
 
 -- вызывается как для action_zombie_shoot, так и для action_zombie_go_to_danger
 function action_zombie_shoot:hit_callback(obj, amount, local_direction, who, bone_index)
-  if who == nil then
+  if who == nil or bone_index == "from_death_callback" then
+    return
+  end
+  if not (self.object and (type(self.object.alive) ~= "function" or self.object:alive())) then
     return
   end
   if self.st.cur_act == 1 then
-    local be = self.object and self.object:best_enemy()
-    -- если получили хит от текущего врага, то мы знаем, где он
-    if be and who:id() == be:id() then
-      self.enemy_last_seen_pos = be:position()
-      self.enemy_last_seen_vid = be:level_vertex_id()
-      self.was_hit = true
+    local who_id = type(who.id) == "function" and who:id() or nil
+    local self_id = type(self.object.id) == "function" and self.object:id() or nil
+    local is_entity = (type(IsStalker) ~= "function" and type(IsMonster) ~= "function")
+      or (type(IsStalker) == "function" and IsStalker(who))
+      or (type(IsMonster) == "function" and IsMonster(who))
+      or who_id == 0
+    local who_alive = is_entity and (type(who.alive) ~= "function" or who:alive())
+    local is_enemy = type(self.object.relation) ~= "function" or not game_object
+      or self.object:relation(who) >= game_object.enemy
+    if is_alive_obj(self.object) and who_alive and is_entity and is_enemy and who_id ~= self_id then
+      local be = self.object and self.object:best_enemy()
+      local be_alive = is_alive_obj(be)
+      local zpos = type(self.object.position) == "function" and self.object:position()
+      local wpos = type(who.position) == "function" and who:position()
+      local react = (not be_alive)
+        or (who_id == be:id())
+        or (not self.object:see(be))
+        or (zpos and wpos and wpos:distance_to_sqr(zpos) < be:position():distance_to_sqr(zpos))
+      if react and wpos then
+        self.enemy_last_seen_pos = wpos
+        self.enemy_last_seen_vid = who:level_vertex_id()
+        self.was_hit = true
+        if type(self.object.make_object_visible_somewhen) == "function" then
+          pcall(function() self.object:make_object_visible_somewhen(who) end)
+        end
+      end
+    end
+    if gw_zombied and type(gw_zombied.alert_horde) == "function" then
+      gw_zombied.alert_horde(self.object, who, false)
     end
   end
 end
@@ -196,20 +374,43 @@ end
 function action_zombie_go_to_danger:set_state(state, be, pos)
   self.t.look_object = be
   self.t.look_position = pos
+  if is_reloading(self.object) then
+    if state == "raid_fire" then
+      state = "raid"
+    elseif state == "threat_fire" then
+      state = "threat_na"
+    end
+    state_mgr.set_state(self.object, state, nil, nil, self.t)
+    return
+  end
   state_mgr.set_state(self.object, state, nil, nil, self.t, {fast_set = true})
 end
 
 function action_zombie_go_to_danger:execute()
   action_base.execute(self)
+  local tg = type(time_global) == "function" and time_global() or 0
   if self.was_hit then
     self.was_hit = false
-    self.hit_reaction_end_time = time_global() + 5000
-    self:set_state("raid_fire", nil, self.enemy_last_seen_pos)
-  elseif self.hit_reaction_end_time > time_global() then
-    -- продолжать идти и стрелять в точку, из которой был нанесён хит
+    if not wall_blocks_line(self.object, self.enemy_last_seen_pos) then
+      self.hit_reaction_end_time = tg + math.random(3000, 3500)
+      self:set_state("raid_fire", nil, self.enemy_last_seen_pos)
+    else
+      self.hit_reaction_end_time = 0
+      self:set_state("raid", nil, self.enemy_last_seen_pos)
+    end
+  elseif self.hit_reaction_end_time > tg then
+    if is_reloading(self.object) or wall_blocks_line(self.object, self.enemy_last_seen_pos) then
+      self.hit_reaction_end_time = 0
+      self:set_state("raid", nil, self.enemy_last_seen_pos)
+    end
   else
     local bd = self.object:best_danger()
     if not (bd) then
+      local ht = gw_zombied and type(gw_zombied.get_horde_target) == "function"
+        and gw_zombied.get_horde_target(self.object:id(), tg)
+      if ht and ht.pos then
+        self:set_state("raid", nil, ht.pos)
+      end
       return
     end
     local bdo = bd:object()
@@ -236,7 +437,10 @@ end
 
 -- вызывается как для action_zombie_shoot, так и для action_zombie_go_to_danger
 function action_zombie_go_to_danger:hit_callback(obj, amount, local_direction, who, bone_index)
-  if who == nil then
+  if who == nil or bone_index == "from_death_callback" then
+    return
+  end
+  if not (self.object and (type(self.object.alive) ~= "function" or self.object:alive())) then
     return
   end
 
@@ -249,6 +453,9 @@ function action_zombie_go_to_danger:hit_callback(obj, amount, local_direction, w
         self.enemy_last_seen_vid = bdo:level_vertex_id()
         self.was_hit = true
       end
+    end
+    if gw_zombied and type(gw_zombied.alert_horde) == "function" then
+      gw_zombied.alert_horde(self.object, who, false)
     end
   end
 end
@@ -269,6 +476,7 @@ function add_to_binder(npc, ini, scheme, section, st, temp)
   action:add_effect(world_property(stalker_ids.property_enemy, false))
   action:add_effect(world_property(xr_evaluators_id.state_mgr + 4, false))
   manager:add_action(xr_actions_id.combat_zombied_base, action)
+  if temp then temp.zombied_shoot_action = action end
 
   xr_logic.subscribe_action_for_events(npc, st, action)
 
@@ -280,6 +488,33 @@ function add_to_binder(npc, ini, scheme, section, st, temp)
   action:add_effect(world_property(stalker_ids.property_danger, false))
   action:add_effect(world_property(xr_evaluators_id.state_mgr + 4, false))
   manager:add_action(xr_actions_id.combat_zombied_base + 1, action)
+  if temp then temp.zombied_danger_action = action end
 
   xr_logic.subscribe_action_for_events(npc, st, action)
+end
+
+function configure_actions(npc, ini, scheme, section, stype, temp)
+  local manager = npc:motivation_action_manager()
+  local shoot = (temp and temp.zombied_shoot_action) or manager:action(xr_actions_id.combat_zombied_base)
+  if shoot then
+    shoot:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base, false))
+    shoot:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base + 1, true))
+    if _G.schemes and _G.schemes["facer"] and xrs_facer and xrs_facer.evid_facer then
+      shoot:add_precondition(world_property(xrs_facer.evid_facer, false))
+      if xrs_facer.evid_steal_up_facer then
+        shoot:add_precondition(world_property(xrs_facer.evid_steal_up_facer, false))
+      end
+    end
+  end
+  local danger = (temp and temp.zombied_danger_action) or manager:action(xr_actions_id.combat_zombied_base + 1)
+  if danger then
+    danger:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base, false))
+    danger:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base + 1, true))
+    if _G.schemes and _G.schemes["facer"] and xrs_facer and xrs_facer.evid_facer then
+      danger:add_precondition(world_property(xrs_facer.evid_facer, false))
+      if xrs_facer.evid_steal_up_facer then
+        danger:add_precondition(world_property(xrs_facer.evid_steal_up_facer, false))
+      end
+    end
+  end
 end

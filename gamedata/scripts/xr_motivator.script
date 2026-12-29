@@ -312,6 +312,22 @@ function motivator_binder:on_item_take(item)
   if not (self.object) then
     return
   end
+  if
+    item and type(item.section) == "function" and item:section() == "device_torch" and
+      (type(IsStalker) ~= "function" or IsStalker(self.object)) and
+      type(self.object.character_community) == "function" and
+      self.object:character_community() == "zombied"
+   then
+    if type(item.enable_attachable_item) == "function" and (type(item.attachable_item_enabled) ~= "function" or item:attachable_item_enabled()) then
+      item:enable_attachable_item(false)
+    end
+    if type(item.enable_torch) == "function" and (type(item.torch_enabled) ~= "function" or item:torch_enabled()) then
+      item:enable_torch(false)
+    end
+    if self.st then
+      self.st.srlight_timer = nil
+    end
+  end
   -- Alundaio
   SendScriptCallback("npc_on_item_take", self.object, item)
   -- End Alundaio
