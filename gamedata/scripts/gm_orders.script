@@ -409,7 +409,7 @@ local function parse_section(ini, parent, faction, section)
     if not dialog_item_answer.next then
       dialog_item_answer.next = {}
     end
-    if not string.match(id, "^[0-9a-zA-Z_]+$") then
+    if not string.match(id, "^[0-9a-zA-Z_%-]+$") then
       utils.error(
         "Ошибка при парсинге заказов для гп '%s'. Название секции '%s' содержит недопустимые символы. Дайте ей другое название.",
         faction,

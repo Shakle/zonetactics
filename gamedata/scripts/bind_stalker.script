@@ -317,15 +317,6 @@ function actor_binder:update(delta)
     end
     CreateTimeEvent(0, "obj_per_upd", 1, set_obj_per_upd)
 
-    -- Full GC here used to run in the same frame as actor_on_first_update (e.g. release_body release_all).
-    -- On large Lua heaps it can invalidate luabind refs while ALife still schedules smart_zone:update ? lj_meta_call / LuaError.
-    local function first_update_deferred_gc()
-      printf("collectgarbage (deferred) before=%sKb", collectgarbage("count") * 1024)
-      collectgarbage("collect")
-      printf("collectgarbage (deferred) after=%sKb", collectgarbage("count") * 1024)
-      return true
-    end
-    CreateTimeEvent(0, "first_update_gc", 15, first_update_deferred_gc)
     --alun_utils.debug_write("actor first_update END")
     abpe(p)
   end

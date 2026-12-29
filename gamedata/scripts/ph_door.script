@@ -6,6 +6,282 @@
 -- Доработка: Oleg Kreptul (Haron)
 ----------------------------------------------------------------------------------------------------
 
+-- Configurable closing & doorway policy (1-line switchable; overridable in unit tests)
+AUTO_CLOSE_ENABLED = true
+AUTO_CLOSE_DELAY_MS = 25000
+COMBAT_HOLD_MS = 25000
+CLEAR_RADIUS_M = 6.0
+APPROACH_RADIUS_M = 9.0
+COMBAT_HOLD_RADIUS_M = 12.0
+OPEN_RADIUS_PEACEFUL_M = 3.5
+OPEN_RADIUS_COMBAT_M = 4.5
+ACTOR_CLOSE_GRACE_MS = 2000
+ACTOR_TOGGLE_COOLDOWN_MS = 1500
+CLOSE_COOLDOWN_MS = 1500
+NPC_OPEN_DEBOUNCE_MS = 250
+SWING_SETTLE_TIMEOUT_MS = 2200
+CLEAR_CHECK_CACHE_MS = 350
+SIBLING_PAIR_RADIUS_M = 2.6
+DOOR_ANGLE_TOL_RAD = 0.08
+
+local function get_door_tg()
+  return type(time_global) == "function" and time_global() or 0
+end
+
+local function is_recent(last_tg, tg, window_ms)
+  return type(last_tg) == "number" and tg >= last_tg and (tg - last_tg) < window_ms
+end
+
+local function is_actor_initiator(actor)
+  if not (actor and db and db.actor) then return false end
+  if type(actor.id) == "function" and type(db.actor.id) == "function" then
+    return actor:id() == db.actor:id()
+  end
+  return false
+end
+
+local function dist_xz_sqr(a, b)
+  local dx = (a.x or 0) - (b.x or 0)
+  local dz = (a.z or 0) - (b.z or 0)
+  return dx * dx + dz * dz
+end
+
+local function same_storey(npc_y, door_y, has_center)
+  local dy = (npc_y or 0) - (door_y or 0)
+  if has_center then
+    return dy >= -2.6 and dy <= 1.5
+  end
+  return dy >= -3.1 and dy <= 1.8
+end
+
+local function is_npc_in_combat(obj)
+  if type(obj.best_enemy) == "function" and obj:best_enemy() ~= nil then
+    return true
+  end
+  if gw_squad_combat and type(gw_squad_combat.combat_active) == "function" and gw_squad_combat.combat_active(obj) then
+    return true
+  end
+  return false
+end
+
+local function get_door_action_by_id(id)
+  if not (id and db and db.storage) then return nil end
+  local st = db.storage[id]
+  return st and st.ph_door and st.ph_door.door_action or nil
+end
+
+local function get_door_has_center(id)
+  if not (id and db and db.storage) then return false end
+  local st = db.storage[id]
+  if st and st.ph_door and st.ph_door.__has_center ~= nil then
+    return st.ph_door.__has_center == true
+  end
+  return false
+end
+
+local function is_npc_usable_door(action)
+  return action ~= nil and action.st ~= nil and action.st.not_for_npc == false and action.st.locked ~= true
+end
+
+local function get_sibling_doors(id, dpos)
+  if not (id and dpos and db and db.level_doors) then return nil end
+  local max_d2 = SIBLING_PAIR_RADIUS_M * SIBLING_PAIR_RADIUS_M
+  local siblings = nil
+  for oid, opos in pairs(db.level_doors) do
+    if oid ~= id and opos and math.abs((dpos.y or 0) - (opos.y or 0)) <= 1.0 and dist_xz_sqr(dpos, opos) <= max_d2 then
+      local act = get_door_action_by_id(oid)
+      if act and act.st and act.st.not_for_npc == false and act.st.locked ~= true then
+        if not siblings then siblings = {} end
+        siblings[#siblings + 1] = oid
+      end
+    end
+  end
+  return siblings
+end
+
+local function is_anyone_holding_point(dpos, has_center, exclude_id)
+  if not (dpos and db) then return false end
+  local clear_d2 = (CLEAR_RADIUS_M or 6.0) * (CLEAR_RADIUS_M or 6.0)
+  local combat_d2 = (COMBAT_HOLD_RADIUS_M or 12.0) * (COMBAT_HOLD_RADIUS_M or 12.0)
+
+  local actor = db.actor
+  if actor and (type(actor.alive) ~= "function" or actor:alive()) and type(actor.position) == "function" then
+    local ap = actor:position()
+    if ap and same_storey(ap.y, dpos.y, has_center) and dist_xz_sqr(ap, dpos) <= clear_d2 then
+      return true
+    end
+  end
+
+  local function check_obj(oid, obj)
+    if not obj or oid == exclude_id then return false end
+    local is_stk = type(IsStalker) == "function" and IsStalker(obj)
+    local is_mon = type(IsMonster) == "function" and IsMonster(obj)
+    if not (is_stk or is_mon) then return false end
+    if type(obj.alive) == "function" and not obj:alive() then return false end
+    if type(obj.position) ~= "function" then return false end
+    local op = obj:position()
+    if not op or not same_storey(op.y, dpos.y, has_center) then return false end
+    local d2 = dist_xz_sqr(op, dpos)
+    if d2 <= clear_d2 then return true end
+    if is_stk and d2 <= combat_d2 and is_npc_in_combat(obj) then return true end
+    return false
+  end
+
+  if type(db.OnlineStalkers) == "table" and #db.OnlineStalkers > 0 and db.storage then
+    for i = 1, #db.OnlineStalkers do
+      local oid = db.OnlineStalkers[i]
+      local ost = oid and db.storage[oid]
+      if type(ost) == "table" and check_obj(oid, ost.object) then
+        return true
+      end
+    end
+    return false
+  end
+
+  if db.storage then
+    for oid, ost in pairs(db.storage) do
+      if type(ost) == "table" and check_obj(oid, ost.object) then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+local function is_single_door_held_open(id, tg)
+  local action = get_door_action_by_id(id)
+  if not (action and action.st) then return false end
+  local st = action.st
+  if is_recent(st.__actor_closing_tg, tg, ACTOR_CLOSE_GRACE_MS) then
+    return false
+  end
+  if not AUTO_CLOSE_ENABLED then
+    return true
+  end
+  if type(st.__combat_hold_until_tg) == "number" and tg < st.__combat_hold_until_tg then
+    return true
+  end
+  if type(st.__hold_until_tg) == "number" and tg < st.__hold_until_tg then
+    return true
+  end
+  local dpos = db.level_doors and db.level_doors[id]
+  if not dpos then return false end
+  if is_recent(st.__last_clear_check_tg, tg, CLEAR_CHECK_CACHE_MS) then
+    return st.__last_clear_result == true
+  end
+  local held = is_anyone_holding_point(dpos, get_door_has_center(id), nil)
+  st.__last_clear_check_tg = tg
+  st.__last_clear_result = held
+  if held then
+    st.__hold_until_tg = math.max(type(st.__hold_until_tg) == "number" and st.__hold_until_tg or 0, tg + (AUTO_CLOSE_DELAY_MS or 25000))
+  end
+  return held
+end
+
+function is_door_held_open(id)
+  if not (id and db and db.storage) then return false end
+  local tg = get_door_tg()
+  local action = get_door_action_by_id(id)
+  if not (action and action.st) then return false end
+  if is_recent(action.st.__actor_closing_tg, tg, ACTOR_CLOSE_GRACE_MS) then
+    return false
+  end
+  if is_single_door_held_open(id, tg) then
+    return true
+  end
+  local dpos = db.level_doors and db.level_doors[id]
+  if dpos then
+    local siblings = get_sibling_doors(id, dpos)
+    if siblings then
+      for i = 1, #siblings do
+        if is_single_door_held_open(siblings[i], tg) then
+          return true
+        end
+      end
+    end
+  end
+  return false
+end
+
+function is_closed_door_between(p1, p2)
+  if not (p1 and p2 and db and db.level_doors and db.storage) then return false end
+  if not next(db.level_doors) then return false end
+  local vx = (p2.x or 0) - (p1.x or 0)
+  local vz = (p2.z or 0) - (p1.z or 0)
+  local len2 = vx * vx + vz * vz
+  if len2 <= 0.49 then return false end
+  local len = math.sqrt(len2)
+  local p1y = p1.y or 0
+  local vy = (p2.y or 0) - p1y
+  local hit_r2 = 0.9 * 0.9
+  for id, dpos in pairs(db.level_doors) do
+    local st = db.storage[id]
+    local action = st and st.ph_door and st.ph_door.door_action
+    if action and action.st and action.st.closed == true and action.st.__is_furniture ~= true and dpos then
+      local px = (dpos.x or 0) - (p1.x or 0)
+      local pz = (dpos.z or 0) - (p1.z or 0)
+      local raw_t = (px * vx + pz * vz) / len2
+      if raw_t > 0 and raw_t < 1 and (raw_t * len) >= 0.35 and ((1 - raw_t) * len) >= 0.35 then
+        local cx = px - vx * raw_t
+        local cz = pz - vz * raw_t
+        if cx * cx + cz * cz <= hit_r2 then
+          local ray_y = p1y + vy * raw_t
+          if same_storey(ray_y, dpos.y, get_door_has_center(id)) then
+            return true
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
+local function safe_get_door_element(obj)
+  if not (obj and type(obj.get_physics_shell) == "function") then return nil end
+  local ph_shell = obj:get_physics_shell()
+  if not (ph_shell and type(ph_shell.get_element_by_bone_name) == "function") then return nil end
+  return ph_shell:get_element_by_bone_name("door")
+end
+
+local function safe_set_ignore_dynamics(obj, enabled)
+  if not (obj and type(obj.get_physics_object) == "function") then return end
+  local ph_obj = obj:get_physics_object()
+  if not ph_obj then return end
+  if enabled then
+    if type(ph_obj.set_door_ignore_dynamics) == "function" then
+      ph_obj:set_door_ignore_dynamics()
+    end
+  else
+    if type(ph_obj.unset_door_ignore_dynamics) == "function" then
+      ph_obj:unset_door_ignore_dynamics()
+    end
+  end
+end
+
+local function safe_release_fixed(obj)
+  local ph_element = safe_get_door_element(obj)
+  if ph_element and type(ph_element.is_fixed) == "function" and ph_element:is_fixed() and
+      type(ph_element.release_fixed) == "function" then
+    ph_element:release_fixed()
+  end
+end
+
+local function safe_fix_bone(obj)
+  local ph_element = safe_get_door_element(obj)
+  if ph_element and type(ph_element.is_fixed) == "function" and not ph_element:is_fixed() and
+      type(ph_element.fix) == "function" then
+    ph_element:fix()
+  end
+end
+
+local function get_door_angle(self)
+  if not (self.joint and type(self.joint.get_axis_angle) == "function") then return nil end
+  if self.st and self.st.slider then
+    return -self.joint:get_axis_angle(0)
+  end
+  return self.joint:get_axis_angle(0)
+end
+
 class "action_door"
 function action_door:__init(obj, storage)
   --printf	("action_door::action_door() called")
@@ -14,6 +290,7 @@ function action_door:__init(obj, storage)
   self.snd_obj = nil
   storage.door_action = self
 end
+
 function action_door:reset_scheme(loading)
   --printf("_bp: action_door:reset_scheme: self.object:name()='%s'", self.object:name())
 
@@ -28,7 +305,9 @@ function action_door:reset_scheme(loading)
   self.joint = ph_shell:get_joint_by_bone_name("door")
 
   self.low_limits, self.hi_limits = 0, 0
-  self.low_limits, self.hi_limits = self.joint:get_limits(self.low_limits, self.hi_limits, 0)
+  if self.joint then
+    self.low_limits, self.hi_limits = self.joint:get_limits(self.low_limits, self.hi_limits, 0)
+  end
 
   self.block = false
   self.soundless_block = false
@@ -36,22 +315,33 @@ function action_door:reset_scheme(loading)
   self.show_tips = self.st.show_tips
 
   local disable_snd
-  -- Звук нужно отключить, только если скрипт двери для этого объекта используется
-  -- впервые (т.е. после загрузки уровня или после загрузки сохраненной игры),
-  -- иначе игрок услышит хлопок...
   if not self.st.script_used_more_than_once then
     disable_snd = true
     self.st.script_used_more_than_once = true
   end
 
   if self.st.closed then
-    --' Если дверь уже закрыта - то нужно закрыть без звука
     if self:is_closed() then
       disable_snd = true
+      self:close_door(disable_snd)
+      self:close_action()
+      if type(self.object.on_door_is_closed) == "function" then
+        self.object:on_door_is_closed()
+      end
+    else
+      self:close_door(disable_snd)
     end
-    self:close_door(disable_snd)
   else
     self:open_door(disable_snd)
+    if self:is_open() then
+      if self.st.no_force ~= true then
+        safe_fix_bone(self.object)
+        safe_set_ignore_dynamics(self.object, false)
+      end
+      if type(self.object.on_door_is_open) == "function" then
+        self.object:on_door_is_open()
+      end
+    end
   end
 
   self.object:set_nonscript_usable(false)
@@ -64,6 +354,36 @@ function action_door:update(delta)
     printf("object '%s': door failed to initialize", self.object:name())
   end
 
+  if self.st.closed == false and self.st.locked ~= true and self.st.not_for_npc == false then
+    local id = self.object and type(self.object.id) == "function" and self.object:id() or nil
+    if id then
+      if is_door_held_open(id) then
+        local obj_st = db and db.storage and db.storage[id]
+        if obj_st and game and type(game.get_game_time) == "function" then
+          obj_st.activation_game_time = game.get_game_time()
+        end
+      elseif AUTO_CLOSE_ENABLED and self.st.__npc_opened == true and self.st.__initial_open ~= true then
+        local tg = get_door_tg()
+        if not is_recent(self.st.__auto_close_poll_tg, tg, 1000) then
+          self.st.__auto_close_poll_tg = tg
+          if self:request_close_for_npc(tg) then
+            local dpos = db and db.level_doors and db.level_doors[id]
+            local siblings = dpos and get_sibling_doors(id, dpos) or nil
+            if siblings then
+              for i = 1, #siblings do
+                local sact = get_door_action_by_id(siblings[i])
+                if is_npc_usable_door(sact) and sact.st.closed ~= true then
+                  sact:request_close_for_npc(tg)
+                end
+              end
+            end
+            return
+          end
+        end
+      end
+    end
+  end
+
   if xr_logic.try_switch_to_another_section(self.object, self.st, db.actor) then
     return
   end
@@ -73,10 +393,32 @@ function action_door:fastcall()
   if not self.initialized then
     return false
   end
+  if not self.block or self.__active_swing_kind ~= "close" then
+    return true
+  end
+  if self.st and self.__active_swing_gen ~= self.st.__swing_gen then
+    return true
+  end
 
-  if self.block and self:is_closed() then
+  local tg = get_door_tg()
+  local closed = self:is_closed()
+  local start_tg = self.st and self.st.__swing_start_tg or tg
+  local timed_out = (tg >= start_tg) and ((tg - start_tg) >= (SWING_SETTLE_TIMEOUT_MS or 2200))
+
+  if closed then
     self:close_action()
-    self.object:on_door_is_closed()
+    if type(self.object.on_door_is_closed) == "function" then
+      self.object:on_door_is_closed()
+    end
+    return true
+  elseif timed_out then
+    if self.st and self.st.no_force ~= true then
+      safe_set_ignore_dynamics(self.object, false)
+    end
+    self.block = false
+    if type(self.object.on_door_is_closed) == "function" then
+      self.object:on_door_is_closed()
+    end
     return true
   end
   return false
@@ -86,11 +428,28 @@ function action_door:open_fastcall()
   if not self.initialized then
     return false
   end
+  if self.block or (self.st and self.st.closed == true) or self.__active_swing_kind ~= "open" then
+    return true
+  end
+  if self.st and self.__active_swing_gen ~= self.st.__swing_gen then
+    return true
+  end
 
-  if self:is_open() then
-    local ph_obj = self.object:get_physics_object()
-    ph_obj:unset_door_ignore_dynamics() --'Игнорирование динамики на момент открытия/закрытия
-    self.object:on_door_is_open()
+  local tg = get_door_tg()
+  local opened = self:is_open()
+  local start_tg = self.st and self.st.__swing_start_tg or tg
+  local timed_out = (tg >= start_tg) and ((tg - start_tg) >= (SWING_SETTLE_TIMEOUT_MS or 2200))
+
+  if opened or timed_out then
+    if opened and self.st and self.st.no_force ~= true then
+      safe_fix_bone(self.object)
+    end
+    if self.st and self.st.no_force ~= true then
+      safe_set_ignore_dynamics(self.object, false)
+    end
+    if type(self.object.on_door_is_open) == "function" then
+      self.object:on_door_is_open()
+    end
     return true
   end
   return false
@@ -99,27 +458,19 @@ end
 function action_door:close_action()
   --printf("_bp: close_action(): %d", time_global())
 
-  -- Закрыли до предела, будем блокировать
   if self.st.no_force == true then
-    self.joint:set_max_force_and_velocity(0, 0, 0)
-  else
-    self.joint:set_max_force_and_velocity(10000, 1, 0)
-
-    --!!! Фиксируем кость.
-    local ph_shell = self.object:get_physics_shell()
-    if ph_shell then
-      local ph_element = ph_shell:get_element_by_bone_name("door")
-      if not ph_element:is_fixed() then
-        --printf("FIX")
-        ph_element:fix()
-      end
+    if self.joint then
+      self.joint:set_max_force_and_velocity(0, 0, 0)
     end
+  else
+    if self.joint then
+      self.joint:set_max_force_and_velocity(10000, 1, 0)
+    end
+    safe_fix_bone(self.object)
   end
 
-  local ph_obj = self.object:get_physics_object()
-  ph_obj:unset_door_ignore_dynamics() --'Игнорирование динамики на момент открытия/закрытия
+  safe_set_ignore_dynamics(self.object, false)
   self.block = false
-  -- Отыграть звук когда дверь захлопнулась:
   if not self.soundless_block and self.st.snd_close_stop then
     xr_sound.set_sound_play(self.object:id(), self.st.snd_close_stop)
   end
@@ -127,86 +478,106 @@ end
 
 function action_door:open_door(disable_snd)
   --printf("_bp: [%s] action_door:open_door()", self.object:name())
+  local tg = get_door_tg()
   if not disable_snd then
     if self.st.snd_open_start then
       xr_sound.set_sound_play(self.object:id(), self.st.snd_open_start)
     end
   end
 
-  self.object:set_fastcall(self.open_fastcall, self)
-
-  --!!! Тут надо снять фиксацию кости
-  local ph_shell = self.object:get_physics_shell()
-  if ph_shell then
-    local ph_element = ph_shell:get_element_by_bone_name("door")
-    if ph_element:is_fixed() then
-      --printf("RELEASE")
-      ph_element:release_fixed()
-
-      local ph_obj = self.object:get_physics_object()
-      ph_obj:set_door_ignore_dynamics() --'Игнорирование динамики на момент открытия/закрытия
-    end
+  if self.st then
+    self.st.__swing_gen = (self.st.__swing_gen or 0) + 1
+    self.st.__swing_start_tg = tg
+    self.__active_swing_gen = self.st.__swing_gen
+    self.__active_swing_kind = "open"
   end
 
-  if self.st.no_force == true then
-    self.joint:set_max_force_and_velocity(0, 0, 0)
-  else
-    self.joint:set_max_force_and_velocity(2100, -3, 0)
+  if type(self.object.set_fastcall) == "function" then
+    self.object:set_fastcall(self.open_fastcall, self)
+  end
+
+  safe_release_fixed(self.object)
+  if self.st.no_force ~= true then
+    safe_set_ignore_dynamics(self.object, true)
+  end
+
+  if self.joint then
+    if self.st.no_force == true then
+      self.joint:set_max_force_and_velocity(0, 0, 0)
+    else
+      self.joint:set_max_force_and_velocity(2100, -3, 0)
+    end
   end
   self.block = false
 
   if self.show_tips and self.st.tip_close then
     self.object:set_tip_text(self.st.tip_close)
   end
+
+  if self.st then
+    self.st.__last_toggle_tg = tg
+    self.st.__hold_until_tg = math.max(type(self.st.__hold_until_tg) == "number" and self.st.__hold_until_tg or 0, tg + (AUTO_CLOSE_DELAY_MS or 25000))
+  end
 end
 
 function action_door:is_closed()
-  local angle
-  if self.st.slider then
-    angle = -self.joint:get_axis_angle(0)
-  else
-    angle = self.joint:get_axis_angle(90)
-  end
-  if angle <= self.low_limits + 0.02 then
-    return true
-  end
-  return false
+  local angle = get_door_angle(self)
+  if angle == nil then return false end
+  return angle <= (self.low_limits or 0) + DOOR_ANGLE_TOL_RAD
 end
 
 function action_door:is_open()
-  local angle
-  if self.st.slider then
-    angle = -self.joint:get_axis_angle(0)
-  else
-    angle = self.joint:get_axis_angle(90)
-  end
+  local angle = get_door_angle(self)
+  if angle == nil then return false end
+  return angle >= (self.hi_limits or 0) - DOOR_ANGLE_TOL_RAD
+end
 
-  if angle >= self.hi_limits - 0.02 then
-    return true
-  end
-  return false
+function action_door:is_door_partially_closed()
+  if not self.st or self.st.no_force == true or not self.joint then return false end
+  local angle = get_door_angle(self)
+  if angle == nil then return false end
+  local lo = self.low_limits or 0
+  local hi = self.hi_limits or 0
+  local span = hi - lo
+  if span <= 0.1 then return false end
+  return angle < lo + span * 0.4
 end
 
 function action_door:close_door(disable_snd)
+  local tg = get_door_tg()
   if not disable_snd then
     if self.st.snd_close_start then
       xr_sound.set_sound_play(self.object:id(), self.st.snd_close_start)
     end
   end
 
-  -- Ставим коллбек для отлова окончания закрытия двери (чтобы заблокировать ее и проиграть звук, если нужно):
-  self.object:set_fastcall(self.fastcall, self)
-
-  if self.st.no_force == true then
-    self.joint:set_max_force_and_velocity(0, 0, 0)
-  else
-    self.joint:set_max_force_and_velocity(200, 3, 0)
+  if self.st then
+    self.st.__swing_gen = (self.st.__swing_gen or 0) + 1
+    self.st.__swing_start_tg = tg
+    self.__active_swing_gen = self.st.__swing_gen
+    self.__active_swing_kind = "close"
+    self.st.__last_toggle_tg = tg
   end
-  self.block = true -- Закрываем и блокируем
+
+  if type(self.object.set_fastcall) == "function" then
+    self.object:set_fastcall(self.fastcall, self)
+  end
+
+  safe_release_fixed(self.object)
+
+  if self.joint then
+    if self.st.no_force == true then
+      self.joint:set_max_force_and_velocity(0, 0, 0)
+    else
+      self.joint:set_max_force_and_velocity(200, 3, 0)
+    end
+  end
+  self.block = true
   self.soundless_block = disable_snd
 
-  local ph_obj = self.object:get_physics_object()
-  ph_obj:set_door_ignore_dynamics() --'Игнорирование динамики на момент открытия/закрытия
+  if self.st.no_force ~= true then
+    safe_set_ignore_dynamics(self.object, true)
+  end
 
   if self.show_tips then
     if self.st.locked == true and self.st.tip_unlock then
@@ -236,39 +607,229 @@ function action_door:try_switch()
   return false
 end
 
+function action_door:request_open_for_npc(tg, hold_ms)
+  if not (self.st and self.st.not_for_npc == false and self.st.locked ~= true) then
+    return false
+  end
+  tg = tg or get_door_tg()
+  if is_recent(self.st.__last_actor_toggle_tg, tg, ACTOR_CLOSE_GRACE_MS) then
+    return false
+  end
+  local target_hold = tg + (hold_ms or AUTO_CLOSE_DELAY_MS or 25000)
+  self.st.__hold_until_tg = math.max(type(self.st.__hold_until_tg) == "number" and self.st.__hold_until_tg or 0, target_hold)
+  self.st.__last_clear_check_tg = tg
+  self.st.__last_clear_result = true
+
+  if self.st.closed == true then
+    if is_recent(self.st.__last_npc_open_tg, tg, NPC_OPEN_DEBOUNCE_MS) then
+      return false
+    end
+    self.st.__last_npc_open_tg = tg
+    if self:try_switch() then
+      self.st.__last_toggle_tg = tg
+      self.st.__npc_opened = true
+      self.st.__actor_closing_tg = nil
+      self.st.__hold_until_tg = math.max(type(self.st.__hold_until_tg) == "number" and self.st.__hold_until_tg or 0, target_hold)
+      return true
+    end
+    return false
+  end
+
+  if self.block == true or self:is_door_partially_closed() then
+    self:open_door(true)
+    self.st.__npc_opened = true
+    self.st.__actor_closing_tg = nil
+    self.st.__last_npc_open_tg = tg
+    self.st.__last_toggle_tg = tg
+    return true
+  end
+
+  return false
+end
+
+function action_door:request_close_for_npc(tg)
+  if not AUTO_CLOSE_ENABLED then
+    return false
+  end
+  if not (self.st and self.st.not_for_npc == false and self.st.locked ~= true and self.st.closed ~= true) then
+    return false
+  end
+  if self.st.__initial_open == true or self.st.__npc_opened ~= true then
+    return false
+  end
+  tg = tg or get_door_tg()
+  if is_recent(self.st.__last_actor_toggle_tg, tg, ACTOR_CLOSE_GRACE_MS) then
+    return false
+  end
+  if is_recent(self.st.__last_toggle_tg, tg, CLOSE_COOLDOWN_MS) then
+    return false
+  end
+  local id = self.object and type(self.object.id) == "function" and self.object:id() or nil
+  if id and is_door_held_open(id) then
+    return false
+  end
+  if self:try_switch() then
+    self.st.__last_toggle_tg = tg
+    self.st.__npc_opened = false
+    self.st.__hold_until_tg = nil
+    self.st.__combat_hold_until_tg = nil
+    self.st.__last_clear_check_tg = nil
+    self.st.__last_clear_result = nil
+    return true
+  end
+  return false
+end
+
 function action_door:use_callback(door, actor)
   --alun_utils.printf("door=%s actor=%s",door and door:name(),actor and actor:name())
-  if self.st.locked then
+  local tg = get_door_tg()
+  local is_actor = is_actor_initiator(actor)
+  local is_npc = (not is_actor) and actor ~= nil and
+    ((type(IsStalker) == "function" and IsStalker(actor)) or (type(IsMonster) == "function" and IsMonster(actor)))
+
+  if is_actor then
+    local was_open = self.st and self.st.closed == false
+    if self.st then
+      self.st.__npc_opened = false
+      self.st.__hold_until_tg = nil
+      self.st.__combat_hold_until_tg = nil
+      self.st.__last_clear_check_tg = nil
+      self.st.__last_clear_result = nil
+      if self.st.locked then
+        if self.st.snd_open_start then
+          xr_sound.set_sound_play(self.object:id(), self.st.snd_open_start)
+        end
+      end
+    end
+    if self:try_switch() and self.st then
+      self.st.__last_toggle_tg = tg
+      self.st.__last_actor_toggle_tg = tg
+      if was_open then
+        self.st.__actor_closing_tg = tg
+        local id = self.object and type(self.object.id) == "function" and self.object:id() or nil
+        local dpos = id and db and db.level_doors and db.level_doors[id]
+        local siblings = id and dpos and get_sibling_doors(id, dpos) or nil
+        if siblings then
+          for i = 1, #siblings do
+            local sact = get_door_action_by_id(siblings[i])
+            if sact and sact.st then
+              sact.st.__actor_closing_tg = tg
+              sact.st.__last_actor_toggle_tg = tg
+              sact.st.__npc_opened = false
+              sact.st.__hold_until_tg = nil
+              sact.st.__combat_hold_until_tg = nil
+              sact.st.__last_clear_check_tg = nil
+              sact.st.__last_clear_result = nil
+            end
+          end
+        end
+      else
+        self.st.__actor_closing_tg = nil
+      end
+    end
+    return
+  end
+
+  if is_npc then
+    if not self.st or self.st.locked == true or self.st.not_for_npc == true then
+      return
+    end
+    if self.st.closed == false and self.block ~= true then
+      self.st.__hold_until_tg = math.max(type(self.st.__hold_until_tg) == "number" and self.st.__hold_until_tg or 0, tg + (AUTO_CLOSE_DELAY_MS or 25000))
+      if self:is_door_partially_closed() and not is_recent(self.st.__last_actor_toggle_tg, tg, ACTOR_TOGGLE_COOLDOWN_MS) then
+        self:open_door(true)
+      end
+      return
+    end
+    if is_recent(self.st.__last_actor_toggle_tg, tg, ACTOR_TOGGLE_COOLDOWN_MS) then
+      return
+    end
+    if self:request_open_for_npc(tg, AUTO_CLOSE_DELAY_MS) then
+      local id = self.object and type(self.object.id) == "function" and self.object:id() or nil
+      local dpos = id and db and db.level_doors and db.level_doors[id]
+      local siblings = id and dpos and get_sibling_doors(id, dpos) or nil
+      if siblings then
+        for i = 1, #siblings do
+          local sact = get_door_action_by_id(siblings[i])
+          if is_npc_usable_door(sact) then
+            sact:request_open_for_npc(tg, AUTO_CLOSE_DELAY_MS)
+          end
+        end
+      end
+    end
+    return
+  end
+
+  -- nil / non-character script initiator
+  if is_recent(self.st and self.st.__last_toggle_tg, tg, CLOSE_COOLDOWN_MS) then
+    return
+  end
+
+  if self.st and self.st.locked then
     if self.st.snd_open_start then
       xr_sound.set_sound_play(self.object:id(), self.st.snd_open_start)
     end
   end
 
-  self:try_switch()
+  if self:try_switch() and self.st then
+    self.st.__last_toggle_tg = tg
+  end
 end
+
 function action_door:hit_callback(obj, amount, local_direction, who, bone_index)
   --printf("DOOR: hit_callback: obj='%s', amount=%d, who='%s', bone='%s'", obj and obj:name(), amount, who and who:name(), bone_index)
   if self.st.hit_on_bone[bone_index] ~= nil then
     local section = xr_logic.pick_section_from_condlist(db.actor, self.object, self.st.hit_on_bone[bone_index].state)
+    if self.st.locked ~= true and section then
+      local is_free_target = (string.find(section, "free", 1, true) ~= nil)
+      if not is_free_target and self.st.ini and type(self.st.ini.section_exist) == "function" and
+          self.st.ini:section_exist(section) and self.st.ini:r_bool_ex(section, "no_force", false) == true then
+        is_free_target = true
+      end
+      if is_free_target and (not is_actor_initiator(who) or self.st.closed == false) then
+        if self.st.closed == false then
+          local tg = get_door_tg()
+          local combat_hold = tg + (COMBAT_HOLD_MS or 25000)
+          self.st.__combat_hold_until_tg = math.max(type(self.st.__combat_hold_until_tg) == "number" and self.st.__combat_hold_until_tg or 0, combat_hold)
+          self.st.__hold_until_tg = math.max(type(self.st.__hold_until_tg) == "number" and self.st.__hold_until_tg or 0, combat_hold)
+        end
+        return
+      end
+    end
     xr_logic.switch_to_section(obj, self.st.ini, section)
     return
   end
 end
+
 function action_door:deactivate()
   self.object:set_tip_text("")
 end
 
 ---------------------------------------------------------------------------------------------------------------------
+function on_net_destroy(obj)
+  if not obj then return end
+  local id = type(obj.id) == "function" and obj:id() or nil
+  if id and db and db.level_doors then
+    db.level_doors[id] = nil
+  end
+  if type(obj.unregister_door_for_npc) == "function" then
+    obj:unregister_door_for_npc()
+  end
+end
+
 function add_to_binder(npc, ini, scheme, section, storage)
   --printf("DEBUG: add_to_binder: scheme='%s', section='%s'", scheme, section)
 
-  npc:register_door_for_npc()
+  if type(npc.register_door_for_npc) == "function" then
+    npc:register_door_for_npc()
+  end
 
-  db.level_doors[npc:id()] = npc:position()
+  local has_center = (type(npc.center) == "function")
+  storage.__has_center = has_center
+  db.level_doors[npc:id()] = (has_center and npc:center()) or npc:position()
 
   local new_action = action_door(npc, storage)
 
-  -- Зарегистрировать все actions, в которых должен быть вызван метод reset_scheme при изменении настроек схемы:
   xr_logic.subscribe_action_for_events(npc, storage, new_action)
 end
 
@@ -296,14 +857,21 @@ function set_scheme(npc, ini, scheme, section, gulag_name)
     ["dynamics\\door\\shkaf_work_01_door"] = true,
     ["dynamics\\door\\shop_fridge_1_door_l"] = true,
     ["dynamics\\door\\shop_fridge_1_door_r"] = true,
-    ["dynamics\\door\\shop_fridge_2_door"] = true
+    ["dynamics\\door\\shop_fridge_2_door"] = true,
+    ["dynamics\\door\\stol_6_ph_door"] = true,
+    ["dynamics\\door\\stol_7_ph_door"] = true,
+    ["dynamics\\door\\tumba_village_100x90_ph_door_l"] = true,
+    ["dynamics\\door\\tumba_village_100x90_ph_door_r"] = true,
+    ["dynamics\\kitchen_room\\freezer"] = true
   }
 
   st.closed = ini:r_bool_ex(section, "closed", true)
   st.hit_on_bone = utils.parse_data_1v(npc, ini:r_string_ex(section, "hit_on_bone") or "")
   st.locked = ini:r_bool_ex(section, "locked", false)
   st.no_force = ini:r_bool_ex(section, "no_force", false)
-  st.not_for_npc = ini:r_bool_ex(section, "not_for_npc", not_for_npcs[npc:get_visual_name()] or false)
+  local vis = npc:get_visual_name()
+  st.__is_furniture = (not_for_npcs[vis] == true and string.find(vis, "codedoor", 1, true) == nil)
+  st.not_for_npc = ini:r_bool_ex(section, "not_for_npc", not_for_npcs[vis] or false)
   st.on_use = xr_logic.cfg_get_condlist(ini, section, "on_use", npc)
   st.show_tips = ini:r_bool_ex(section, "show_tips", true)
   st.slider = ini:r_bool_ex(section, "slider", false)
@@ -314,6 +882,20 @@ function set_scheme(npc, ini, scheme, section, gulag_name)
   st.tip_open = ini:r_string_ex(section, "tip_open") or "tip_door_open"
   st.tip_unlock = ini:r_string_ex(section, "tip_open") or "tip_door_locked"
   st.unlock_for_npc = ini:r_bool_ex(section, "unlock_for_npc", false)
+
+  if st.__initial_open == nil then
+    local has_game_timer = false
+    if type(st.logic) == "table" then
+      for i = 1, #st.logic do
+        local c = st.logic[i]
+        if c and c.name == "on_game_timer" then
+          has_game_timer = true
+          break
+        end
+      end
+    end
+    st.__initial_open = (st.closed == false and not has_game_timer)
+  end
 
   if (st.unlock_for_npc and npc:is_door_locked_for_npc()) then
     npc:unlock_door_for_npc()
@@ -327,37 +909,131 @@ function set_scheme(npc, ini, scheme, section, gulag_name)
 end
 
 function try_to_open_door(npc, opened_doors)
-  local npc_position = npc:position()
+  if not (npc and opened_doors and db and db.level_doors and db.storage) then return end
+  if not next(db.level_doors) then return end
+  local npc_position = type(npc.position) == "function" and npc:position()
+  if not npc_position then return end
+  local tg = get_door_tg()
+  local in_combat = is_npc_in_combat(npc)
+  local open_r = in_combat and (OPEN_RADIUS_COMBAT_M or 4.5) or (OPEN_RADIUS_PEACEFUL_M or 3.5)
+  local open_r2 = open_r * open_r
+  local clear_r2 = (CLEAR_RADIUS_M or 6.0) * (CLEAR_RADIUS_M or 6.0)
+  local combat_r2 = (COMBAT_HOLD_RADIUS_M or 12.0) * (COMBAT_HOLD_RADIUS_M or 12.0)
+  local hold_delay = AUTO_CLOSE_DELAY_MS or 25000
+  local combat_hold_delay = COMBAT_HOLD_MS or 25000
+
   for id, position in pairs(db.level_doors) do
-    if (db.storage[id] and db.storage[id].ph_door and npc_position:distance_to_sqr(position) <= 3) then
-      local action = db.storage[id].ph_door.door_action
-      if action.st.not_for_npc == false and action.st.closed == true then
-        action:use_callback()
-        opened_doors[id] = true
+    local st = db.storage[id]
+    local action = st and st.ph_door and st.ph_door.door_action
+    if position and is_npc_usable_door(action) then
+      local has_center = get_door_has_center(id)
+      if same_storey(npc_position.y, position.y, has_center) then
+        local d2 = dist_xz_sqr(npc_position, position)
+        if d2 <= open_r2 then
+          local hold_until = tg + (in_combat and math.max(hold_delay, combat_hold_delay) or hold_delay)
+          if in_combat then
+            action.st.__combat_hold_until_tg = math.max(type(action.st.__combat_hold_until_tg) == "number" and action.st.__combat_hold_until_tg or 0, tg + combat_hold_delay)
+          end
+          if action.st.closed == true or action.block == true or action:is_door_partially_closed() then
+            if action:request_open_for_npc(tg, hold_delay) then
+              opened_doors[id] = hold_until
+              local siblings = get_sibling_doors(id, position)
+              if siblings then
+                for i = 1, #siblings do
+                  local sid = siblings[i]
+                  local sact = get_door_action_by_id(sid)
+                  if is_npc_usable_door(sact) then
+                    if in_combat then
+                      sact.st.__combat_hold_until_tg = math.max(type(sact.st.__combat_hold_until_tg) == "number" and sact.st.__combat_hold_until_tg or 0, tg + combat_hold_delay)
+                    end
+                    sact:request_open_for_npc(tg, hold_delay)
+                    opened_doors[sid] = hold_until
+                  end
+                end
+              end
+            end
+          elseif action.st.__npc_opened == true then
+            action.st.__hold_until_tg = math.max(type(action.st.__hold_until_tg) == "number" and action.st.__hold_until_tg or 0, hold_until)
+            opened_doors[id] = math.max(type(opened_doors[id]) == "number" and opened_doors[id] or 0, hold_until)
+          end
+        elseif action.st.closed == false then
+          if in_combat and d2 <= combat_r2 then
+            local c_until = tg + combat_hold_delay
+            action.st.__combat_hold_until_tg = math.max(type(action.st.__combat_hold_until_tg) == "number" and action.st.__combat_hold_until_tg or 0, c_until)
+            action.st.__hold_until_tg = math.max(type(action.st.__hold_until_tg) == "number" and action.st.__hold_until_tg or 0, c_until)
+            if opened_doors[id] then
+              opened_doors[id] = math.max(type(opened_doors[id]) == "number" and opened_doors[id] or 0, c_until)
+            end
+          elseif opened_doors[id] and d2 <= clear_r2 then
+            local h_until = tg + hold_delay
+            action.st.__hold_until_tg = math.max(type(action.st.__hold_until_tg) == "number" and action.st.__hold_until_tg or 0, h_until)
+            opened_doors[id] = math.max(type(opened_doors[id]) == "number" and opened_doors[id] or 0, h_until)
+          end
+        end
       end
     end
   end
 end
 
 function try_to_close_door(npc, doors)
-  local npc_position = npc:position()
-  local closed_doors = {}
+  if not (npc and doors and db and db.storage) then return end
+  if not next(doors) then return end
+  if not AUTO_CLOSE_ENABLED then return end
+  local npc_position = type(npc.position) == "function" and npc:position()
+  if not npc_position then return end
+  local clear_r2 = (CLEAR_RADIUS_M or 6.0) * (CLEAR_RADIUS_M or 6.0)
+  local tg = get_door_tg()
+  local closed_doors = nil
+
   for id, v in pairs(doors) do
-    if (db.storage[id] and db.storage[id].ph_door) then
-      if (npc_position:distance_to_sqr(db.level_doors[id]) > 3) then
-        local action = db.storage[id].ph_door.door_action
-        if action.st.not_for_npc == false and action.st.closed ~= true then
-          action:use_callback()
-          closed_doors[id] = true
-        else
-          closed_doors[id] = true
+    local st = db.storage[id]
+    local dpos = db.level_doors and db.level_doors[id]
+    local action = st and st.ph_door and st.ph_door.door_action
+    if action and action.st and dpos then
+      if action.st.not_for_npc ~= false or action.st.locked == true or action.st.closed == true or action.st.__npc_opened ~= true then
+        closed_doors = closed_doors or {}
+        closed_doors[id] = true
+      else
+        local hold_until = type(v) == "number" and v or 0
+        local st_hold = type(action.st.__hold_until_tg) == "number" and action.st.__hold_until_tg or 0
+        local st_combat = type(action.st.__combat_hold_until_tg) == "number" and action.st.__combat_hold_until_tg or 0
+        local effective_hold = math.max(hold_until, st_hold, st_combat)
+        local has_center = get_door_has_center(id)
+        local npc_far = dist_xz_sqr(npc_position, dpos) > clear_r2 or not same_storey(npc_position.y, dpos.y, has_center)
+        if tg >= effective_hold and npc_far then
+          if is_recent(action.st.__last_toggle_tg, tg, CLOSE_COOLDOWN_MS) then
+            doors[id] = math.max(effective_hold, action.st.__last_toggle_tg + CLOSE_COOLDOWN_MS)
+          elseif is_door_held_open(id) then
+            local new_hold = type(action.st.__hold_until_tg) == "number" and action.st.__hold_until_tg or (tg + (AUTO_CLOSE_DELAY_MS or 25000))
+            doors[id] = math.max(effective_hold, new_hold)
+          elseif action:request_close_for_npc(tg) then
+            closed_doors = closed_doors or {}
+            closed_doors[id] = true
+            local siblings = get_sibling_doors(id, dpos)
+            if siblings then
+              for i = 1, #siblings do
+                local sid = siblings[i]
+                local sact = get_door_action_by_id(sid)
+                if is_npc_usable_door(sact) and sact.st.closed ~= true then
+                  sact:request_close_for_npc(tg)
+                end
+                if doors[sid] then
+                  closed_doors[sid] = true
+                end
+              end
+            end
+          end
         end
       end
     else
+      closed_doors = closed_doors or {}
       closed_doors[id] = true
     end
   end
-  for id, v in pairs(closed_doors) do
-    doors[id] = nil
+
+  if closed_doors then
+    for id, _ in pairs(closed_doors) do
+      doors[id] = nil
+    end
   end
 end

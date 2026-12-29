@@ -158,7 +158,8 @@ function change_relation_with_save(faction_dst, faction_to, value)
 end
 
 local function get_custom_relations_ini()
-  local path = getFS():update_path("$game_config$", "") .. "creatures\\game_relations_custom.ltx"
+  -- '/' and not '\': io.open takes the path as is, and on macOS '\' is part of the file name.
+  local path = getFS():update_path("$game_config$", "") .. "creatures/game_relations_custom.ltx"
   local f = io.open(path, "r")
   if not f then return nil end
   f:close()
@@ -372,11 +373,12 @@ function is_factions_neutrals(faction, faction_to)
 end
 
 function is_factions_enemies(faction, faction_to)
-  if (faction ~= nil) and (faction ~= "none") and (faction_to ~= "none") then
-    return relation_registry.community_relation(faction, faction_to) <= ENEMIES
-  else
+  if not faction or faction == "" or faction == "none" or
+     not faction_to or faction_to == "" or faction_to == "none" then
     return false
   end
+  local relation = relation_registry.community_relation(faction, faction_to)
+  return type(relation) == "number" and relation <= ENEMIES
 end
 
 function get_npcs_relation(npc1, npc2)

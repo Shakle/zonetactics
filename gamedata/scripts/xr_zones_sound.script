@@ -127,7 +127,11 @@ function zone_sound:on_enter(obj)
       --				printf( "%f", obj:position():distance_to( pos ) )
       end
 
-      sound_object(self.sound_names[math_random(1, #self.sound_names)]):play_at_pos(obj, pos, self.delay)
+      local snd = sound_object(self.sound_names[math_random(1, #self.sound_names)])
+      snd:play_at_pos(obj, pos, self.delay)
+      if xr_sound and type(xr_sound.retain_sound) == "function" then
+        xr_sound.retain_sound(snd)
+      end
     end
   end
 end

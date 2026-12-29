@@ -394,6 +394,8 @@ function ui_pda_factions_tab:OnMsgYes()
 
   if confirmed_action then
     confirmed_action()
+    self:select_faction_update()
+    self:Reset()
   end
 end
 
@@ -405,8 +407,11 @@ local function declare_war_confirmed()
 
   utils.news(gs("ui_mm_declare_war"), gs("ui_mm_declare_war_msg"), actor_faction_text, to_faction_text)
 
-  util_relations.full_relation_table[toFaction][actorFaction] = -10000
-  util_relations.full_relation_table[toFaction][("actor_" .. actorFaction)] = -10000
+  local tbl = util_relations and util_relations.full_relation_table and util_relations.full_relation_table[toFaction]
+  if tbl then
+    tbl[actorFaction] = -10000
+    tbl[("actor_" .. actorFaction)] = -10000
+  end
   game_relations.change_relation(actorFaction, toFaction, -10000)
 end
 
@@ -438,10 +443,11 @@ local function change_relation_confirmed()
     value = tonumber(selected_relations.value)
   end
 
-  util_relations.full_relation_table[toFaction][actorFaction] =
-    util_relations.full_relation_table[toFaction][actorFaction] + value
-  util_relations.full_relation_table[toFaction][("actor_" .. actorFaction)] =
-    util_relations.full_relation_table[toFaction][("actor_" .. actorFaction)] + value
+  local tbl = util_relations and util_relations.full_relation_table and util_relations.full_relation_table[toFaction]
+  if tbl then
+    tbl[actorFaction] = (tbl[actorFaction] or 0) + value
+    tbl[("actor_" .. actorFaction)] = (tbl[("actor_" .. actorFaction)] or 0) + value
+  end
 
   game_relations.change_relation(actorFaction, toFaction, value)
 end
@@ -569,7 +575,7 @@ function ui_pda_factions_tab:button_back_button_clicked()
   if list ~= 1 then
     list = list - 1
   elseif list == 1 then
-    list = math.ceil(#start_name / 6)
+    list = math.max(1, math.ceil(#maxPoints / 6))
   end
 
   selectedFactionIndex = nil
@@ -641,17 +647,16 @@ function ui_pda_factions_tab:Reset()
 
   local actor_faction = sim_brain.actor_faction
 
-  for _, faction_name in pairs(start_name) do
-    if not sim_factions.faction_information[faction_name] then
-      utils.table_remove_item_by_value(start_name, faction_name)
-    else
-      local npc_count =
-        sim_factions.faction_information[faction_name].active_npc +
-        sim_factions.faction_information[faction_name].passive_npc
+  local kept_names = {}
+  for i = 1, #start_name do
+    local faction_name = start_name[i]
+    local info = sim_factions.faction_information[faction_name]
+    if info then
+      local npc_count = info.active_npc + info.passive_npc
 
       local points =
-        1 + npc_count + sim_factions.faction_information[faction_name].base_count * 4 +
-        sim_factions.faction_information[faction_name].resource_count * 2
+        1 + npc_count + info.base_count * 4 +
+        info.resource_count * 2
 
       -- Сам игрок не учтён в active_npc/passive_npc своей группировки.
       if actor_faction == faction_name then
@@ -660,13 +665,13 @@ function ui_pda_factions_tab:Reset()
       end
 
       if points > 1 then
+        kept_names[#kept_names + 1] = faction_name
         start_points[#start_points + 1] = points
         start_last[#start_last + 1] = npc_count
-      else
-        utils.table_remove_item_by_value(start_name, faction_name)
       end
     end
   end
+  start_name = kept_names
 
   if list == 0 then
     list = 1
@@ -709,6 +714,13 @@ function ui_pda_factions_tab:Reset()
   for i = 1, #start_points do
     maxName[i] = name[Max[i]]
     maxLast[i] = last[Max[i]]
+  end
+
+  local max_page = math.max(1, math.ceil(#maxPoints / 6))
+  if list < 1 then
+    list = 1
+  elseif list > max_page then
+    list = max_page
   end
 
   local m = list * 6 - 5

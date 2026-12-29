@@ -110,7 +110,11 @@ function activate(mode)
 
   local file_name = string.format("%s%s", basepath, string.gsub(file:NameShort(), ".ogg", ""))
 
-  sound_object(file_name):play(db.actor, 0, sound_object.s2d)
+  local snd = sound_object(file_name)
+  snd:play(db.actor, 0, sound_object.s2d)
+  if xr_sound and type(xr_sound.retain_sound) == "function" then
+    xr_sound.retain_sound(snd)
+  end
 end
 
 function caching(mode)

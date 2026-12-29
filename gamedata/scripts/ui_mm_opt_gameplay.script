@@ -58,6 +58,7 @@ function opt_gameplay:InitControls(x, y, xml, handler)
       {
         id = "difficulty",
         typ = "list",
+        not_option = true,
         geometry = g_list_1,
         label_tag = "cap_check_2_axr",
         tag = "list_difficulty"
@@ -197,12 +198,14 @@ function opt_gameplay:InitControls(x, y, xml, handler)
       {
         id = "show_crosshair",
         typ = "check",
+        not_option = true,
         geometry = g_check_1,
         tag = "check_crosshair"
       },
       {
         id = "dyn_crosshair",
         typ = "check",
+        not_option = true,
         geometry = g_check_2,
         tag = "check_dyn_crosshair"
       }
@@ -211,12 +214,14 @@ function opt_gameplay:InitControls(x, y, xml, handler)
       {
         id = "show_weapon",
         typ = "check",
+        not_option = true,
         geometry = g_check_1,
         tag = "check_show_weapon"
       },
       {
         id = "crosshair_distance",
         typ = "check",
+        not_option = true,
         geometry = g_check_2,
         tag = "check_dist"
       }
@@ -225,12 +230,14 @@ function opt_gameplay:InitControls(x, y, xml, handler)
       {
         id = "tips",
         typ = "check",
+        not_option = true,
         geometry = g_check_1,
         tag = "check_tips"
       },
       {
         id = "important_save",
         typ = "check",
+        not_option = true,
         geometry = g_check_2,
         tag = "check_important_save"
       }
@@ -239,12 +246,14 @@ function opt_gameplay:InitControls(x, y, xml, handler)
       {
         id = "crouch_toggle",
         typ = "check",
+        not_option = true,
         geometry = g_check_1,
         tag = "check_crouch_toggle"
       },
       {
         id = "show_tracers",
         typ = "check",
+        not_option = true,
         geometry = g_check_2,
         tag = "check_show_tracers"
       }
@@ -253,6 +262,7 @@ function opt_gameplay:InitControls(x, y, xml, handler)
       {
         id = "outfit_faction",
         typ = "check",
+        not_option = true,
         default = true,
         debug_only = false,
         geometry = g_check_1,
@@ -356,10 +366,10 @@ function opt_gameplay:InitControls(x, y, xml, handler)
         on_accept = function(handler, optMgr, item)
           local con = get_console()
           if (item.ctrl:GetCheck()) then
-            con:execute("ai_aim_max_angle 20.0")
-            con:execute("ai_aim_min_angle 17.0")
-            con:execute("ai_aim_min_speed 2.00")
-            con:execute("ai_aim_predict_time 0.28")
+            con:execute("ai_aim_max_angle 1.0")
+            con:execute("ai_aim_min_angle 0.25")
+            con:execute("ai_aim_min_speed 0.36")
+            con:execute("ai_aim_predict_time 0.34")
           else
             con:execute("ai_aim_max_angle 0.7854")
             con:execute("ai_aim_min_angle 0.19635")
@@ -411,6 +421,7 @@ function opt_gameplay:InitControls(x, y, xml, handler)
       },
       {
         id = "shot_effects",
+        not_option = true,
         default = false,
         debug_only = false,
         geometry = g_check_2,
@@ -472,6 +483,7 @@ function opt_gameplay:InitControls(x, y, xml, handler)
       {
         id = "quick_unload_upgraded_weapons",
         typ = "check",
+        not_option = true,
         geometry = g_check_1,
         tag = "check_quick_unload_upgraded_weapons",
         get_value = function()
@@ -486,6 +498,7 @@ function opt_gameplay:InitControls(x, y, xml, handler)
       {
         id = "quick_unload_new_weapons",
         typ = "check",
+        not_option = true,
         geometry = g_check_2,
         tag = "check_quick_unload_new_weapons",
         get_value = function()
@@ -502,6 +515,7 @@ function opt_gameplay:InitControls(x, y, xml, handler)
       {
         id = "quick_unload_scopes_weapons",
         typ = "check",
+        not_option = true,
         geometry = g_check_1,
         tag = "check_quick_unload_scopes_weapons",
         get_value = function()
@@ -516,6 +530,7 @@ function opt_gameplay:InitControls(x, y, xml, handler)
       {
         id = "quick_unload_gl_weapons",
         typ = "check",
+        not_option = true,
         geometry = g_check_2,
         tag = "check_quick_unload_gl_weapons",
         get_value = function()
@@ -532,6 +547,7 @@ function opt_gameplay:InitControls(x, y, xml, handler)
       {
         id = "quick_unload_silencers_weapons",
         typ = "check",
+        not_option = true,
         geometry = g_check_1,
         tag = "check_quick_unload_silencers_weapons",
         get_value = function()
@@ -592,6 +608,7 @@ function opt_gameplay:InitControls(x, y, xml, handler)
       {
         id = "consumable_animation",
         typ = "check",
+        not_option = true,
         default = true,
         debug_only = false,
         geometry = g_check_1,

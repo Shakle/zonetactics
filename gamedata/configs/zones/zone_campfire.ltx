@@ -45,10 +45,14 @@ light_height        = 0.75      ;подъем источника света на
 
 idle_light_r1			= false
 idle_light          	= on
-idle_light_range      = 8.0
-idle_light_range_delta    = 0.25
+idle_light_range      = 14.0
+idle_light_range_delta    = 0.35
 idle_light_anim       = koster_00
-idle_light_height     = 0.70      ;подъем источника света на высоту
+idle_light_height     = 1.25      ;подъем источника света на высоту
+idle_light_brightness = 2.15
+idle_light_ambient    = on
+idle_light_ambient_range = 9.5
+idle_light_ambient_power = 0.40
 
 awaking_time        = 0
 blowout_time        = 1000
@@ -141,7 +145,7 @@ script_binding        	= bind_campfire.bind
 
 disabled_particles		= explosions\campfire_disabled
 enabling_particles		= explosions\campfire_enabled
-disabled_sound				= ambient\fire2
+disabled_sound				= $no_sound
 
 shape_transp_color		= 255, 0, 0, 60
 shape_edge_color		= 32, 32, 32, 255

@@ -13,11 +13,18 @@ local ssfx_shw_cas_grass_quality = 0
 local ssfx_shw_cas_grass_distance = 0
 local ssfx_shw_cas_grass_nondir_max_distance = 0
 
+local function exec_if_known(c, name, full)
+	if c and (type(c.get_string) ~= "function" or c:get_string(name) ~= nil) then
+		c:execute(full)
+	end
+end
+
 function apply_shadow_cascades_settings()
 
-	get_console():execute("ssfx_shadow_cascades (" .. ssfx_shw_cas_size_1 .. "," .. ssfx_shw_cas_size_2 .. "," .. ssfx_shw_cas_size_3 .. ")")
+	local c = get_console()
+	exec_if_known(c, "ssfx_shadow_cascades", "ssfx_shadow_cascades (" .. ssfx_shw_cas_size_1 .. "," .. ssfx_shw_cas_size_2 .. "," .. ssfx_shw_cas_size_3 .. ")")
 	
-	get_console():execute("ssfx_grass_shadows (" .. ssfx_shw_cas_grass_quality .. "," .. ssfx_shw_cas_grass_distance .. "," .. ssfx_shw_cas_grass_nondir_max_distance .. ",0)")
+	exec_if_known(c, "ssfx_grass_shadows", "ssfx_grass_shadows (" .. ssfx_shw_cas_grass_quality .. "," .. ssfx_shw_cas_grass_distance .. "," .. ssfx_shw_cas_grass_nondir_max_distance .. ",0)")
 
 end
 

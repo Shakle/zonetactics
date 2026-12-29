@@ -25,33 +25,34 @@ progress_table = {
   }
 }
 
-function hide_ui(smart)
-  local latest_index = nil
-  for index, value in pairs(progress_table) do
-    if value.smartId and value.smartId == smart.id then
-      latest_index = index
-    end
-  end
-
-  if not latest_index then
-    return
-  end
-
-  progress_table[latest_index].smartId = nil
-  progress_table[latest_index].progress = nil
-  progress_table[latest_index].status_text = nil
-  progress_table[latest_index].status_text_2 = nil
-  progress_table[latest_index].status_text_3 = nil
+local function hide_slot(index)
+  local slot = progress_table[index]
+  slot.smartId = nil
+  slot.progress = nil
+  slot.status_text = nil
+  slot.status_text_2 = nil
+  slot.status_text_3 = nil
 
   local hud = get_hud()
-  local ui_name = strformat("cs_smart_capture_%s", latest_index)
+  local ui_name = strformat("cs_smart_capture_%s", index)
   local cs = hud and hud:GetCustomStatic(ui_name)
 
   if (cs) then
     hud:RemoveCustomStatic(ui_name)
   end
 
-  return
+end
+
+function hide_ui(smart)
+  for index, value in pairs(progress_table) do
+    if value.smartId and value.smartId == smart.id then
+      hide_slot(index)
+    end
+  end
+end
+
+local function reset_ui()
+  for index in ipairs(progress_table) do hide_slot(index) end
 end
 
 local function show_ui(smart)
@@ -67,7 +68,8 @@ local function show_ui(smart)
   local latest_index = nil
   for index, value in pairs(progress_table) do
     if value.smartId and smart.id == value.smartId then
-      return
+      latest_index = index
+      break
     end
     if not value.smartId and not latest_index then
       latest_index = index
@@ -115,6 +117,10 @@ local function show_ui(smart)
 end
 
 local function update_progress_ui(smart)
+  if not has_smart_capture_progress or not smart.manual_capture then
+    hide_ui(smart)
+    return
+  end
   local hud = get_hud()
   if not (hud) then
     return
@@ -128,12 +134,14 @@ local function update_progress_ui(smart)
   end
 
   if not latest_index then
+    show_ui(smart)
     return
   end
 
   local ui_name = strformat("cs_smart_capture_%s", latest_index)
   local cs = hud:GetCustomStatic(ui_name)
   if cs == nil then
+    show_ui(smart)
     return
   end
 
@@ -153,16 +161,9 @@ local function update_progress_ui(smart)
   progress_table[latest_index].progress:Show(true)
   progress_table[latest_index].status_text_2:Show(true)
 
-  local diff = sim_smart_capture.capture_time - (smart.manual_capture - time_global)
-
-  if diff < 0 then
-    progress_table[latest_index].progress:SetProgressPos(100)
-    cs:wnd():TextControl():SetText("100 %")
-
-    return
-  end
-
-  local percent = string.format("%.1f", diff * 100 / sim_smart_capture.capture_time)
+  local duration = smart.manual_capture_duration or sim_smart_capture.capture_time
+  local elapsed = duration - (smart.manual_capture - time_global)
+  local percent = string.format("%.1f", math.max(0, math.min(99.9, elapsed * 100 / duration)))
   progress_table[latest_index].progress:SetProgressPos(tonumber(percent))
   cs:wnd():TextControl():SetText(strformat("%s %", percent))
 
@@ -178,5 +179,7 @@ function on_game_start()
   RegisterScriptCallback("smart_terrain_on_capture_progress", update_progress_ui)
   RegisterScriptCallback("smart_terrain_on_capture_finished", hide_ui)
   RegisterScriptCallback("smart_terrain_on_capture_aborted", hide_ui)
+  RegisterScriptCallback("actor_on_first_update", reset_ui)
+  RegisterScriptCallback("on_level_changing", reset_ui)
   RegisterScriptCallback("opt_menu_on_accepted", opt_menu_on_accepted)
 end

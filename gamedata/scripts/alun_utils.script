@@ -804,7 +804,12 @@ end
 
 function is_trader(...)
   local p = {...}
-  if p[1]:character_community() == "trader" or p[1]:clsid() == clsid.script_trader or p[1]:clsid() == clsid.trader then
+  local obj = p[1]
+  if not obj then
+    return false
+  end
+  local cls = type(obj.clsid) == "function" and obj:clsid() or nil
+  if ((type(IsStalker) ~= "function" or IsStalker(obj, cls)) and type(obj.character_community) == "function" and obj:character_community() == "trader") or cls == clsid.script_trader or cls == clsid.trader then
     return true
   end
 
@@ -1090,13 +1095,16 @@ function in_crosshair()
 end
 
 function npc_in_cover(npc)
+  if not (npc and npc:alive()) then
+    return true
+  end
   local st = get_storage(npc:id(), "in_cover")
   local tg = time_global()
   if (st.wait or 0) < tg then
     st.wait = tg + 300
     local be = npc:best_enemy()
     local enemies = {}
-    if be and (be:clsid() ~= clsid.script_stalker or not be:wounded()) then
+    if be and be:alive() and (be:clsid() ~= clsid.script_stalker or not be:wounded()) then
       enemies[1] = be
     else
       --			rx_ai.printf("npc_in_cover[%s]:not be",npc:character_name())
@@ -1117,7 +1125,7 @@ function npc_in_cover(npc)
       if obj then
         --				rx_ai.printf("npc_in_cover[%s]:add enemy[%s]",npc:character_name(),obj:name())
         if (IsStalker(obj) and npc:relation(obj) == game_object.enemy and obj:alive()) then
-          if (obj:id() ~= 0 or not obj:wounded()) then
+          if (obj:id() == 0 or not obj:wounded()) then
             enemies[#enemies+1] = obj
           end
         elseif (IsMonster(obj) and npc:relation(obj) == game_object.enemy and obj:alive()) then
@@ -1132,7 +1140,7 @@ function npc_in_cover(npc)
       if not tt[id] then
         if obj then
           if (IsStalker(obj) and npc:relation(obj) == game_object.enemy and obj:alive()) then
-            if (obj:id() ~= 0 or not obj:wounded()) then
+            if (obj:id() == 0 or not obj:wounded()) then
               enemies[#enemies+1] = obj
             end
           elseif (IsMonster(obj) and npc:relation(obj) == game_object.enemy and obj:alive()) then
@@ -1143,7 +1151,7 @@ function npc_in_cover(npc)
     end
     for i, enemy in ipairs(enemies) do
       local dist = npc:position():distance_to_sqr(enemy:position())
-      local seez = enemy:see(npc) or npc:see(enemy)
+      local seez = (enemy:alive() and enemy:see(npc)) or (npc:alive() and npc:see(enemy))
       local dir = vector():sub(enemy:position(), npc:position())
       local cover
       if npc:body_state() == move.crouch then
@@ -1259,7 +1267,7 @@ function position_node:select_best_vertex_id(object, dir, lvid, distance)
       end
     end
   end
-  return closest and closest ~= -1 and closest
+  return (closest and closest ~= -1) and closest or nil
 end
 
 -------------------------------------------- INI utils
@@ -2007,9 +2015,10 @@ function try_go_aside_object(npc, friend, pos, old_vid)
   local base_point = friend:level_vertex_id()
 
   for i = 1, 2 do
+    local radius = 12
     while (radius > 0) do
       vid = level.vertex_in_direction(base_point, dir[i], radius)
-      if (validate(npc, vid)) then
+      if (validate(npc, vid) and math.abs(utils.level_vertex_position(vid).y - mypos.y) <= 1.2) then
         return alun_utils.lmove(npc, vid, old_vid)
       end
       radius = radius - 2
@@ -2035,13 +2044,15 @@ function try_to_strafe(npc, old_vid)
   dir[1] = vector_rotate_y(utils.vector_copy_by_val(_dir), -90)
   dir[2] = vector_rotate_y(utils.vector_copy_by_val(_dir), 90)
   local vid
-  local radius = 10
+  local radius
   local base_point = npc:level_vertex_id()
+  local ny = npc:position().y
 
   for i = 1, 2 do
+    radius = 10
     while (radius > 0) do
       vid = level.vertex_in_direction(base_point, dir[i], radius)
-      if (validate(npc, vid)) then
+      if (validate(npc, vid) and math.abs(utils.level_vertex_position(vid).y - ny) <= 1.2) then
         return lmove(npc, vid, old_vid)
       end
       radius = radius - 2

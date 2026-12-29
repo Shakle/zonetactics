@@ -67,6 +67,7 @@ function campfire_binder:net_spawn(server_object)
 
   local smart_name = string.gsub(self.object:name(), "_campfire_%d*", "")
   if SIMBOARD.smarts_by_names[smart_name] then
+    self.smart_name = smart_name
     if db.campfire_table_by_smart_names[smart_name] == nil then
       db.campfire_table_by_smart_names[smart_name] = {}
     end
@@ -88,11 +89,15 @@ function campfire_binder:net_spawn(server_object)
 end
 
 function campfire_binder:net_destroy(server_object)
-  local smart_name = string.gsub(self.object:name(), "_campfire_%d*", "")
-  if SIMBOARD.smarts_by_names[smart_name] then
+  local id = self.object:id()
+  local smart_name = self.smart_name or string.gsub(self.object:name(), "_campfire_%d*", "")
+  if SIMBOARD and SIMBOARD.smarts_by_names and SIMBOARD.smarts_by_names[smart_name] then
     if (db.campfire_table_by_smart_names[smart_name]) then
-      db.campfire_table_by_smart_names[smart_name][self.object:id()] = nil
+      db.campfire_table_by_smart_names[smart_name][id] = nil
     end
+  end
+  if axr_turn_on_campfire and axr_turn_on_campfire.already_selected then
+    axr_turn_on_campfire.already_selected[id] = nil
   end
 
   --[[
@@ -102,8 +107,87 @@ function campfire_binder:net_destroy(server_object)
   object_binder.net_destroy(self)
 end
 
+local function is_service_stalker(npc, job)
+  local story_id = type(get_object_story_id) == "function" and get_object_story_id(npc:id()) or nil
+  if story_id ~= nil then
+    return true
+  end
+  local sec = string.lower(
+    (type(npc.section) == "function" and tostring(npc:section()) or "") ..
+    (job and job.section and tostring(job.section) or "")
+  )
+  return string.find(sec, "trader") ~= nil or string.find(sec, "barmen") ~= nil or
+    string.find(sec, "mechanic") ~= nil or string.find(sec, "medik") ~= nil or
+    string.find(sec, "medic") ~= nil
+end
+
 function campfire_binder:update(delta)
   object_binder.update(self, delta)
+  if not (self.smart_name and self.campfire) then
+    return
+  end
+  if self.campfire:is_on() then
+    self.__peaceful_since = nil
+    return
+  end
+  if xr_conditions and type(xr_conditions.surge_started) == "function" and xr_conditions.surge_started() then
+    self.__peaceful_since = nil
+    return
+  end
+
+  local tg = time_global()
+  if tg < (self.__next_lit_check or 0) then
+    return
+  end
+  self.__next_lit_check = tg + 4000
+
+  local smart = SIMBOARD and SIMBOARD.smarts_by_names and SIMBOARD.smarts_by_names[self.smart_name]
+  if not (smart and smart.npc_info) then
+    self.__peaceful_since = nil
+    return
+  end
+
+  local peaceful_count = 0
+  local non_camper_count = 0
+  for oid, oinfo in pairs(smart.npc_info) do
+    local ost = db.storage and db.storage[oid]
+    local onpc = (ost and ost.object) or (level and type(level.object_by_id) == "function" and level.object_by_id(oid))
+    if onpc and (type(IsStalker) ~= "function" or IsStalker(onpc)) and type(onpc.alive) == "function" and onpc:alive() == true then
+      local has_enemy = type(onpc.best_enemy) == "function" and onpc:best_enemy() ~= nil
+      local has_danger = xr_danger and type(xr_danger.has_danger) == "function" and xr_danger.has_danger(onpc)
+      if has_enemy or has_danger then
+        self.__peaceful_since = nil
+        return
+      end
+      local comm = type(onpc.character_community) == "function" and onpc:character_community() or nil
+      local sec = type(onpc.section) == "function" and onpc:section() or nil
+      local wounded = IsWounded and IsWounded(onpc)
+      local job = oinfo and oinfo.job or nil
+      if not wounded and comm ~= "zombied" and sec ~= "actor_visual_stalker" and not is_service_stalker(onpc, job) then
+        peaceful_count = peaceful_count + 1
+        if not (ost and ost.active_scheme == "camper") then
+          non_camper_count = non_camper_count + 1
+        end
+      end
+    end
+  end
+
+  if peaceful_count <= 0 then
+    self.__peaceful_since = nil
+    return
+  end
+
+  if non_camper_count == 0 then
+    self.campfire:turn_on()
+    self.__peaceful_since = nil
+    return
+  end
+
+  self.__peaceful_since = self.__peaceful_since or tg
+  if tg - self.__peaceful_since >= 25000 then
+    self.campfire:turn_on()
+    self.__peaceful_since = nil
+  end
 end
 
 --[[
@@ -121,23 +205,16 @@ function campfire_binder:use_campfire()
 	end
 end
 --]]
---[[
-function turn_on_campfires_by_smart_name(smart_name,use_rand)
-	local smart_campfires = db.campfire_table_by_smart_names[smart_name]
-	if smart_campfires ~= nil and not is_empty(smart_campfires) then
-		for k,v in pairs (smart_campfires) do
-			if (v.object) then
-				if (render_get_dx_level() == 655361) then 
-					v.object:enable_anomaly()
-				end
-			end
-			if (v.campfire and not v.campfire:is_on()) then
-				v.campfire:turn_on()
-			end
-		end
-	end
+function turn_on_campfires_by_smart_name(smart_name, use_rand)
+  local smart_campfires = db.campfire_table_by_smart_names[smart_name]
+  if smart_campfires ~= nil and not is_empty(smart_campfires) then
+    for k, v in pairs(smart_campfires) do
+      if (v.campfire and not v.campfire:is_on()) then
+        v.campfire:turn_on()
+      end
+    end
+  end
 end
---]]
 function turn_off_campfires_by_smart_name(smart_name, use_rand)
   local smart_campfires = db.campfire_table_by_smart_names[smart_name]
   if smart_campfires ~= nil and not is_empty(smart_campfires) then

@@ -2,6 +2,7 @@ local elapsedTime = nil
 
 local NPC_UPDATE_NEAR_DIST_SQR = 35 * 35
 local NPC_UPDATE_MEDIUM_DIST_SQR = 80 * 80
+local NPC_DOORS_NEAR_INTERVAL = 250
 -- Intervals from npc_perf_motivator_* (user.ltx)
 local function perf_int(name, default)
   if get_console() then
@@ -33,7 +34,7 @@ local function is_bucket_due(self, key, object_id, interval)
     return false
   end
 
-  self[next_key] = self[next_key] + interval
+  self[next_key] = now + interval
   return true
 end
 
@@ -233,8 +234,11 @@ function motivator_binder:net_spawn(sobject)
     -- fix for 'Invalid vertex for object'
     if not (se_obj.m_level_vertex_id < MAX_U32_TYPE_SIZE and self.object:accessible(se_obj.m_level_vertex_id)) then
       printf("npc %s has invalid spawning vertex, correcting", se_obj:name())
-      local v_id = self.object:accessible_nearest(utils.level_vertex_position(se_obj.m_level_vertex_id), vector())
-      self.object:set_npc_position(utils.level_vertex_position(v_id))
+      local ref_pos = utils.valid_vertex(se_obj.m_level_vertex_id) and utils.level_vertex_position(se_obj.m_level_vertex_id) or se_obj.position
+      local v_id = self.object:accessible_nearest(ref_pos, vector())
+      if utils.valid_vertex(v_id) then
+        self.object:set_npc_position(utils.level_vertex_position(v_id))
+      end
     end
 
     --xr_logic.initialize_obj(self.object, self.st, self.loaded, db.actor, modules.stype_stalker)
@@ -284,10 +288,16 @@ function motivator_binder:net_spawn(sobject)
   local force_set_position
 
   if (db.offline_objects[id] and db.offline_objects[id].level_vertex_id) then
-    force_set_position = utils.level_vertex_position(db.offline_objects[id].level_vertex_id)
+    local vid = db.offline_objects[id].level_vertex_id
+    if utils.valid_vertex(vid) then
+      force_set_position = utils.level_vertex_position(vid)
+    end
     db.offline_objects[id].level_vertex_id = nil
   elseif (db.spawned_vertex_by_id[id]) then
-    force_set_position = utils.level_vertex_position(db.spawned_vertex_by_id[id])
+    local vid = db.spawned_vertex_by_id[id]
+    if utils.valid_vertex(vid) then
+      force_set_position = utils.level_vertex_position(vid)
+    end
     db.spawned_vertex_by_id[id] = nil
   end
 
@@ -401,6 +411,7 @@ function motivator_binder:net_destroy()
   end
 
   trade_manager.on_npc_death(self.object)
+  self.opened_doors = {}
 
   object_binder.net_destroy(self)
 end
@@ -414,7 +425,7 @@ function motivator_binder:hit_callback(obj, amount, local_direction, who, bone_i
     obj.health = 0.15
   end
 
-  if (who:id() == db.actor:id()) then
+  if (who and db.actor and who:id() == db.actor:id()) then
     xr_statistic.set_best_weapon(amount)
   end
 
@@ -477,6 +488,9 @@ function motivator_binder:death_callback(victim, who)
   end
 
   trade_manager.on_npc_death(self.object)
+  if self.opened_doors then
+    self.opened_doors = {}
+  end
   self:hit_callback(victim, 1, vector():set(0, 0, 0), who, "from_death_callback")
 
   local id = victim:id()
@@ -607,6 +621,25 @@ function motivator_binder:update(delta)
     sr_light.check_light(object)
   end
 
+  if lane ~= "far" and ph_door then
+    local run_doors =
+      (lane == "near" and is_bucket_due(self, "__npc_doors", id, NPC_DOORS_NEAR_INTERVAL)) or
+      (lane == "medium" and run_medium)
+    if run_doors then
+      if not self.opened_doors then
+        self.opened_doors = {}
+      end
+      local doors_profile = npc_update_profile_begin("motivator/doors")
+      if ph_door.try_to_open_door then
+        ph_door.try_to_open_door(object, self.opened_doors)
+      end
+      if next(self.opened_doors) and ph_door.try_to_close_door then
+        ph_door.try_to_close_door(object, self.opened_doors)
+      end
+      npc_update_profile_end(doors_profile)
+    end
+  end
+
   if not best_enemy then
     xr_combat_ignore.fighting_with_actor_npcs[id] = nil
   end
@@ -639,8 +672,6 @@ function motivator_binder:update(delta)
 
   if run_slow then
     local misc_profile = npc_update_profile_begin("motivator/slow_misc")
-    ph_door.try_to_open_door(self.object, self.opened_doors)
-    ph_door.try_to_close_door(self.object, self.opened_doors)
     stalker_generic.update_invulnerability(object)
     npc_update_profile_end(misc_profile)
   end

@@ -637,10 +637,7 @@ function JumpToSmart(smart)
 end
 
 function isValidVertex(vertex_id)
-  if not vertex_id or vertex_id == MAX_U32_TYPE_SIZE then
-    return false
-  end
-  return true
+  return type(vertex_id) == "number" and vertex_id >= 0 and vertex_id < MAX_U32_TYPE_SIZE
 end
 
 function TeleportObject(id, pos, lvid, gvid)
@@ -1985,7 +1982,7 @@ function get_object_squad(object, caller)
     return nil
   end
 
-  if (type(object.group_id) == "number" and object.group_id ~= MAX_COUNT_ID_SIZE) then
+  if (type(object.group_id) == "number" and object.group_id >= 0 and object.group_id < MAX_COUNT_ID_SIZE and object.group_id % 1 == 0) then
     return alife_object(object.group_id)
   end
 
@@ -1994,7 +1991,8 @@ function get_object_squad(object, caller)
     type(object.id) == "number" and alife_object(object.id) or
     nil
 
-  return se_obj and se_obj.group_id ~= MAX_COUNT_ID_SIZE and alife_object(se_obj.group_id) or nil
+  return se_obj and type(se_obj.group_id) == "number" and se_obj.group_id >= 0 and
+    se_obj.group_id < MAX_COUNT_ID_SIZE and se_obj.group_id % 1 == 0 and alife_object(se_obj.group_id) or nil
 end
 
 function get_story_squad(story_id)

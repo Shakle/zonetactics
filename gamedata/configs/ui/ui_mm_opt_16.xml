@@ -794,7 +794,7 @@
         </cap_check_hud_draw>
         <check_hud_draw x="242" y="0" width="35" height="29" stretch="1">
             <texture>ui_inGame2_checkbox</texture>
-            <options_item entry="hud_draw" group="mm_opt_gameplay" />
+            <options_item entry="hud_draw" group="mm_opt_interface" />
         </check_hud_draw>
     </tab_interface>
 

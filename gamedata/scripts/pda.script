@@ -2,6 +2,8 @@ local active_levels_count = 0
 local coc_ranking_array_size = 20 -- Top20
 local coc_ranking_list = {}
 local actor_rank_place
+local rankings_updated_at = nil
+local RANKINGS_TTL_MS = 60000
 dialog_closed = false
 
 ----------------------------------------------------------------------------
@@ -16,6 +18,7 @@ function set_active_subdialog(section)
   --printf("section=%s",section)
   if (section == "eptTasks") then
   elseif (section == "eptRanking") then
+    ensure_rankings_fresh()
   elseif (section == "eptLogs") then
   elseif (section == "eptFactions") then
     return ui_pda_factions_tab.get_ui()
@@ -153,8 +156,12 @@ function fill_primary_objects()
   local primary_objects_tbl = gw_location_pack_data.anomaly_zone_spots
   for k, v in pairs(primary_objects_tbl) do
     local obj_id = get_story_object_id(v.target)
-    if (obj_id and level.map_has_object_spot(obj_id, "primary_object") == 0) then
-      level.map_add_object_spot_ser(obj_id, "primary_object", v.hint)
+    if obj_id then
+      if level.map_has_object_spot(obj_id, "primary_object") == 0 then
+        level.map_add_object_spot_ser(obj_id, "primary_object", v.hint)
+      elseif v.hint and v.hint ~= "" then
+        level.map_change_spot_hint(obj_id, "primary_object", v.hint)
+      end
     end
   end
 
@@ -192,6 +199,9 @@ function fill_primary_objects()
   end
 
   level.map_remove_object_spot(0, "ui_pda2_actor_sleep_location")
+  if se_zones and type(se_zones.repair_teleport_spot_hints) == "function" then
+    se_zones.repair_teleport_spot_hints()
+  end
 end
 
 function add_quick_slot_items_on_game_start()
@@ -212,27 +222,104 @@ end
 ----------------------------------------------------------------------------
 -- Character Ranking
 ----------------------------------------------------------------------------
--- called from info_portions.script
+local function add_rank_candidate(se_obj, sor, t)
+  if
+    (se_obj and IsStalker(nil, se_obj:clsid()) and se_obj:alive() and se_obj:community() ~= "zombied" and
+      se_obj:community() ~= "trader")
+   then
+    -- Check if object has a story id, if it does they are probably unique
+    local sid = sor and sor:get_story_id(se_obj.id)
+    if not (sid) then
+      t[se_obj.id] = se_obj:rank()
+    end
+  end
+end
+
+function ensure_rankings_fresh(force)
+  local tg = time_global and time_global() or 0
+  if (not force) and (rankings_updated_at ~= nil) and (#coc_ranking_list > 0) and (tg >= rankings_updated_at) and ((tg - rankings_updated_at) < RANKINGS_TTL_MS) then
+    return
+  end
+  calculate_rankings()
+end
+
+-- called lazily on ranking tab / display with TTL caching
 function calculate_rankings()
   local t = {}
   local sim = alife()
+  if not sim then
+    return
+  end
   -- add actor to list
-  t[0] = alife():actor():rank()
+  local actor_se = sim:actor()
+  t[0] = actor_se and actor_se:rank() or 0
 
-  local sor = story_objects.get_story_objects_registry()
+  local sor = story_objects and story_objects.get_story_objects_registry()
+  local used_registry = false
 
-  -- check all stalker server objects
-  for i = 1, (MAX_COUNT_ID_SIZE - 1) do
-    local se_obj = sim:object(i)
-    if
-      (se_obj and IsStalker(nil, se_obj:clsid()) and se_obj:alive() and se_obj:community() ~= "zombied" and
-        se_obj:community() ~= "trader")
-     then
-      -- Check if object has a story id, if it does they are probably unique
-      local sid = sor:get_story_id(se_obj.id)
-      if not (sid) then
-        t[se_obj.id] = se_obj:rank()
+  local seen_squads = {}
+  local function scan_squad(squad)
+    if not squad or (type(squad) ~= "userdata" and type(squad) ~= "table") then
+      return
+    end
+    local sq_id = squad.id
+    if sq_id and seen_squads[sq_id] then
+      return
+    end
+    if sq_id then
+      seen_squads[sq_id] = true
+    end
+    if squad.squad_members then
+      used_registry = true
+      for k in squad:squad_members() do
+        local se_obj = k and (k.object or (k.id and sim:object(k.id)))
+        add_rank_candidate(se_obj, sor, t)
       end
+    end
+  end
+
+  if (SIMBOARD and SIMBOARD.squads and next(SIMBOARD.squads) ~= nil) then
+    for id, v in pairs(SIMBOARD.squads) do
+      local squad = (type(v) == "userdata" or type(v) == "table") and v or (type(id) == "number" and sim:object(id))
+      scan_squad(squad)
+    end
+  end
+
+  if (sim_tables and sim_tables.registered_squads and next(sim_tables.registered_squads) ~= nil) then
+    for _, faction_tbl in pairs(sim_tables.registered_squads) do
+      if (type(faction_tbl) == "table") then
+        for sq_id in pairs(faction_tbl) do
+          if (type(sq_id) == "number" and not seen_squads[sq_id]) then
+            scan_squad(sim:object(sq_id))
+          end
+        end
+      end
+    end
+  end
+
+  if (db and db.OnlineStalkers and next(db.OnlineStalkers) ~= nil) then
+    used_registry = true
+    for k, v in pairs(db.OnlineStalkers) do
+      local id = (type(v) == "number" and v) or (type(k) == "number" and k)
+      if id and id > 0 then
+        add_rank_candidate(sim:object(id), sor, t)
+      end
+    end
+  end
+
+  if (db and db.storage and next(db.storage) ~= nil) then
+    for id, st in pairs(db.storage) do
+      if (type(id) == "number" and id > 0 and st and st.object) then
+        used_registry = true
+        add_rank_candidate(sim:object(id), sor, t)
+      end
+    end
+  end
+
+  if not used_registry then
+    local max_id = (MAX_COUNT_ID_SIZE or 65535) - 1
+    for i = 1, max_id do
+      add_rank_candidate(sim:object(i), sor, t)
     end
   end
 
@@ -252,6 +339,7 @@ function calculate_rankings()
 
   -- force actor into last visible slot + 1 on ranking list
   coc_ranking_list[coc_ranking_array_size + 1] = 0
+  rankings_updated_at = time_global and time_global() or 0
 end
 
 -- called from engine! It's how many character rankings to display! u8 (max 255)
@@ -263,6 +351,9 @@ end
 function coc_rankings_can_show(index)
   if (has_alife_info("ui_pda_hide")) then
     return false
+  end
+  if (index == 1) or (#coc_ranking_list == 0) then
+    ensure_rankings_fresh()
   end
   local se_obj = coc_ranking_list[index] ~= nil and alife_object(coc_ranking_list[index])
   if (se_obj) then
@@ -405,6 +496,8 @@ function coc_rankings_show_border(index)
 end
 
 function on_game_start()
+  rankings_updated_at = nil
+  coc_ranking_list = empty_table(coc_ranking_list)
   RegisterScriptCallback("npc_on_net_spawn", npc_on_net_spawn)
 
   active_levels_count = 0

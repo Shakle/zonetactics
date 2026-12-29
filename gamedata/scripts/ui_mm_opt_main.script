@@ -10,6 +10,7 @@ local LISTBOX_FILL_PER_FRAME = 300
 -- aborts the game (R_ASSERT3 in CUIOptionsManager) - that is why every call below is tied to generation.
 local TAB_OPTION_GROUPS = {
   gameplay = "mm_opt_gameplay",
+  interface = "mm_opt_interface",
 }
 
 -- Generation order of tabs, matches creation order in InitControls
@@ -754,10 +755,8 @@ function options_dialog:SetCurrentValues()
   opt:SetCurrentValues("mm_opt_video")
   opt:SaveBackupValues("mm_opt_video")
 
-  -- mm_opt_gameplay is missing here on purpose: this method runs when the dialog opens, before the tabs are
-  -- generated, and its group does not exist in CUIOptionsManager yet. The gameplay group is initialized in
-  -- DoGenerateTab instead.
-
+  -- Engine-backed groups in TAB_OPTION_GROUPS are created lazily inside DoGenerateTab; refresh any already
+  -- generated group after opt_menu_on_set_values so cached options_dialog re-opens match live cvars.
   opt:SetCurrentValues("mm_opt_sound")
   opt:SaveBackupValues("mm_opt_sound")
 
@@ -768,6 +767,13 @@ function options_dialog:SetCurrentValues()
   opt:SaveBackupValues("key_binding")
 
   SendScriptCallback("opt_menu_on_set_values", self, opt)
+
+  for name, group in pairs(TAB_OPTION_GROUPS) do
+    if self.tab_generated[name] then
+      opt:SetCurrentValues(group)
+      opt:SaveBackupValues(group)
+    end
+  end
 
   self:UpdateDependControls()
 end
@@ -877,6 +883,7 @@ function options_dialog:OnBtnAccept()
   for name, group in pairs(TAB_OPTION_GROUPS) do
     if self.tab_generated[name] then
       opt:SaveValues(group)
+      opt:SaveBackupValues(group)
     end
   end
 

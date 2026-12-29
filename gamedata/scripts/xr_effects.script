@@ -2216,6 +2216,9 @@ end
   if (snd) then
     --snd:play_at_pos(db.actor,db.actor:position(),0,sound_object.s3d)
     snd:play(db.actor, 0, sound_object.s2d)
+    if xr_sound and type(xr_sound.retain_sound) == "function" then
+      xr_sound.retain_sound(snd)
+    end
   end
 end
 
@@ -3983,10 +3986,14 @@ function set_torch_state(actor, npc, p)
   end
   local torch = obj:object("device_torch")
   if torch then
-    if p[2] == "on" then
+    local is_zombied = (type(IsStalker) ~= "function" or IsStalker(obj)) and type(obj.character_community) == "function" and obj:character_community() == "zombied"
+    if p[2] == "on" and not is_zombied then
       torch:enable_attachable_item(true)
-    elseif p[2] == "off" then
+    elseif p[2] == "off" or is_zombied then
       torch:enable_attachable_item(false)
+      if type(torch.enable_torch) == "function" and (type(torch.torch_enabled) ~= "function" or torch:torch_enabled()) then
+        torch:enable_torch(false)
+      end
     end
   end
 end

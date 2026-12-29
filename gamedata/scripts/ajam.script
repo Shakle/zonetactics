@@ -5,7 +5,7 @@ local who2 = nil
 local actor2 = nil
 local impulse = nil
 local power = nil
-local type = nil
+local hit_type = nil
 
 sounds_hit = {}
 local mask_list = {
@@ -62,7 +62,7 @@ function actor_on_before_hit(shit, bone_id, flags)
   who2 = shit.draftsman
   impulse = shit.impulse
   power = shit.power
-  type = shit.type
+  hit_type = shit.type
 end
 
 function actor_on_hit_callback(obj, amount, local_direction, who, bone_index)
@@ -85,38 +85,38 @@ function actor_on_hit_callback(obj, amount, local_direction, who, bone_index)
     [hit.fire_wound] = "fire_wound" -- от оружые
   }
 
-  if (who2 ~= nil and power ~= nil and type ~= nil) then
+  if (who2 ~= nil and power ~= nil and hit_type ~= nil) then
     utils.debug(
       "actor_on_hit_callback, obj=%s, who=%s, type=%s (%s)",
       obj:name(),
       who2:name(),
-      hit_to_section[type],
-      type
+      hit_to_section[hit_type],
+      hit_type
     )
 
-    if (hit_to_section[type] == "explosion") then -- не кричим от взрыва
+    if (hit_to_section[hit_type] == "explosion") then -- не кричим от взрыва
       return
     end
 
-    if (hit_to_section[type] == "telepatic") then -- не кричим от пси урон
+    if (hit_to_section[hit_type] == "telepatic") then -- не кричим от пси урон
       return
     end
 
-    if (hit_to_section[type] == "radiation") then -- не кричим от радиацыЯ
+    if (hit_to_section[hit_type] == "radiation") then -- не кричим от радиацыЯ
       return
     end
 
-    if (hit_to_section[type] == "burn") then
+    if (hit_to_section[hit_type] == "burn") then
       return
     end
-    if (hit_to_section[type] == "light_burn") then
+    if (hit_to_section[hit_type] == "light_burn") then
       return
     end
 
     who2 = nil
     impulse = nil
     power = nil
-    type = nil
+    hit_type = nil
   end
 
   local mode = "sounds_hit"
@@ -146,7 +146,11 @@ function actor_on_hit_callback(obj, amount, local_direction, who, bone_index)
   utils.debug("actor_on_hit_callback   file_exist %s sound_file_path: %s", file_exist, sound_file_path)
 
   if file_exist then
-    sound_object(sound_file_path):play(db.actor, 0, sound_object.s2d)
+    local snd = sound_object(sound_file_path)
+    snd:play(db.actor, 0, sound_object.s2d)
+    if xr_sound and type(xr_sound.retain_sound) == "function" then
+      xr_sound.retain_sound(snd)
+    end
   end
 end
 

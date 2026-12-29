@@ -322,6 +322,9 @@ function send_tip(msg, header, timeout, showtime, sender, sound, icon_by)
   end
 
   player:play(db.actor, timeout, sound_object.s2d)
+  if xr_sound and type(xr_sound.retain_sound) == "function" then
+    xr_sound.retain_sound(player)
+  end
 
   local ui_sender
   if icon_by == "gr" then
@@ -342,7 +345,7 @@ function send_tip(msg, header, timeout, showtime, sender, sound, icon_by)
 end
 
 function GetCommunityDescription(obj, index)
-  local comm = obj:character_community()
+  local comm = character_community(obj)
   if (obj:id() == 0 and comm ~= "actor") then
     comm = comm:sub(7)
   end
@@ -395,6 +398,9 @@ function GetMonsterDescription(obj, index)
 end
 
 function GetWeaponClass(obj)
+  if not (obj and ((type(IsStalker) ~= "function" or IsStalker(obj)) or (type(obj.id) == "function" and obj:id() == 0)) and type(obj.active_item) == "function") then
+    return 1
+  end
   local wpn = obj:active_item()
   if not (wpn) then
     return 1

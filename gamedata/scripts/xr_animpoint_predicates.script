@@ -70,6 +70,12 @@ function animpoint_predicate_weapon(id)
 end
 
 function animpoint_predicate_need_sleep(id, camp)
+  -- 2026-11-15: уснувший ночью у костра "хотел спать" до ухода в офлайн - флаг никто не снимал, а с ним все
+  -- остальные действия у костра (еда, питьё, инструмент, рассказ) запрещены. Утром он просыпается.
+  local sleepy = db.storage[id]
+  if sleepy and sleepy.need_sleep and level.get_time_hours() >= 5 and level.get_time_hours() <= 20 then
+    sleepy.need_sleep, sleepy.check_sleep = nil, nil
+  end
   local npc = db.storage[id] and db.storage[id].object
   if (npc and not db.storage[id].need_sleep and (level.get_time_hours() < 5 or level.get_time_hours() > 20)) then
     if (db.storage[id].check_sleep and time_global() < db.storage[id].check_sleep) then

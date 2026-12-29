@@ -16,12 +16,16 @@ function on_mcm_load()
 end
 
 function on_option_change()
+	local c = get_console()
+	if not c or (type(c.get_string) == "function" and c:get_string("r__fakescope") == nil) then
+		return
+	end
 
 	-- Apply general settings
 	if ssfx_get_setting("general", "shaderscope_patch", ssfx_001_settings) then
-		get_console():execute("r__fakescope 1")
+		c:execute("r__fakescope 1")
 	else
-		get_console():execute("r__fakescope 0")
+		c:execute("r__fakescope 0")
 	end
 end
 

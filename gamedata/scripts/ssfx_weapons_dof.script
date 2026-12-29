@@ -27,7 +27,11 @@ local function ssfx_console_execute(command)
 		return
 	end
 
-	get_console():execute(command)
+	local c = get_console()
+	local cmd_name = type(command) == "string" and string.match(command, "^(%S+)") or nil
+	if c and cmd_name and (type(c.get_string) ~= "function" or c:get_string(cmd_name) ~= nil) then
+		c:execute(command)
+	end
 end
 
 local function ssfx_sync_engine_dof()
