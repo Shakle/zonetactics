@@ -205,6 +205,27 @@
             </phrase>
         </phrase_list>
     </dialog>
+    <!-- A temporary greeting for any talkable wounded NPC, including traders, mechanics and guides. -->
+    <dialog id="gw_help_wounded_dialog" priority="100">
+        <precondition>dialogs.is_wounded</precondition>
+        <phrase_list>
+            <phrase id="0">
+                <text>axr_phrase_npc_start_wounded</text>
+                <next>1</next>
+                <next>2</next>
+            </phrase>
+            <phrase id="1">
+                <precondition>dialogs.actor_have_medkit</precondition>
+                <text>axr_phrase_actor_has_medkit</text>
+                <action>dialogs.transfer_medkit</action>
+                <action>dialogs.break_dialog</action>
+            </phrase>
+            <phrase id="2">
+                <text>dm_wounded_sorry</text>
+                <action>dialogs.break_dialog</action>
+            </phrase>
+        </phrase_list>
+    </dialog>
 	<dialog id="axr_companion_medkit">
 		<phrase_list>
 			<phrase id="0">

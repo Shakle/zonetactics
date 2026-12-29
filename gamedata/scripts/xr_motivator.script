@@ -410,9 +410,9 @@ function motivator_binder:hit_callback(obj, amount, local_direction, who, bone_i
     return
   end
 
-  if bone_index ~= 15 and amount >= obj.health * 100 then
-    obj.health = 0.15
-  end
+  -- amount — сила попадания * 100, а не потеря HP. Старое присваивание health=0.15
+  -- добавляло здоровье до каждого большого попадания и мешало штатным ранениям.
+  -- Перехват оценённого смертельного урона отдельно ограничен gw_combat_wounds.
 
   if (who:id() == db.actor:id()) then
     xr_statistic.set_best_weapon(amount)
