@@ -33,6 +33,10 @@ Storms with more fire, no more fighters frozen at posts, on stairs and at ladder
 - **Weapon icons and interface textures:** the icon size and the texture lookup no longer depend on code that release builds leave out.
 - **Black weapon icons after changing attachments (OpenGL)** and **faction editor files that could not be saved again on macOS**.
 
+### Verified
+- `macos-native/tests/run_all.py`: 128 of 128 Lua tests; 12 of 12 engine tests in `macos-native/tests/engine` that need no level files; `test_prepare_resources.py` 2 of 2; `audit_delta.py --verify --strict` OK.
+- Played on macOS on 2026-12-29: several storms of the Cordon blockpost without Lua errors and without frozen fighters.
+
 ## [1.0.5-patch1] - 2026-12-27
 
 Hotfix patch fixing the difficulty reset to «Опытный» (`gd_stalker`), cached Options menu / `axr_options.ltx` persistence bugs, `hardcore_ai_aim` key mismatch (with tuned radians preset), engine UI/config safety, and launcher settings bugs. Includes **rebuilt engine binaries** on both Windows x64 (`xrUICore.dll`, `xrEngine.dll`, `xrGame.dll`, `xrRender_R4.dll`, `xrRender_GL.dll`, `xrEngine.exe`, `Start-ZT.exe`) and macOS ARM64 (`xr_3da`, SHA-256 `8a747ee1e39aacc46425d5ddab7cd71261edf10ff997e03491c2ee607256caf6`).

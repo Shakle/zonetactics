@@ -45,6 +45,8 @@
 - **Новая игра:** пропала ошибка `xr_conditions: attempt to compare number with nil` в первые секунды.
 - **Иконки оружия и текстуры интерфейса:** размер иконки и поиск текстуры больше не зависят от кода, которого нет в релизной сборке.
 
+**Проверка:** 128 из 128 Lua-тестов (`macos-native/tests/run_all.py`), 12 из 12 тестов движка, которым не нужны файлы уровней, `test_prepare_resources.py` 2 из 2, `audit_delta.py --verify --strict` OK. Игра на macOS 29.12.2026: несколько штурмов блокпоста на Кордоне без ошибок Lua и застывших бойцов.
+
 ## Исправления в 1.0.5-patch1 (2026-12-27)
 
 *Хотфикс-патч (бейдж меню: `Тактика Зоны 1.0.5 (Патч 1)` / `Zone Tactics 1.0.5 (Patch 1)`). Включает **пересобранные бинарники Windows x64** (`xrUICore.dll`, `xrEngine.dll`, `xrGame.dll`, `xrRender_R4.dll`, `xrRender_GL.dll`, `xrEngine.exe`, `Start-ZT.exe`).*

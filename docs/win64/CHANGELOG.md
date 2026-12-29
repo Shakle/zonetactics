@@ -29,6 +29,10 @@ Storms with more fire, no more fighters frozen at posts, on stairs and at ladder
 - **New game:** `xr_conditions: attempt to compare number with nil` in the first seconds is gone.
 - **Weapon icons and interface textures:** the icon size and the texture lookup no longer depend on code that release builds leave out.
 
+### Verified
+- `macos-native/tests/run_all.py`: 128 of 128 Lua tests; 12 of 12 engine tests in `macos-native/tests/engine` that need no level files; `test_prepare_resources.py` 2 of 2; `audit_delta.py --verify --strict` OK.
+- Played on macOS on 2026-12-29: several storms of the Cordon blockpost without Lua errors and without frozen fighters.
+
 ## [1.0.5-patch1] - 2026-12-27
 
 Hotfix patch fixing the difficulty reset to «Опытный» (`gd_stalker`), cached Options menu / `axr_options.ltx` persistence bugs, `hardcore_ai_aim` key mismatch (with tuned radians preset), engine UI/config safety, and launcher settings bugs. Includes **rebuilt Windows x64 engine binaries** (`xrUICore.dll`, `xrEngine.dll`, `xrGame.dll`, `xrRender_R4.dll`, `xrRender_GL.dll`, `xrEngine.exe`, `Start-ZT.exe`).

@@ -742,7 +742,7 @@ local function step_combat_physics(tr, groups_spec, step_ms, sentries)
 end
 
 local selected_case = os.getenv("SIM_CASE")
--- A battle of 20-30 men is partly luck: on 30 seeds 85% of them end as described, the hardest one (T9) 70%, and the
+-- A battle of 20-30 men is partly luck: on 30 seeds 85% of them end as described, the hardest one (T9) 50-70%, and the
 -- same seed gives another battle on another processor. So a scenario has up to six battles and needs two good ones; a
 -- fault that spoils it every time still fails it. SIM_SEED=<n> plays one battle with that seed, to look into it.
 local one_seed = tonumber(os.getenv("SIM_SEED"))
