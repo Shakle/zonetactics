@@ -46,7 +46,7 @@ def overlay(game, addon, target):
             out.mkdir(parents=True, exist_ok=True)
             for name in files:
                 os.symlink(os.path.join(folder, name), out / name)
-    for part in ("gamedata", "macos-native/tests", "tests"):
+    for part in ("gamedata", "macos-native/tests", "macos-native/native-qa", "tests"):
         for folder, _, files in os.walk(addon / part):
             out = target / os.path.relpath(folder, addon)
             out.mkdir(parents=True, exist_ok=True)
