@@ -1,4 +1,4 @@
-Global War — Тактика Зоны (Zone Tactics) 1.0.5
+Global War — Тактика Зоны (Zone Tactics) 1.0.6
 ==============================================
 
 RU — Установка (офлайн, без перезаписи ванильных файлов)
@@ -8,23 +8,23 @@ RU — Установка (офлайн, без перезаписи ванил�
    GOG или коробочная версия) — обязательное требование для запуска аддона.
 2. Чистый Global War 0.5.5 (с установленными патчами 0.5.5-patch1..5).
 3. Архив аддона под вашу ОС:
-   - Windows: GW-ZT-1.0.5-win64.zip
-   - macOS:   GW-ZT-1.0.5-macos-arm64.zip
+   - Windows: GW-ZT-1.0.6-win64.zip
+   - macOS:   GW-ZT-1.0.6-macos-arm64.zip
 
 Windows (2 шага — полностью изолированная папка, 0 файлов в корне):
-1. Откройте GW-ZT-1.0.5-win64.zip и перетащите папку addons в папку Global War 0.5.5
+1. Откройте GW-ZT-1.0.6-win64.zip и перетащите папку addons в папку Global War 0.5.5
    (рядом с fsgame.ltx). В корне НЕ появится ни одного лишнего файла —
    всё содержимое аддона ляжет в одну папку addons\zonetactics\.
    (Если распаковать архив целиком, рядом добавится только эта инструкция README-INSTALL.txt.)
 2. Откройте addons\zonetactics\ и запускайте Start-ZT.exe (при желании
    создайте ярлык на рабочий стол; резервный вариант — Start-ZT.bat).
    Для запуска со спавнером (-dbg, клавиша S в главном меню) запускайте
-   Start-ZT-Debug.bat — логи боя и движка (appdata\logs\openxray_*.log и
-   squad_debug.log) пишутся всегда автоматически даже в обычном Start-ZT.exe.
+   Start-ZT-Debug.bat — логи боя и движка (appdata\logs\openxray_*.log)
+   пишутся всегда автоматически даже в обычном Start-ZT.exe.
    Пускач сам найдёт fsgame.ltx в корне Global War, подключит все файлы
    игры (database, gamedata, appdata с сейвами) и проверит наличие
    оригинального S.T.A.L.K.E.R.: Зов Припяти в реестре Windows.
-   В главном меню над версией игры появится янтарная строка «Тактика Зоны 1.0.5».
+   В главном меню над версией игры появится янтарная строка «Тактика Зоны 1.0.6».
    Для игры в чистый Global War запускайте официальный Global War Launcher.
    Запуск через Steam (статус «в игре», оверлей и скриншоты Steam): оригинальный Зов Припяти
    должен быть установлен в Steam, его файлы менять не нужно. В свойствах игры в Steam
@@ -37,14 +37,14 @@ Windows (2 шага — полностью изолированная папка
 macOS (через GWD Launcher Mac.app):
 1. Откройте GWD Launcher Mac.app, выберите (или добавьте локально) папку Global War 0.5.5.
 2. В блоке «Тактика Зоны (Zone Tactics)» нажмите «Установить из .zip» и выберите
-   GW-ZT-1.0.5-macos-arm64.zip.
+   GW-ZT-1.0.6-macos-arm64.zip.
 3. Лаунчер проверит addon.json и SHA-256 и аккуратно распакует аддон
    в addons/zonetactics/, не трогая корень, bin/ и gamedata/.
 4. Если оригинальный S.T.A.L.K.E.R.: Зов Припяти не определился автоматически (Steam,
    CrossOver, Whisky, Heroic), нажмите «Указать папку CoP» и выберите папку оригинала.
 5. Переключайте галочку «Вкл / Выкл» в любой момент перед запуском:
    - Выкл -> чистый Global War
-   - Вкл  -> Global War + Тактика Зоны 1.0.5 (над версией игры появится янтарная строка «Тактика Зоны 1.0.5»)
+   - Вкл  -> Global War + Тактика Зоны 1.0.6 (над версией игры появится янтарная строка «Тактика Зоны 1.0.6»)
 
 Примечание для macOS (Gatekeeper):
 Если macOS блокирует неподписанное приложение, выполните в Terminal:
@@ -85,13 +85,13 @@ Pre-download:
 3. The Zone Tactics (ZT) archive for your platform (win64 or macos-arm64).
 
 Windows (2 steps — fully isolated folder, zero root files):
-1. Open GW-ZT-1.0.5-win64.zip and drag the addons folder into your Global War 0.5.5 root
+1. Open GW-ZT-1.0.6-win64.zip and drag the addons folder into your Global War 0.5.5 root
    (next to fsgame.ltx). Zero extra files are added to the game root; everything lives
    inside addons\zonetactics\. (Extracting the whole archive also works and only adds
    README-INSTALL.txt.)
 2. Open addons\zonetactics\ and run Start-ZT.exe (feel free to make a desktop shortcut;
    Start-ZT.bat is kept as fallback). Use Start-ZT-Debug.bat to launch with the spawner
-   (-dbg, key S in the main menu). Logs (appdata\logs\openxray_*.log and squad_debug.log)
+   (-dbg, key S in the main menu). Logs (appdata\logs\openxray_*.log)
    are always written automatically even in normal Start-ZT.exe mode. It uses all Global War files (database, gamedata,
    appdata/saves) and checks the Windows Registry for original Call of Pripyat.
    Use the official Global War Launcher for vanilla Global War and updates.

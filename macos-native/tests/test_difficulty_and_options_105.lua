@@ -1106,8 +1106,8 @@ test("(g) bind_stalker_ext & ui_mm_opt_gameplay apply tuned hardcore_ai_aim radi
   assert_eq(con3:get_string("ai_aim_predict_time"), "0.40", "on_accept hardcore off: ai_aim_predict_time")
 end)
 
--- (h) gw_zt_version 1.0.5-patch1 localized menu badge & XML entries
-test("(h) gw_zt_version 1.0.5-patch1 badge formats rus/eng and falls back cleanly", function()
+-- (h) gw_zt_version 1.0.6 localized menu badge & XML entries
+test("(h) gw_zt_version 1.0.6 badge formats rus/eng and falls back cleanly", function()
   local function parse_string_table(path)
     local xml = read_all(path)
     local out = {}
@@ -1133,21 +1133,25 @@ test("(h) gw_zt_version 1.0.5-patch1 badge formats rus/eng and falls back cleanl
   end
 
   local v_rus = load_version(rus)
-  assert_eq(v_rus.VERSION, "1.0.5-patch1", "VERSION")
-  assert_eq(v_rus.BASE_VERSION, "1.0.5", "BASE_VERSION")
-  assert_eq(v_rus.PATCH, 1, "PATCH")
+  assert_eq(v_rus.VERSION, "1.0.6", "VERSION")
+  assert_eq(v_rus.BASE_VERSION, "1.0.6", "BASE_VERSION")
+  assert_eq(v_rus.PATCH, 0, "PATCH")
   assert_eq(v_rus.COMPAT_GW, "0.5.5", "COMPAT_GW")
-  assert_eq(v_rus.LABEL, "Zone Tactics 1.0.5-patch1", "LABEL")
-  assert_eq(v_rus.get_menu_label(), "Тактика Зоны 1.0.5 (Патч 1)", "rus menu label")
+  assert_eq(v_rus.LABEL, "Zone Tactics 1.0.6", "LABEL")
+  assert_eq(v_rus.get_menu_label(), "Тактика Зоны 1.0.6", "rus menu label")
 
   local v_eng = load_version(eng)
-  assert_eq(v_eng.get_menu_label(), "Zone Tactics 1.0.5 (Patch 1)", "eng menu label")
+  assert_eq(v_eng.get_menu_label(), "Zone Tactics 1.0.6", "eng menu label")
+
+  v_rus.PATCH, v_eng.PATCH = 1, 1
+  assert_eq(v_rus.get_menu_label(), "Тактика Зоны 1.0.6 (Патч 1)", "rus menu label of a patch")
+  assert_eq(v_eng.get_menu_label(), "Zone Tactics 1.0.6 (Patch 1)", "eng menu label of a patch")
 
   local v_fb = load_version({ st_gw_addon_menu_badge = eng.st_gw_addon_menu_badge })
-  assert_eq(v_fb.get_menu_label(), "Zone Tactics 1.0.5-patch1", "fallback to st_gw_addon_menu_badge")
+  assert_eq(v_fb.get_menu_label(), "Zone Tactics 1.0.6", "fallback to st_gw_addon_menu_badge")
 
   local v_lbl = load_version({})
-  assert_eq(v_lbl.get_menu_label(), "Zone Tactics 1.0.5-patch1", "fallback to LABEL")
+  assert_eq(v_lbl.get_menu_label(), "Zone Tactics 1.0.6", "fallback to LABEL")
 end)
 
 print(string.format("\nSummary: %d passed, %d failed", passed, failed))

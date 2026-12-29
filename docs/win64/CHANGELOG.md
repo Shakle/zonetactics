@@ -4,6 +4,31 @@ All notable changes to **Global War — Тактика Зоны (Zone Tactics) f
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.0.6] - 2026-12-29
+
+Storms with more fire, no more fighters frozen at posts, on stairs and at ladders, squads that fight mutants together. Includes **rebuilt engine binaries** (`xrEngine.exe`, `xrCore.dll`, `xrEngine.dll`, `xrGame.dll`, `xrSound.dll`, `xrUICore.dll`, `xrRender_R4.dll`, `xrRender_GL.dll`, `Start-ZT.exe`). Saves of 1.0.5 can be used.
+
+### Added
+- **Defenders answer far shooters (`gw_squad_combat.script`):** under fire from 85-200 m, beyond their own sight, rifles, machine guns and sniper rifles answer in short bursts and duck in between, the others stay in shelter. Works against the player and against NPCs with scopes. Settings: `far_answer`, `far_answer_dist`, `far_answer_npc`.
+- **A squad fights a mutant together:** a mutant that attacks a member of the squad is a target for the whole squad up to 70 m, also on the march. Settings: `monster_help`, `monster_help_dist`.
+- **Hired companions react to fire at the player (`gw_companion_alert.script`):** they learn about the shooter from each other, crouch and take cover close by; "Wait" keeps their position.
+- **Detailed combat log (`gw_combat_log.script`, `docs/COMBAT-LOG.md`):** who fights whom, with what weapon and from where, shots, hits, losses and totals of every fight, written to the usual `openxray_*.log`. It only reads; `debug = false` in `ai_tweaks/gw_squad_combat.ltx` switches it off.
+- **Steam (`Start-ZT.exe`, `Start-ZT.bat`, `Start-ZT-Debug.bat`):** started from Steam, they wait until the game exits, so Steam does not take it for closed. The install notes describe the launch options.
+
+### Changed
+- **Attackers fire more during a storm:** they fire on the run while breaching a base and on narrow walkways, and rifles and machine guns keep firing at a noticed but hidden enemy up to 100 m (was 70-85 m). Settings: `breach_run_fire`, `causeway_run_fire`, `suppress_auto_dist`.
+- **NPC pistols are steadier (`ai_stalker_fire.cpp`, `m_stalker.ltx`):** the spread of an NPC with a pistol is multiplied by `disp_pistol_k = 0.7`. Zombied and the player's own pistols are unchanged.
+- **Offline fights:** the bonus for numbers is capped, so a full garrison of weak squads no longer holds a base against far better ones, and the scientists' bunker on Yantar can change hands again.
+
+### Fixed
+- **Fighters frozen at their posts:** soldiers on guard and sniper posts could stand under fire in the peaceful pose of the post, because other scripts kept giving them orders during the fight. Such orders are now ignored while the squad leads the fight (`gw_squad_combat.script`, `state_mgr.script`, `move_mgr.script`).
+- **Slow reactions far from the camera:** a fighter up to 200 m from the camera gets the orders of his squad at once instead of waiting several seconds. Setting: `far_order_dist`.
+- **Stairs and wall ladders:** NPCs no longer get stuck on stairs and at the edge of a wall ladder when somebody stands next to them, and a man waiting at a busy wide stair no longer runs from one side to the other.
+- **Fire of the player from beyond 60 m:** guards who are being hit answer it.
+- **After a fight:** stale threats are cleared, squads calm down one by one, and an NPC under crossfire finishes his run to cover.
+- **New game:** `xr_conditions: attempt to compare number with nil` in the first seconds is gone.
+- **Weapon icons and interface textures:** the icon size and the texture lookup no longer depend on code that release builds leave out.
+
 ## [1.0.5-patch1] - 2026-12-27
 
 Hotfix patch fixing the difficulty reset to «Опытный» (`gd_stalker`), cached Options menu / `axr_options.ltx` persistence bugs, `hardcore_ai_aim` key mismatch (with tuned radians preset), engine UI/config safety, and launcher settings bugs. Includes **rebuilt Windows x64 engine binaries** (`xrUICore.dll`, `xrEngine.dll`, `xrGame.dll`, `xrRender_R4.dll`, `xrRender_GL.dll`, `xrEngine.exe`, `Start-ZT.exe`).

@@ -498,35 +498,40 @@ test("9. cleaned gm_armament.script removes check_csky_primary/csky_pending and 
   assert(#h.spawned == 0, "saved csky NPC must not be upgraded")
 end)
 
-test("10. gw_zt_version.script exports Zone Tactics 1.0.5-patch1 and localized menu badge", function()
+test("10. gw_zt_version.script exports Zone Tactics 1.0.6 and localized menu badge", function()
   local h = make_env()
   local v = h.load_mod("gw_zt_version.script")
   assert(v.ADDON_ID == "gw-zt")
   assert(v.NAME == "Zone Tactics", "NAME mismatch: " .. tostring(v.NAME))
-  assert(v.VERSION == "1.0.5-patch1", "VERSION mismatch: " .. tostring(v.VERSION))
-  assert(v.BASE_VERSION == "1.0.5", "BASE_VERSION mismatch: " .. tostring(v.BASE_VERSION))
-  assert(v.PATCH == 1, "PATCH mismatch: " .. tostring(v.PATCH))
+  assert(v.VERSION == "1.0.6", "VERSION mismatch: " .. tostring(v.VERSION))
+  assert(v.BASE_VERSION == "1.0.6", "BASE_VERSION mismatch: " .. tostring(v.BASE_VERSION))
+  assert(v.PATCH == 0, "PATCH mismatch: " .. tostring(v.PATCH))
   assert(v.COMPAT_GW == "0.5.5")
-  assert(v.LABEL == "Zone Tactics 1.0.5-patch1", "LABEL mismatch: " .. tostring(v.LABEL))
+  assert(v.LABEL == "Zone Tactics 1.0.6", "LABEL mismatch: " .. tostring(v.LABEL))
 
   -- Fallback without game.translate_string
-  assert(v.get_menu_label() == "Zone Tactics 1.0.5-patch1")
+  assert(v.get_menu_label() == "Zone Tactics 1.0.6")
 
   -- Fallback when key is unresolved
   h.env.game = { translate_string = function(k) return k end }
-  assert(v.get_menu_label() == "Zone Tactics 1.0.5-patch1")
+  assert(v.get_menu_label() == "Zone Tactics 1.0.6")
 
   -- Fallback to base badge when patch template is missing
   h.env.game = { translate_string = function(k) return k == "st_gw_addon_menu_badge" and "Тактика Зоны %s" or k end }
-  assert(v.get_menu_label() == "Тактика Зоны 1.0.5-patch1", "RU base badge mismatch: " .. tostring(v.get_menu_label()))
+  assert(v.get_menu_label() == "Тактика Зоны 1.0.6", "RU base badge mismatch: " .. tostring(v.get_menu_label()))
 
+  -- A release without a patch keeps the base badge even when the patch template exists
+  h.env.game = { translate_string = function(k) return k == "st_gw_addon_menu_badge_patch" and "Тактика Зоны %s (Патч %s)" or k == "st_gw_addon_menu_badge" and "Тактика Зоны %s" or k end }
+  assert(v.get_menu_label() == "Тактика Зоны 1.0.6", "RU release badge mismatch: " .. tostring(v.get_menu_label()))
+
+  v.PATCH = 1 -- the badge of a later patch
   -- Russian patch localization
   h.env.game = { translate_string = function(k) return k == "st_gw_addon_menu_badge_patch" and "Тактика Зоны %s (Патч %s)" or k end }
-  assert(v.get_menu_label() == "Тактика Зоны 1.0.5 (Патч 1)", "RU badge mismatch: " .. tostring(v.get_menu_label()))
+  assert(v.get_menu_label() == "Тактика Зоны 1.0.6 (Патч 1)", "RU badge mismatch: " .. tostring(v.get_menu_label()))
 
   -- English patch localization
   h.env.game = { translate_string = function(k) return k == "st_gw_addon_menu_badge_patch" and "Zone Tactics %s (Patch %s)" or k end }
-  assert(v.get_menu_label() == "Zone Tactics 1.0.5 (Patch 1)", "EN badge mismatch: " .. tostring(v.get_menu_label()))
+  assert(v.get_menu_label() == "Zone Tactics 1.0.6 (Patch 1)", "EN badge mismatch: " .. tostring(v.get_menu_label()))
 
   h.env.game = nil
   v.on_game_start()

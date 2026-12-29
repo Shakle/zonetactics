@@ -4,6 +4,34 @@ All notable changes to **Global War — Тактика Зоны (Zone Tactics) f
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.0.6] - 2026-12-29
+
+Storms with more fire, no more fighters frozen at posts, on stairs and at ladders, squads that fight mutants together. Includes **rebuilt engine binaries** (`xr_3da`, SHA-256 `311f513a08026c618956b11b4928e1b916b179f897a32ae8886946d9aec4ee7e`) and a rebuilt `GWD Launcher Mac.app`. Saves of 1.0.5 can be used.
+
+### Added
+- **Defenders answer far shooters (`gw_squad_combat.script`):** under fire from 85-200 m, beyond their own sight, rifles, machine guns and sniper rifles answer in short bursts and duck in between, the others stay in shelter. Works against the player and against NPCs with scopes. Settings: `far_answer`, `far_answer_dist`, `far_answer_npc`.
+- **A squad fights a mutant together:** a mutant that attacks a member of the squad is a target for the whole squad up to 70 m, also on the march. Settings: `monster_help`, `monster_help_dist`.
+- **Hired companions react to fire at the player (`gw_companion_alert.script`):** they learn about the shooter from each other, crouch and take cover close by; "Wait" keeps their position.
+- **Detailed combat log (`gw_combat_log.script`, `docs/COMBAT-LOG.md`):** who fights whom, with what weapon and from where, shots, hits, losses and totals of every fight, written to the usual `openxray_*.log`. It only reads; `debug = false` in `ai_tweaks/gw_squad_combat.ltx` switches it off.
+- **Sound follows the macOS output device:** headphones connected during the game are picked up without a restart; a device picked by the player is kept.
+- **Launcher:** the game runs as its own app `Global War.app` with its name and icon in the Dock, and the launcher shows "Preparing to launch" until the main menu appears.
+
+### Changed
+- **Attackers fire more during a storm:** they fire on the run while breaching a base and on narrow walkways, and rifles and machine guns keep firing at a noticed but hidden enemy up to 100 m (was 70-85 m). Settings: `breach_run_fire`, `causeway_run_fire`, `suppress_auto_dist`.
+- **NPC pistols are steadier (`ai_stalker_fire.cpp`, `m_stalker.ltx`):** the spread of an NPC with a pistol is multiplied by `disp_pistol_k = 0.7`. Zombied and the player's own pistols are unchanged.
+- **Offline fights:** the bonus for numbers is capped, so a full garrison of weak squads no longer holds a base against far better ones, and the scientists' bunker on Yantar can change hands again.
+- **Levels load faster on macOS:** the engine is built with `-O2`, textures are read ahead by several threads on fast disks. A start with a save takes about 20 s instead of 48 s on the test machine.
+
+### Fixed
+- **Fighters frozen at their posts:** soldiers on guard and sniper posts could stand under fire in the peaceful pose of the post, because other scripts kept giving them orders during the fight. Such orders are now ignored while the squad leads the fight (`gw_squad_combat.script`, `state_mgr.script`, `move_mgr.script`).
+- **Slow reactions far from the camera:** a fighter up to 200 m from the camera gets the orders of his squad at once instead of waiting several seconds. Setting: `far_order_dist`.
+- **Stairs and wall ladders:** NPCs no longer get stuck on stairs and at the edge of a wall ladder when somebody stands next to them, and a man waiting at a busy wide stair no longer runs from one side to the other.
+- **Fire of the player from beyond 60 m:** guards who are being hit answer it.
+- **After a fight:** stale threats are cleared, squads calm down one by one, and an NPC under crossfire finishes his run to cover.
+- **New game:** `xr_conditions: attempt to compare number with nil` in the first seconds is gone.
+- **Weapon icons and interface textures:** the icon size and the texture lookup no longer depend on code that release builds leave out.
+- **Black weapon icons after changing attachments (OpenGL)** and **faction editor files that could not be saved again on macOS**.
+
 ## [1.0.5-patch1] - 2026-12-27
 
 Includes **rebuilt macOS ARM64 engine binary** (`xr_3da`, SHA-256 `8a747ee1e39aacc46425d5ddab7cd71261edf10ff997e03491c2ee607256caf6`, updated in `macos-native/manifest.json` and `macos-native/macos-common.sh`) and rebuilt `GWD Launcher Mac.app`.

@@ -1,4 +1,4 @@
-# Global War — Тактика Зоны (Zone Tactics) 1.0.5 — Документация для разработчиков и моддеров
+# Global War — Тактика Зоны (Zone Tactics) 1.0.6 — Документация для разработчиков и моддеров
 
 Техническая карта аддона: архитектура, где что лежит, какой код движка и скриптов менялся, зачем и почему, а также как безопасно перенести отдельные наработки в другие моды на базе OpenXRay / Global War / Call of Chernobyl.
 
@@ -10,7 +10,7 @@
 
 | Слой | Расположение при разработке | Назначение |
 | --- | --- | --- |
-| Аддон (данные и релизный упаковщик) | `gw-zt-addon/` (репозиторий аддона) | Чистая дельта `gamedata/` (206 файлов), `macos-overlays/gamedata/` (13 файлов), метаданные `addon.json`, тесты, шаблоны запуска, документация |
+| Аддон (данные и релизный упаковщик) | `gw-zt-addon/` (репозиторий аддона) | Чистая дельта `gamedata/` (215 файлов), `macos-overlays/gamedata/` (13 файлов), метаданные `addon.json`, тесты, шаблоны запуска, документация |
 | Движок (C++ форк `ChugunovRoman/xray-16`) | `macos-native/engine-src/` | Overlay VFS, AI/физика/навигация/SmartCover/UI/OpenGL-правки (145 файлов, `+5150 / -778` строк), `Start-ZT.cpp/.rc`, CI/локальные скрипты сборки |
 | Лаунчер (только для macOS, форк `launcher-gw`) | `macos-native/launcher-src/` | Tauri v2 лаунчер `GWD Launcher Mac.app` с установкой `.zip` по SHA-256, переключателем «Вкл/Выкл» и проверкой оригинального Call of Pripyat |
 
@@ -25,13 +25,13 @@ addons/zonetactics/             # Единственная папка аддон
 ├── Start-ZT-Mac.command        # (macOS) резервный CLI-пускач
 ├── fsgame_zt.ltx               # Справочный шаблон оверлея для fsgame.ltx
 ├── README-INSTALL.txt          # Краткая инструкция установки (RU/EN)
-├── PATCH-NOTES.md              # Подробное описание и патч-ноут 1.0.5
+├── PATCH-NOTES.md              # Подробное описание и патч-ноут 1.0.6
 ├── DEVELOPER-GUIDE.md          # Эта техническая документация
 ├── CHANGELOG.md                # История версий (SemVer)
 ├── LICENSE                     # MIT + атрибуции + дисклеймер GSC
 ├── THIRD-PARTY-LICENSES.txt    # Лицензии OpenXRay, launcher-gw и библиотек
 ├── bin/                        # xrEngine.exe + DLL (Win64) или xr_3da (macOS ARM64)
-├── gamedata/                   # 206 файлов скриптов и конфигов аддона
+├── gamedata/                   # 215 файлов скриптов и конфигов аддона
 └── macos-overlays/gamedata/    # (macOS) 13 GL-шейдеров, шрифтов и кейс-фиксов текстур
 ```
 
@@ -110,6 +110,7 @@ addons/zonetactics/             # Единственная папка аддон
 
 2. **Бой, стрельба, память, зрение и оружие:**
    - **`ai/stalker/ai_stalker_fire.cpp` (`+111 / -31`):**
+     - `disp_pistol_k` (`m_stalker.ltx`, 0.7): множитель собственного разброса NPC, пока в руках пистолет; без ключа 1;
      - бонус точности за установленный оптический прицел (раньше точность NPC зависела только от ранга и позы);
      - простреливаемые материалы (камыш, кусты, сетка, вода, `fake`) не блокируют лучи `m_can_kill_member` / `m_can_kill_enemy` / `pick_distance`;
      - кэш `npc_ff_pick_cache_ms = 35` мс для проверок дружественного огня.
@@ -185,8 +186,9 @@ addons/zonetactics/             # Единственная папка аддон
 | `gw_combat_wounds.script` | ~10 КБ | Шанс ранения вместо смерти при попадании не в голову | `ai_tweaks/gw_squad_combat.ltx` | Гибрид (`BeforeHealthDamage` + fallback по дельте HP) |
 | `gw_ai_medkits.script` | ~8 КБ | Скриптовая выдача аптечек NPC + удаление неиспользованных при смерти | `ai_tweaks/gw_squad_combat.ltx` | Нет (чистый Lua) |
 | `gw_lair_trace.script` | ~3 КБ | Диагностический лог гарнизонов у логов мутантов (не меняет состояние) | — | Нет |
+| `gw_combat_log.script` | ~14 КБ | Подробный лог боя: кто воевал, сводка по бойцам раз в 10 с, гибель, итог боя (не меняет состояние). Как читать: [COMBAT-LOG.md](COMBAT-LOG.md) | `debug` в `ai_tweaks/gw_squad_combat.ltx` | Нет |
 | `gw_squad_roster.script` | ~1.6 КБ | Подсчёт живого состава отряда для ПДА | — | Нет |
-| `gw_zt_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.5"`, `LABEL = "Zone Tactics 1.0.5"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.5` / `Zone Tactics 1.0.5`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
+| `gw_zt_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.6"`, `LABEL = "Zone Tactics 1.0.6"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.6` / `Zone Tactics 1.0.6`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
 
 #### Напарники игрока
 
@@ -217,7 +219,7 @@ SIM_SMART_COVER=1 luajit macos-native/tests/gw_squad_combat/sim_post_battle.lua 
 - **Служебные правки совместимости:**
   - `_g.script` — добавлен POSIX-only guard для `package.path` (на Windows не влияет); строка `VERSION = "DEV"` сохранена для парсинга лаунчером.
   - `gm_armament.script` — удалено принудительное переоснащение «Чистого Неба» (`csky_pending` / `check_csky_primary`), оставлены защиты `config_file_exists` и `ini:section_exist`.
-  - `ui_main_menu.script` — добавлена отдельная янтарная строка `Тактика Зоны 1.0.5` / `Zone Tactics 1.0.5` над версией игры.
+  - `ui_main_menu.script` — добавлена отдельная янтарная строка `Тактика Зоны 1.0.6` / `Zone Tactics 1.0.6` над версией игры.
   - `xr_motivator.script`, `bind_stalker_ext.script`, `bind_monster.script`, `bind_campfire.script` — подключение коллбэков систем аддона.
 
 ### 4.3. Конфиги (`gamedata/configs/`)
@@ -273,6 +275,7 @@ SIM_SMART_COVER=1 luajit macos-native/tests/gw_squad_combat/sim_post_battle.lua 
 - `tests/test_gw_ai_medkits.lua` — 13 LuaJIT-тестов выдачи/дедупликации аптечек, совместимости с кастомным `armament`, очистки `gm_armament.script` и сохранения ванильного лута при смерти.
 
 В рабочем репозитории (`macos-native/`):
+- `tests/run_all.py` — запускает все 128 Lua-тестов, каждый с нужными аргументами: `python3 macos-native/tests/run_all.py` (часть имени теста после команды оставляет только подходящие). Нужен `luajit`. Из репозитория аддона он сам подкладывает файлы игры из соседней папки `Global-War-Mac`, другую папку задаёт `--game`.
 - `native-qa/scenarios.json` — **36 живых боевых сценариев** в реальном движке `xr_3da` (лес, склады, многоэтажки, винтовые лестницы, ворота, `SmartCover`, save/load в бою, online↔offline).
 - `tests/gw_squad_combat/` — **38 симуляций `sim_*.lua`**, **4 бенчмарка `bench_*.lua`**, **63 юнит-теста `test_*.lua`**.
 - `tests/pda_alife_simulation/` — 2 A-Life симуляции кампании (`sim_pda_campaign.lua`, `sim_campaign_balance_matrix.lua`).

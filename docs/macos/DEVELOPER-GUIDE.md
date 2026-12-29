@@ -1,4 +1,4 @@
-# Global War — Тактика Зоны (Zone Tactics) 1.0.5 — Документация для разработчиков и моддеров (macOS ARM64)
+# Global War — Тактика Зоны (Zone Tactics) 1.0.6 — Документация для разработчиков и моддеров (macOS ARM64)
 
 Техническая карта аддона: архитектура, где что лежит, какой код движка и скриптов менялся, зачем и почему, а также как безопасно перенести отдельные наработки в другие моды на базе OpenXRay / Global War / Call of Chernobyl.
 
@@ -10,11 +10,11 @@
 
 | Слой | Расположение при разработке | Назначение |
 | --- | --- | --- |
-| Аддон (данные и релизный упаковщик) | `gw-zt-addon/` (репозиторий аддона) | Чистая дельта `gamedata/` (206 файлов), `macos-overlays/gamedata/` (13 файлов), метаданные `addon.json`, тесты, шаблоны запуска, документация |
+| Аддон (данные и релизный упаковщик) | `gw-zt-addon/` (репозиторий аддона) | Чистая дельта `gamedata/` (215 файлов), `macos-overlays/gamedata/` (13 файлов), метаданные `addon.json`, тесты, шаблоны запуска, документация |
 | Движок (C++ форк `ChugunovRoman/xray-16`) | `macos-native/engine-src/` | Overlay VFS, AI/физика/навигация/SmartCover/UI/OpenGL-правки (145 файлов, `+5150 / -778` строк), CI-скрипт сборки ARM64 |
 | Лаунчер (форк `launcher-gw`) | `macos-native/launcher-src/` | Tauri v2 лаунчер `GWD Launcher Mac.app` с установкой `.zip` по SHA-256 и переключателем «Вкл/Выкл» |
 
-### Структура готового релизного архива (`GW-ZT-1.0.5-macos-arm64.zip`)
+### Структура готового релизного архива (`GW-ZT-1.0.6-macos-arm64.zip`)
 
 ```text
 README-INSTALL.txt              # Инструкция прямо рядом с папкой addons/ (в архиве)
@@ -24,13 +24,13 @@ addons/zonetactics/             # Единственная папка аддон
 ├── Start-ZT-Debug-Mac.command  # CLI-пускач со спавнером (-dbg, клавиша S в главном меню)
 ├── fsgame_zt.ltx               # Справочный шаблон оверлея для fsgame.ltx
 ├── README-INSTALL.txt          # Краткая инструкция установки (RU/EN)
-├── PATCH-NOTES.md              # Подробное описание и патч-ноут 1.0.5
+├── PATCH-NOTES.md              # Подробное описание и патч-ноут 1.0.6
 ├── DEVELOPER-GUIDE.md          # Эта техническая документация
 ├── CHANGELOG.md                # История версий (SemVer)
 ├── LICENSE                     # MIT + атрибуции + дисклеймер GSC
 ├── THIRD-PARTY-LICENSES.txt    # Лицензии OpenXRay, launcher-gw и библиотек
 ├── bin/                        # xr_3da (macOS ARM64)
-├── gamedata/                   # 206 файлов скриптов и конфигов аддона
+├── gamedata/                   # 215 файлов скриптов и конфигов аддона
 └── macos-overlays/gamedata/    # 13 GL-шейдеров, шрифтов и кейс-фиксов текстур
 ```
 
@@ -92,6 +92,11 @@ addons/zonetactics/             # Единственная папка аддон
 - **`x_ray.cpp` (1.0.2):** в `CApplication::Run()` после `while (!SDL_QuitRequested())` перед `Device.Shutdown()` добавлено штатное закрытие `g_pGameLevel` (`WaitForFrameTasks`, `net_Stop`, `DestroyLevel`, `Disconnect`) и остановка физического рабочего потока `CPHWorld` при прямом `SDL_QUIT` (`Cmd+Q` / Dock Quit / завершение ОС).
 - **`FDemoRecord.cpp/.h`, `EngineThreading.cpp`, `IGame_Level.cpp`, `Render.h`:** команда `demo_set_cam_lookat`, стабильность цикла кадра и потоков.
 
+### 3.5.1. `src/xrSound/`: звук вслед за устройством вывода (только macOS)
+- **`OpenALOutputFollower.{h,cpp}` (новые):** устройство OpenAL Soft привязано к тому устройству CoreAudio, на котором его открыли, поэтому после подключения наушников игра до перезапуска играла в динамики. Класс подписан на смену системного вывода (`ALC_SOFT_system_events`) и в своём потоке переоткрывает вывод (`ALC_SOFT_reopen_device`). Источники, буферы и контекст при этом сохраняются.
+- **`snd_device`:** по умолчанию `snd_system_default` («Как в системе»). Выбранное игроком устройство пишется в `user.ltx` как `snd_device pinned:<имя>`; пока оно отключено, звук идёт в системный вывод. Имя без `pinned:` записали старые сборки сами, без выбора игрока, поэтому оно читается как «Как в системе».
+- Код под `#if defined(XR_PLATFORM_APPLE)`, на Windows поведение прежнее. Название пункта меню лежит в `configs/text/{rus,eng}/st_zt_macos_sound.xml` (`macos-overlays`).
+
 ### 3.6. `src/xrGame/` (96 файлов, `+2905 / -540`)
 
 Разделено по подсистемам:
@@ -99,9 +104,12 @@ addons/zonetactics/             # Единственная папка аддон
 1. **Движение, многоэтажки и обход препятствий:**
    - **`movement_manager_physic.cpp` (`+599 / -125`):** ключевой фикс многоэтажных локаций — `ground_snap()` вычисляет высоту AI-пола по плоскости текущей ячейки или **связанной соседней ячейки**, а не через `CLevelGraph::vertex()` по высоте (который возвращал нижний этаж, если плоскость соседа была на миллиметр выше, и проваливал NPC сквозь перекрытие).
    - **`movement_manager_level.cpp` (`+85 / -1`), `movement_manager.{h,cpp}`, `detail_path_manager_smooth.cpp`, `stalker_movement_manager_*`, `static_obstacles_avoider.cpp`, `doors_actor.cpp`, `ClimableObject.cpp`, `PHMovementControl.cpp`:** улучшено сглаживание пути, проход через двери и лестницы, анти-застревание и обработка препятствий.
+   - **`ClimableObject.cpp`, `ObjectContactCallback`:** невидимая коробка лестницы больше не держит NPC и мутантов, она нужна только для лазания игрока. Путь NPC идёт сквозь неё, и когда рядом кто-то был, боец застревал у низа или у верхнего края вертикальной лестницы (Предбанник, `pre_baza2`). Проверка: `macos-native/tests/engine/test_ladder_box.py`.
+   - **`CMovementManager::held_at_travel_point`:** боец, которого столкновения держат точно под точкой маршрута или над ней, через 0,25 с идёт к следующей. Точки лежат на плоскостях AI-сетки, до 0,65 м от настоящей ступени, и рядом с соседом боец не мог до них дотянуться и замирал на лестнице. На вертикальные лестницы и на движение без соседей не действует. Проверка: `macos-native/tests/engine/test_stair_points.py`.
 
 2. **Бой, стрельба, память, зрение и оружие:**
    - **`ai/stalker/ai_stalker_fire.cpp` (`+111 / -31`):**
+     - `disp_pistol_k` (`m_stalker.ltx`, 0.7): множитель собственного разброса NPC, пока в руках пистолет; без ключа 1;
      - бонус точности за установленный оптический прицел (раньше точность NPC зависела только от ранга и позы);
      - простреливаемые материалы (камыш, кусты, сетка, вода, `fake`) не блокируют лучи `m_can_kill_member` / `m_can_kill_enemy` / `pick_distance`;
      - кэш `npc_ff_pick_cache_ms = 35` мс для проверок дружественного огня.
@@ -135,6 +143,14 @@ addons/zonetactics/             # Единственная папка аддон
 ### 3.8. `src/Layers/` (14 файлов, `+366 / -8`)
 - **`xrRenderGL/glHW.cpp`, `glUploadContext.{cpp,hpp}`, `glState.cpp`, `glBufferUtils.cpp`, `glTexture.cpp`, `xrRender/ShaderResourceTraits.h`, `dxImGuiRender.cpp`, `xrRender_R2/*`:** совместимость OpenGL-рендера на macOS / Apple Silicon и правки работы с ресурсами/ImGui.
 
+### 3.8.1. Скорость загрузки уровней (только macOS)
+- **Оптимизация компилятора:** у `ReleaseMasterGold` в CMake нет своих флагов, поэтому движок для Mac собирался без оптимизации (`-O0`). Флаги `-O2 -DNDEBUG -fno-strict-aliasing -fno-delete-null-pointer-checks` теперь передают `Build-Mac.command` и `build-zt.yml`. Последний нужен из-за проверок `if (this)`.
+- **`xrRender/ModelPool.cpp`:** внешний SSD по USB (от 400 МБ/с) больше не считается медленным диском, хотя первый блок при 11 потоках приходит позже 4 мс.
+- **`xrRender/ResourceManager.cpp`:** на быстром диске текстуры заранее читают 6 потоков, на медленном один, как раньше.
+- **`xrScriptEngine/script_engine.cpp`:** JIT в LuaJIT выключен на macOS ARM64. Он ни разу не получал память рядом с кодом виртуальной машины и только тратил время на повторные попытки. **Не включать:** с выделенной памятью эта версия LuaJIT роняла игру в первом же бою.
+- Всё под `#if defined(XR_PLATFORM_APPLE)`: на Windows порог диска, число потоков чтения и JIT прежние.
+- **Осторожно с `VERIFY`:** в релизной сборке он пустой, и код внутри него не выполняется. При `-O0` это могло быть незаметно. Так пропали иконки оружия в инвентаре: размер в клетках читался внутри `VERIFY` (`xrGame/weapon_inv_icon.cpp`), а поиск текстур интерфейса по имени возвращал мусор (`xrUICore/XML/UITextureMaster.cpp`). Исправлено для всех платформ.
+
 ### 3.9. Инфраструктура сборки и запуска (`.github/workflows/`)
 - **`GWD Launcher Mac.app` (`launcher-src`):** нативная установка `.zip` по SHA-256 в `addons/zonetactics/`, переключатель «Вкл / Выкл», проброс `-dbg` для спавнера.
 - **`Start-ZT-Mac.command` / `Start-ZT-Debug-Mac.command`:** резервный CLI-пускач и отдельный пускач со спавнером (`-dbg`).
@@ -149,6 +165,7 @@ addons/zonetactics/             # Единственная папка аддон
 | Скрипт | Размер | Назначение | Конфиг | Зависимость от C++ |
 | --- | ---: | --- | --- | --- |
 | `gw_squad_combat.script` | ~1.15 МБ | Ядро отрядного боя, ролей, оповещения, оценки позиций и схемы `squad_combat` | `ai_tweaks/gw_squad_combat.ltx` | Высокая (`ray_pick_*`, `smart_cover_entered`, `head_target_orientation`, `is_sheer_*`) |
+| `gw_companion_alert.script` | ~6 КБ | Оповещение нанятых напарников об обстреле игрока и визуальном контакте, реакция на звук в `axr_beh` | `alert_enabled`, `reveal_attacker_on_hit`, `hit_reveal_radius`, `alert_squad_radius` в `gw_squad_combat.ltx` | Использует проверку линии огня из `gw_squad_combat` |
 | `gw_squad_tactics.script` | ~108 КБ | Общие решения: подтверждённый огонь, давление, цели, фланги, огневые рубежи | `ai_tweaks/gw_squad_combat.ltx` | Высокая |
 | `gw_smart_cover.script` | ~90 КБ | Создание/ведение временных `gw_tactical_smart_cover` укрытий | `ai_tweaks/gw_smart_cover_models.ltx` | Высокая (`can_save()`, `smart_cover_entered`, `smart_cover_animation_selector.cpp`) |
 | `gw_smart_cover_profiles.script` | ~6 КБ | Боевые позы и локальные координаты для временных укрытий | — | Средняя |
@@ -163,7 +180,7 @@ addons/zonetactics/             # Единственная папка аддон
 | `gw_ai_medkits.script` | ~8 КБ | Скриптовая выдача аптечек NPC + удаление неиспользованных при смерти | `ai_tweaks/gw_squad_combat.ltx` | Нет (чистый Lua) |
 | `gw_lair_trace.script` | ~3 КБ | Диагностический лог гарнизонов у логов мутантов (не меняет состояние) | — | Нет |
 | `gw_squad_roster.script` | ~1.6 КБ | Подсчёт живого состава отряда для ПДА | — | Нет |
-| `gw_zt_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.5"`, `LABEL = "Zone Tactics 1.0.5"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.5` / `Zone Tactics 1.0.5`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
+| `gw_zt_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.6"`, `LABEL = "Zone Tactics 1.0.6"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.6` / `Zone Tactics 1.0.6`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
 
 ### 4.2. Изменённые ванильные скрипты (по группам)
 - **Боевые схемы и поведение:** `ai_stalker.script`, `rx_ff.script`, `xr_combat*.script`, `xr_cover.script`, `xr_danger.script`, `xr_eat_medkit.script`, `xr_help_wounded.script`, `xr_wounded.script`, `xrs_facer.script`, `xrs_kill_wounded.script`, `axr_fight_from_cover.script`, `axr_stalker_panic.script`, `post_combat_idle.script`, `xr_camper.script`, `xr_corpse_detection.script`, `xr_gather_items.script`.
@@ -172,7 +189,7 @@ addons/zonetactics/             # Единственная папка аддон
 - **Служебные правки совместимости:**
   - `_g.script` — добавлен POSIX-only guard для `package.path`; строка `VERSION = "DEV"` сохранена для парсинга лаунчером.
   - `gm_armament.script` — удалено принудительное переоснащение «Чистого Неба» (`csky_pending` / `check_csky_primary`), оставлены защиты `config_file_exists` и `ini:section_exist`.
-  - `ui_main_menu.script` — добавлена отдельная янтарная строка `Тактика Зоны 1.0.5` / `Zone Tactics 1.0.5` над версией игры.
+  - `ui_main_menu.script` — добавлена отдельная янтарная строка `Тактика Зоны 1.0.6` / `Zone Tactics 1.0.6` над версией игры.
   - `xr_motivator.script`, `bind_stalker_ext.script`, `bind_monster.script`, `bind_campfire.script` — подключение коллбэков систем аддона.
   - Удалены незарегистрированные обращения `clsid.wpn_auto_shotgun` / `clsid.wpn_fort_s` (`gw_squad_tactics.script`, `gw_squad_combat.script`, `post_combat_idle.script`, `state_mgr_weapon.script`, `xr_reach_task.script`); устранена гонка `new_game()` с `smart_alife_task` (`sim_squad.script`, `smart_terrain.script`).
 
@@ -228,6 +245,7 @@ addons/zonetactics/             # Единственная папка аддон
 - `tests/test_gw_ai_medkits.lua` — 13 LuaJIT-тестов выдачи/дедупликации аптечек, совместимости с кастомным `armament`, очистки `gm_armament.script` и сохранения ванильного лута при смерти.
 
 В рабочем репозитории (`macos-native/`):
+- `tests/run_all.py` — запускает все 128 Lua-тестов, каждый с нужными аргументами: `python3 macos-native/tests/run_all.py` (часть имени теста после команды оставляет только подходящие). Нужен `luajit`. Из репозитория аддона он сам подкладывает файлы игры из соседней папки `Global-War-Mac`, другую папку задаёт `--game`.
 - `native-qa/scenarios.json` — **36 живых боевых сценариев** в реальном движке `xr_3da` (лес, склады, многоэтажки, винтовые лестницы, ворота, `SmartCover`, save/load в бою, online↔offline).
 - `tests/gw_squad_combat/` — **38 симуляций `sim_*.lua`**, **4 бенчмарка `bench_*.lua`**, **63 юнит-теста `test_*.lua`**.
 - `tests/pda_alife_simulation/` — 2 A-Life симуляции кампании (`sim_pda_campaign.lua`, `sim_campaign_balance_matrix.lua`).

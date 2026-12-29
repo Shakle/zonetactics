@@ -1,4 +1,4 @@
-# Global War — Тактика Зоны (Zone Tactics) 1.0.5 — Документация для разработчиков и моддеров (Windows x64)
+# Global War — Тактика Зоны (Zone Tactics) 1.0.6 — Документация для разработчиков и моддеров (Windows x64)
 
 Техническая карта аддона: архитектура, где что лежит, какой код движка и скриптов менялся, зачем и почему, а также как безопасно перенести отдельные наработки в другие моды на базе OpenXRay / Global War / Call of Chernobyl.
 
@@ -10,10 +10,10 @@
 
 | Слой | Расположение при разработке | Назначение |
 | --- | --- | --- |
-| Аддон (данные и релизный упаковщик) | `gw-zt-addon/` (репозиторий аддона) | Чистая дельта `gamedata/` (206 файлов), метаданные `addon.json`, тесты, шаблоны запуска, документация |
+| Аддон (данные и релизный упаковщик) | `gw-zt-addon/` (репозиторий аддона) | Чистая дельта `gamedata/` (215 файлов), метаданные `addon.json`, тесты, шаблоны запуска, документация |
 | Движок (C++ форк `ChugunovRoman/xray-16`) | `engine-src/` | Overlay VFS, AI/физика/навигация/SmartCover/UI/рендер-правки (145 файлов, `+5150 / -778` строк), `Start-ZT.cpp/.rc`, CI/локальные скрипты сборки |
 
-### Структура готового релизного архива (`GW-ZT-1.0.5-win64.zip`)
+### Структура готового релизного архива (`GW-ZT-1.0.6-win64.zip`)
 
 ```text
 README-INSTALL.txt              # Инструкция прямо рядом с папкой addons/ (в архиве)
@@ -24,13 +24,13 @@ addons/zonetactics/             # Единственная папка аддон
 ├── Start-ZT-Debug.bat          # Пускач со спавнером (-dbg, клавиша S в главном меню)
 ├── fsgame_zt.ltx               # Справочный шаблон оверлея для fsgame.ltx
 ├── README-INSTALL.txt          # Краткая инструкция установки (RU/EN)
-├── PATCH-NOTES.md              # Подробное описание и патч-ноут 1.0.5
+├── PATCH-NOTES.md              # Подробное описание и патч-ноут 1.0.6
 ├── DEVELOPER-GUIDE.md          # Эта техническая документация
 ├── CHANGELOG.md                # История версий (SemVer)
 ├── LICENSE                     # MIT + атрибуции + дисклеймер GSC
 ├── THIRD-PARTY-LICENSES.txt    # Лицензии OpenXRay и библиотек
 ├── bin/                        # xrEngine.exe + динамические библиотеки (Release | x64, shared DLL)
-└── gamedata/                   # 206 файлов скриптов и конфигов аддона
+└── gamedata/                   # 215 файлов скриптов и конфигов аддона
 ```
 
 ---
@@ -97,9 +97,12 @@ addons/zonetactics/             # Единственная папка аддон
 1. **Движение, многоэтажки и обход препятствий:**
    - **`movement_manager_physic.cpp` (`+599 / -125`):** ключевой фикс многоэтажных локаций — `ground_snap()` вычисляет высоту AI-пола по плоскости текущей ячейки или **связанной соседней ячейки**, а не через `CLevelGraph::vertex()` по высоте (который возвращал нижний этаж, если плоскость соседа была на миллиметр выше, и проваливал NPC сквозь перекрытие).
    - **`movement_manager_level.cpp` (`+85 / -1`), `movement_manager.{h,cpp}`, `detail_path_manager_smooth.cpp`, `stalker_movement_manager_*`, `static_obstacles_avoider.cpp`, `doors_actor.cpp`, `ClimableObject.cpp`, `PHMovementControl.cpp`:** улучшено сглаживание пути, проход через двери и лестницы, анти-застревание и обработка препятствий.
+   - **`ClimableObject.cpp`, `ObjectContactCallback`:** невидимая коробка лестницы больше не держит NPC и мутантов, она нужна только для лазания игрока. Путь NPC идёт сквозь неё, и когда рядом кто-то был, боец застревал у низа или у верхнего края вертикальной лестницы (Предбанник, `pre_baza2`). Проверка: `macos-native/tests/engine/test_ladder_box.py`.
+   - **`CMovementManager::held_at_travel_point`:** боец, которого столкновения держат точно под точкой маршрута или над ней, через 0,25 с идёт к следующей. Точки лежат на плоскостях AI-сетки, до 0,65 м от настоящей ступени, и рядом с соседом боец не мог до них дотянуться и замирал на лестнице. На вертикальные лестницы и на движение без соседей не действует. Проверка: `macos-native/tests/engine/test_stair_points.py`.
 
 2. **Бой, стрельба, память, зрение и оружие:**
    - **`ai/stalker/ai_stalker_fire.cpp` (`+111 / -31`):**
+     - `disp_pistol_k` (`m_stalker.ltx`, 0.7): множитель собственного разброса NPC, пока в руках пистолет; без ключа 1;
      - бонус точности за установленный оптический прицел (раньше точность NPC зависела только от ранга и позы);
      - простреливаемые материалы (камыш, кусты, сетка, вода, `fake`) не блокируют лучи `m_can_kill_member` / `m_can_kill_enemy` / `pick_distance`;
      - кэш `npc_ff_pick_cache_ms = 35` мс для проверок дружественного огня.
@@ -168,7 +171,7 @@ addons/zonetactics/             # Единственная папка аддон
 | `gw_ai_medkits.script` | ~8 КБ | Скриптовая выдача аптечек NPC + удаление неиспользованных при смерти | `ai_tweaks/gw_squad_combat.ltx` | Нет (чистый Lua) |
 | `gw_lair_trace.script` | ~3 КБ | Диагностический лог гарнизонов у логов мутантов (не меняет состояние) | — | Нет |
 | `gw_squad_roster.script` | ~1.6 КБ | Подсчёт живого состава отряда для ПДА | — | Нет |
-| `gw_zt_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.5"`, `LABEL = "Zone Tactics 1.0.5"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.5` / `Zone Tactics 1.0.5`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
+| `gw_zt_version.script` | <1 КБ | Экспортирует `NAME = "Zone Tactics"`, `VERSION = "1.0.6"`, `LABEL = "Zone Tactics 1.0.6"` и `get_menu_label()` (локализованная подпись `Тактика Зоны 1.0.6` / `Zone Tactics 1.0.6`) | `text/{rus,eng}/st_gw_squad_reports.xml` | Нет |
 
 ### 4.2. Изменённые ванильные скрипты (по группам)
 - **Боевые схемы и поведение:** `ai_stalker.script`, `rx_ff.script`, `xr_combat*.script`, `xr_cover.script`, `xr_danger.script`, `xr_eat_medkit.script`, `xr_help_wounded.script`, `xr_wounded.script`, `xrs_facer.script`, `xrs_kill_wounded.script`, `axr_fight_from_cover.script`, `axr_stalker_panic.script`, `post_combat_idle.script`, `xr_camper.script`, `xr_corpse_detection.script`, `xr_gather_items.script`.
@@ -177,7 +180,7 @@ addons/zonetactics/             # Единственная папка аддон
 - **Служебные правки совместимости:**
   - `_g.script` — строка `VERSION = "DEV"` сохранена для парсинга официальным лаунчером.
   - `gm_armament.script` — удалено принудительное переоснащение «Чистого Неба» (`csky_pending` / `check_csky_primary`), оставлены защиты `config_file_exists` и `ini:section_exist`.
-  - `ui_main_menu.script` — добавлена отдельная янтарная строка `Тактика Зоны 1.0.5` / `Zone Tactics 1.0.5` над версией игры.
+  - `ui_main_menu.script` — добавлена отдельная янтарная строка `Тактика Зоны 1.0.6` / `Zone Tactics 1.0.6` над версией игры.
   - `xr_motivator.script`, `bind_stalker_ext.script`, `bind_monster.script`, `bind_campfire.script` — подключение коллбэков систем аддона.
   - Совместимость со строгим Luabind (`Release | x64`): удалены незарегистрированные обращения `clsid.wpn_auto_shotgun` / `clsid.wpn_fort_s` (`gw_squad_tactics.script`, `gw_squad_combat.script`, `post_combat_idle.script`, `state_mgr_weapon.script`, `xr_reach_task.script`); устранена гонка `new_game()` с `smart_alife_task` (`sim_squad.script`, `smart_terrain.script`).
 
@@ -231,6 +234,7 @@ addons/zonetactics/             # Единственная папка аддон
 - `tools/build_release.py` — прогон префлайта (`audit_delta --strict`, `luajit -bl` по 122 скриптам, 13 юнит-тестов `tests/test_gw_ai_medkits.lua`) и упаковка релизного `.zip` + `addon.json` (`files_sha256`) + `SHA256SUMS.txt`.
 - `tools/build_win64_local.ps1` и `tools/BUILD-WIN64.md` — локальная сборка Windows x64 (Git + VS 2022 Build Tools).
 - `tests/test_gw_ai_medkits.lua` — 13 LuaJIT-тестов выдачи/дедупликации аптечек, совместимости с кастомным `armament`, очистки `gm_armament.script` и сохранения ванильного лута при смерти.
+- `tests/run_all.py` — запускает все 128 Lua-тестов, каждый с нужными аргументами: `python3 macos-native/tests/run_all.py` (часть имени теста после команды оставляет только подходящие). Нужен `luajit`. Из репозитория аддона он сам подкладывает файлы игры из соседней папки `Global-War-Mac`, другую папку задаёт `--game`.
 
 Наборы автотестов и симуляций (`tests/` в рабочем окружении разработки):
 - `qa/scenarios.json` — **36 живых боевых сценариев** в реальном движке `xrEngine.exe` (лес, склады, многоэтажки, винтовые лестницы, ворота, `SmartCover`, save/load в бою, online↔offline).

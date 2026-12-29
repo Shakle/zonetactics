@@ -5,7 +5,7 @@
 <h1 align="center">Global War — Тактика Зоны (Zone Tactics)</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.5--patch1-amber" alt="Version">
+  <img src="https://img.shields.io/badge/version-1.0.6-amber" alt="Version">
   <img src="https://img.shields.io/badge/Global%20War-0.5.5%20%2B%20patch5-blue" alt="Global War">
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20ARM64-lightgrey" alt="Platforms">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
@@ -25,7 +25,7 @@
 
 | Папка | Назначение |
 | --- | --- |
-| `gamedata/` | Чистая дельта скриптов и конфигов аддона (206 файлов) |
+| `gamedata/` | Чистая дельта скриптов и конфигов аддона (215 файлов) |
 | `macos-overlays/` | Шейдеры, шрифты и фиксы регистра для macOS |
 | `engine/` | Патч, оверлей и метаданные форка `ChugunovRoman/xray-16` (`dc4d8a9`) |
 | `launcher/` | Патч, оверлей и метаданные Tauri-лаунчера `ChugunovRoman/launcher-gw` (`cc3bbf9`) |
@@ -65,9 +65,7 @@ python tools\workspace_sync.py restore --engine-only --engine-dir C:\gw-build\en
 - **macOS движок и лаунчер:** флаги CMake см. в [`engine/overlay/.github/workflows/build-zt.yml`](engine/overlay/.github/workflows/build-zt.yml); сборка лаунчера — `bash "<game-root>/Build-Launcher-Mac.command"`.
 - **Тесты и аудит:**
   ```bash
-  luajit tests/test_gw_ai_medkits.lua gamedata/scripts
-  luajit tests/test_gw_offline_garrison.lua gamedata/scripts
-  luajit tests/test_post_combat_idle.lua gamedata/scripts
+  python3 macos-native/tests/run_all.py --game "/path/to/Global-War-Mac"
   python3 tools/audit_delta.py --verify . --strict
   ```
 - **Упаковка релизного архива:** `python3 tools/build_release.py --macos-bin <xr_3da> --win-bin-dir <win64-bin>`.
