@@ -418,6 +418,7 @@ function action_beh:beh_cover()
 end
 
 function action_beh:beh_wait()
+  if self.st.escort_watch and gw_companion_alert.watch(self, true) then return end
   local new_state = self.st.wait_animation
   local state = state_mgr.get_state(self.object)
 
@@ -493,6 +494,7 @@ function position_node:select_best_vertex_id(object, dir, lvid, distance)
 end
 
 function action_beh:beh_move()
+  if self.st.escort_watch and gw_companion_alert.watch(self, false) then return end
   if not (self.st.desired_target.level_vertex_id) then
     return
   end
