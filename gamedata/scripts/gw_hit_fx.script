@@ -1,0 +1,1285 @@
+--[[
+	Эффекты попаданий по NPC и мутантам: кровь, брызги, хедшоты, искры от брони/шлемов,
+	пыль ткани, кровотечение раненых и свежих трупов, 3D-звуки удара и рикошета.
+	По игроку эффекты принципиально не применяются.
+	Настройки: configs\ai_tweaks\gw_hit_fx.ltx
+--]]
+
+local HIT_TYPE = {
+  BURN = 0,
+  SHOCK = 1,
+  CHEMICAL_BURN = 2,
+  RADIATION = 3,
+  TELEPATIC = 4,
+  WOUND = 5,
+  FIRE_WOUND = 6,
+  STRIKE = 7,
+  EXPLOSION = 8,
+  WOUND_2 = 9,
+  LIGHT_BURN = 10,
+  PHYSIC_STRIKE = 11
+}
+
+local DEFAULTS = {
+  enabled = true,
+  enable_skeleton_wallmarks = true,
+  wallmark_ttl = 90,
+  max_distance = 75,
+  max_active_particles = 48,
+  per_npc_cooldown_ms = 40,
+  per_npc_sound_cooldown_ms = 75,
+  global_sound_window_ms = 100,
+  global_sound_max_in_window = 4,
+  blood_enabled = true,
+  sparks_enabled = true,
+  cloth_dust_enabled = true,
+  wounded_bleed_enabled = true,
+  corpse_bleed_enabled = true,
+  death_burst_enabled = true,
+  sounds_enabled = true,
+  sound_volume = 0.85,
+  wounded_bleed_interval_ms = 1100,
+  corpse_bleed_duration_ms = 4500,
+  corpse_bleed_interval_ms = 1100,
+  max_bleeding_entities = 6,
+  debug = false
+}
+
+local cfg = {}
+for k, v in pairs(DEFAULTS) do
+  cfg[k] = v
+end
+
+local PARTICLES = {
+  blood_entry = "hit_fx\\hit_knife_flesh_00",
+  blood_drops = "hit_fx\\effects\\hit_blood_drops",
+  blood_drops_fine = "hit_fx\\effects\\hit_flesh_blood_drops",
+  blood_exit_drops = "hit_fx\\effects\\hit_blood_drops_out",
+  blood_exit_spray = "anomaly2\\effects\\body_tear_blood_04",
+  blood_heavy_spray = "anomaly2\\gravity_damage_02_blood2",
+  blood_overkill_burst = "anomaly2\\effects\\body_tear_blood_00",
+  blood_overkill_mist = "anomaly2\\effects\\body_tear_blood_05",
+  headshot = "hit_fx\\hit_flesh_headshot",
+  sparks_heavy_1 = "hit_fx\\hit_metal_00",
+  sparks_heavy_2 = "hit_fx\\hit_metal_02",
+  sparks_glow = "hit_fx\\effects\\hit_sparks_glow",
+  sparks_fine_1 = "hit_fx\\effects\\hit_sparks_01",
+  sparks_fine_2 = "hit_fx\\effects\\hit_sparks_02",
+  sparks_flash = "hit_fx\\effects\\hit_sparks_03",
+  cloth = "hit_fx\\hit_cloth_01",
+  dust = "hit_fx\\hit_human_dust"
+}
+
+local SOUNDS = {
+  flesh = {
+    "material\\bullet\\collide\\bullet_hit_1",
+    "material\\bullet\\collide\\bullet_hit_2",
+    "material\\bullet\\collide\\bullet_hit_3",
+    "material\\bullet\\collide\\bullet_hit_4",
+    "actor\\bullet_hit_1",
+    "actor\\bullet_hit_2",
+    "actor\\bullet_hit_3",
+    "actor\\bullet_hit_4"
+  },
+  headshot = {
+    "monsters\\flesh\\flesh_attack_hit_0",
+    "monsters\\flesh\\flesh_attack_hit_1"
+  },
+  metal = {
+    "material\\bullet\\collide\\metall01gr",
+    "material\\bullet\\collide\\metall02gr",
+    "material\\bullet\\collide\\metall03gr",
+    "material\\bullet\\collide\\metall04gr",
+    "material\\bullet\\collide\\metall05gr"
+  },
+  ricochet = {
+    "material\\metal\\shoot\\e_bullet_mric1",
+    "material\\metal\\shoot\\e_bullet_mric2",
+    "material\\metal\\shoot\\e_bullet_mric3"
+  }
+}
+
+local STALKER_BONES = {
+  {name = "bip01_head", zone = "head"},
+  {name = "eyelid_1", zone = "head"},
+  {name = "eye_left", zone = "head"},
+  {name = "eye_right", zone = "head"},
+  {name = "jaw_1", zone = "head"},
+  {name = "bip01_neck", zone = "head"},
+  {name = "bip01_spine2", zone = "torso"},
+  {name = "bip01_spine1", zone = "torso"},
+  {name = "bip01_spine", zone = "torso"},
+  {name = "bip01_pelvis", zone = "torso"},
+  {name = "bip01_l_clavicle", zone = "torso"},
+  {name = "bip01_r_clavicle", zone = "torso"},
+  {name = "bip01_l_upperarm", zone = "limb"},
+  {name = "bip01_r_upperarm", zone = "limb"},
+  {name = "bip01_l_forearm", zone = "limb"},
+  {name = "bip01_r_forearm", zone = "limb"},
+  {name = "bip01_l_hand", zone = "limb"},
+  {name = "bip01_r_hand", zone = "limb"},
+  {name = "bip01_l_thigh", zone = "limb"},
+  {name = "bip01_r_thigh", zone = "limb"},
+  {name = "bip01_l_calf", zone = "limb"},
+  {name = "bip01_r_calf", zone = "limb"},
+  {name = "bip01_l_foot", zone = "limb"},
+  {name = "bip01_r_foot", zone = "limb"},
+  {name = "bip01_l_toe0", zone = "limb"},
+  {name = "bip01_r_toe0", zone = "limb"}
+}
+
+local SHOTGUN_PATTERNS = {
+  "bm16", "toz", "spas", "wincheaster", "protecta", "saiga", "vepr",
+  "mp153", "mp133", "mossberg", "remington870", "shotgun", "ks23",
+  "12x", "23x", "buck", "zhekan", "dart"
+}
+
+local HEAVY_WEAPON_PATTERNS = {
+  "svd", "svu", "vintorez", "ksvk", "barrett", "lapua", "rem700",
+  "remington700", "gauss", "pkp", "pkm", "m60", "rpd", "sr25",
+  "fal", "g3", "kar98"
+}
+
+local active_particles = {}
+local pending_hit = {}
+local last_hit_meta = {}
+local last_hit_fx_at = {}
+local last_sound_at = {}
+local last_death_burst_at = {}
+local wounded_bleed = {}
+local bleeding_corpses = {}
+local sound_timestamps = {}
+local snd_cache = {}
+local bone_cache = {}
+local armor_cache = {}
+local weapon_cache = {}
+local next_bleed_update_at = 0
+local hooks_registered = false
+local bus_subscriptions = {}
+
+local function log(fmt, ...)
+  if cfg.debug and type(printf) == "function" then
+    printf("[gw_hit_fx] " .. fmt, ...)
+  end
+end
+
+local function ini_bool(ini, section, key, def)
+  if type(ini.r_bool_ex) == "function" then
+    local val = ini:r_bool_ex(section, key, def)
+    if val ~= nil then
+      return val == true
+    end
+    return def
+  end
+  if type(ini.section_exist) == "function" and ini:section_exist(section) and ini:line_exist(section, key) then
+    return ini:r_bool(section, key) == true
+  end
+  return def
+end
+
+local function ini_float(ini, section, key, def)
+  if type(ini.r_float_ex) == "function" then
+    local val = ini:r_float_ex(section, key)
+    if type(val) == "number" then
+      return val
+    end
+    return def
+  end
+  if type(ini.section_exist) == "function" and ini:section_exist(section) and ini:line_exist(section, key) then
+    local val = ini:r_float(section, key)
+    if type(val) == "number" then
+      return val
+    end
+  end
+  return def
+end
+
+local function load_ini_config()
+  if ini_file == nil then
+    return
+  end
+  local ok, ini = pcall(ini_file, "ai_tweaks\\gw_hit_fx.ltx")
+  if not ok or not ini then
+    return
+  end
+  cfg.enabled = ini_bool(ini, "settings", "enabled", DEFAULTS.enabled)
+  cfg.enable_skeleton_wallmarks = ini_bool(ini, "settings", "enable_skeleton_wallmarks", DEFAULTS.enable_skeleton_wallmarks)
+  cfg.wallmark_ttl = ini_float(ini, "settings", "wallmark_ttl", DEFAULTS.wallmark_ttl)
+  cfg.max_distance = ini_float(ini, "settings", "max_distance", DEFAULTS.max_distance)
+  cfg.max_active_particles = math.max(1, math.floor(ini_float(ini, "settings", "max_active_particles", DEFAULTS.max_active_particles)))
+  cfg.per_npc_cooldown_ms = math.max(0, ini_float(ini, "settings", "per_npc_cooldown_ms", DEFAULTS.per_npc_cooldown_ms))
+  cfg.per_npc_sound_cooldown_ms = math.max(0, ini_float(ini, "settings", "per_npc_sound_cooldown_ms", DEFAULTS.per_npc_sound_cooldown_ms))
+  cfg.global_sound_window_ms = math.max(1, ini_float(ini, "settings", "global_sound_window_ms", DEFAULTS.global_sound_window_ms))
+  cfg.global_sound_max_in_window = math.max(0, math.floor(ini_float(ini, "settings", "global_sound_max_in_window", DEFAULTS.global_sound_max_in_window)))
+  cfg.blood_enabled = ini_bool(ini, "settings", "blood_enabled", DEFAULTS.blood_enabled)
+  cfg.sparks_enabled = ini_bool(ini, "settings", "sparks_enabled", DEFAULTS.sparks_enabled)
+  cfg.cloth_dust_enabled = ini_bool(ini, "settings", "cloth_dust_enabled", DEFAULTS.cloth_dust_enabled)
+  cfg.wounded_bleed_enabled = ini_bool(ini, "settings", "wounded_bleed_enabled", DEFAULTS.wounded_bleed_enabled)
+  cfg.corpse_bleed_enabled = ini_bool(ini, "settings", "corpse_bleed_enabled", DEFAULTS.corpse_bleed_enabled)
+  cfg.death_burst_enabled = ini_bool(ini, "settings", "death_burst_enabled", DEFAULTS.death_burst_enabled)
+  cfg.sounds_enabled = ini_bool(ini, "settings", "sounds_enabled", DEFAULTS.sounds_enabled)
+  cfg.sound_volume = ini_float(ini, "settings", "sound_volume", DEFAULTS.sound_volume)
+  cfg.wounded_bleed_interval_ms = math.max(150, ini_float(ini, "settings", "wounded_bleed_interval_ms", DEFAULTS.wounded_bleed_interval_ms))
+  cfg.corpse_bleed_duration_ms = math.max(0, ini_float(ini, "settings", "corpse_bleed_duration_ms", DEFAULTS.corpse_bleed_duration_ms))
+  cfg.corpse_bleed_interval_ms = math.max(150, ini_float(ini, "settings", "corpse_bleed_interval_ms", DEFAULTS.corpse_bleed_interval_ms))
+  cfg.max_bleeding_entities = math.max(0, math.floor(ini_float(ini, "settings", "max_bleeding_entities", DEFAULTS.max_bleeding_entities)))
+  cfg.debug = ini_bool(ini, "settings", "debug", DEFAULTS.debug)
+end
+
+function configure(opts)
+  if type(opts) ~= "table" then
+    return
+  end
+  for k, _ in pairs(DEFAULTS) do
+    if opts[k] ~= nil then
+      cfg[k] = opts[k]
+    end
+  end
+end
+
+local function stop_particle_safe(p)
+  if not p then
+    return
+  end
+  if type(p.stop_deffered) == "function" then
+    pcall(p.stop_deffered, p)
+  elseif type(p.stop) == "function" then
+    pcall(p.stop, p)
+  end
+end
+
+function cleanup_all()
+  for i = 1, #active_particles do
+    stop_particle_safe(active_particles[i].p)
+  end
+  active_particles = {}
+  pending_hit = {}
+  last_hit_meta = {}
+  last_hit_fx_at = {}
+  last_sound_at = {}
+  last_death_burst_at = {}
+  wounded_bleed = {}
+  bleeding_corpses = {}
+  sound_timestamps = {}
+  snd_cache = {}
+  bone_cache = {}
+  next_bleed_update_at = 0
+  if _test then
+    _test.active_particles = active_particles
+    _test.pending_hit = pending_hit
+    _test.wounded_bleed = wounded_bleed
+    _test.bleeding_corpses = bleeding_corpses
+  end
+end
+
+function reset()
+  cleanup_all()
+  armor_cache = {}
+  weapon_cache = {}
+  for k, v in pairs(DEFAULTS) do
+    cfg[k] = v
+  end
+end
+
+local function is_valid_target(obj)
+  if not obj or type(obj.id) ~= "function" then
+    return false
+  end
+  local id = obj:id()
+  if not id or id == 0 then
+    return false
+  end
+  if db and db.actor and type(db.actor.id) == "function" and id == db.actor:id() then
+    return false
+  end
+  return true
+end
+
+local function get_camera_pos()
+  if type(device) == "function" then
+    local dev = device()
+    if dev and dev.cam_pos then
+      return dev.cam_pos
+    end
+  end
+  if db and db.actor and type(db.actor.position) == "function" then
+    return db.actor:position()
+  end
+  return nil
+end
+
+local function is_within_distance(pos, max_dist)
+  if not pos then
+    return false
+  end
+  local cam = get_camera_pos()
+  if not cam then
+    return true
+  end
+  local dx = pos.x - cam.x
+  local dy = pos.y - cam.y
+  local dz = pos.z - cam.z
+  return (dx * dx + dy * dy + dz * dz) <= (max_dist * max_dist)
+end
+
+local function distance_to_camera(pos)
+  if not pos then
+    return 999
+  end
+  local cam = get_camera_pos()
+  if not cam then
+    return 0
+  end
+  local dx = pos.x - cam.x
+  local dy = pos.y - cam.y
+  local dz = pos.z - cam.z
+  return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+local function make_vec(x, y, z)
+  if vector ~= nil then
+    return vector():set(x, y, z)
+  end
+  return {x = x, y = y, z = z}
+end
+
+local function normalize_dir(v)
+  if not v or type(v.x) ~= "number" or type(v.y) ~= "number" or type(v.z) ~= "number" then
+    return nil
+  end
+  local len_sq = v.x * v.x + v.y * v.y + v.z * v.z
+  if len_sq <= 1e-6 then
+    return nil
+  end
+  local inv = 1.0 / math.sqrt(len_sq)
+  return make_vec(v.x * inv, v.y * inv, v.z * inv)
+end
+
+local function offset_pos(pos, dir, dist)
+  return make_vec(pos.x + dir.x * dist, pos.y + dir.y * dist, pos.z + dir.z * dist)
+end
+
+local function prune_particles(tg)
+  local write_idx = 1
+  for i = 1, #active_particles do
+    local entry = active_particles[i]
+    local still_playing = entry and entry.p ~= nil and tg < entry.expire_at
+    if still_playing and type(entry.p.playing) == "function" then
+      still_playing = entry.p:playing() == true
+    end
+    if still_playing then
+      active_particles[write_idx] = entry
+      write_idx = write_idx + 1
+    elseif entry and entry.p then
+      stop_particle_safe(entry.p)
+    end
+  end
+  for i = write_idx, #active_particles do
+    active_particles[i] = nil
+  end
+end
+
+local function spawn_particle(name, pos, dir, ttl_ms, tg)
+  if not name or not pos or particles_object == nil then
+    return false
+  end
+  if cfg.max_active_particles <= 0 then
+    return false
+  end
+  if #active_particles >= cfg.max_active_particles then
+    prune_particles(tg)
+  end
+  while #active_particles >= cfg.max_active_particles do
+    local oldest = table.remove(active_particles, 1)
+    if oldest and oldest.p then
+      stop_particle_safe(oldest.p)
+    end
+  end
+  local ok, p = pcall(particles_object, name)
+  if not ok or not p then
+    return false
+  end
+  local unit_dir = normalize_dir(dir)
+  if unit_dir and type(p.set_direction) == "function" then
+    pcall(p.set_direction, p, unit_dir)
+  end
+  if type(p.play_at_pos) ~= "function" then
+    return false
+  end
+  local play_ok = pcall(p.play_at_pos, p, pos)
+  if not play_ok then
+    return false
+  end
+  active_particles[#active_particles + 1] = {
+    p = p,
+    expire_at = tg + (ttl_ms or 1500),
+    name = name
+  }
+  return true
+end
+
+local function can_play_sound(id, tg)
+  if not cfg.sounds_enabled or cfg.global_sound_max_in_window <= 0 then
+    return false
+  end
+  local last_npc = last_sound_at[id]
+  if last_npc and (tg - last_npc) < cfg.per_npc_sound_cooldown_ms then
+    return false
+  end
+  local cutoff = tg - cfg.global_sound_window_ms
+  local write_idx = 1
+  for i = 1, #sound_timestamps do
+    if sound_timestamps[i] >= cutoff then
+      sound_timestamps[write_idx] = sound_timestamps[i]
+      write_idx = write_idx + 1
+    end
+  end
+  for i = write_idx, #sound_timestamps do
+    sound_timestamps[i] = nil
+  end
+  if #sound_timestamps >= cfg.global_sound_max_in_window then
+    return false
+  end
+  last_sound_at[id] = tg
+  sound_timestamps[#sound_timestamps + 1] = tg
+  return true
+end
+
+local function play_impact_sound(pool, obj, id, pos, vol_scale, tg)
+  if not pool or #pool == 0 or not pos or sound_object == nil then
+    return false
+  end
+  if not can_play_sound(id, tg) then
+    return false
+  end
+  local path = pool[math.random(1, #pool)]
+  local snd = snd_cache[path]
+  if snd == nil then
+    local ok, loaded = pcall(sound_object, path)
+    snd = (ok and loaded) and loaded or false
+    snd_cache[path] = snd
+  end
+  if not snd or type(snd.play_no_feedback) ~= "function" then
+    return false
+  end
+  local mode = sound_object.s3d or 0
+  local vol = math.max(0.05, math.min(1.0, (cfg.sound_volume or 0.85) * (vol_scale or 1.0)))
+  local ok = pcall(snd.play_no_feedback, snd, obj, mode, 0, pos, vol)
+  return ok
+end
+
+local function safe_bone_position(obj, bone_name)
+  if not obj or not bone_name or bone_name == "" then
+    return nil
+  end
+  if type(obj.get_bone_id) ~= "function" or type(obj.bone_position) ~= "function" then
+    return nil
+  end
+  local bid = obj:get_bone_id(bone_name)
+  if not bid or bid < 0 or bid == 65535 then
+    return nil
+  end
+  local ok, bpos = pcall(obj.bone_position, obj, bone_name)
+  if ok and bpos then
+    return make_vec(bpos.x, bpos.y, bpos.z)
+  end
+  return nil
+end
+
+local function build_bone_map(obj)
+  if type(obj.get_bone_id) ~= "function" then
+    return nil
+  end
+  local map = {}
+  for i = 1, #STALKER_BONES do
+    local entry = STALKER_BONES[i]
+    local bid = obj:get_bone_id(entry.name)
+    if bid and bid >= 0 and bid ~= 65535 then
+      map[bid] = {name = entry.name, zone = entry.zone}
+      if not map._spine and entry.name == "bip01_spine" then
+        map._spine = "bip01_spine"
+      elseif not map._spine and entry.zone == "torso" then
+        map._spine = entry.name
+      end
+      if not map._head and entry.name == "bip01_head" then
+        map._head = "bip01_head"
+      elseif not map._head and entry.zone == "head" then
+        map._head = entry.name
+      end
+    end
+  end
+  return map
+end
+
+local function get_stalker_bone_map(obj)
+  local vis = type(obj.get_visual_name) == "function" and obj:get_visual_name() or nil
+  if type(vis) == "string" and vis ~= "" then
+    local cached = bone_cache[vis]
+    if cached ~= nil then
+      return cached ~= false and cached or nil
+    end
+    local built = build_bone_map(obj)
+    bone_cache[vis] = built or false
+    return built
+  end
+  return build_bone_map(obj)
+end
+
+local function resolve_hit_pos_and_zone(obj, bone_index, is_stalker)
+  local bidx = tonumber(bone_index)
+  if is_stalker then
+    local bmap = get_stalker_bone_map(obj)
+    if bmap then
+      local entry = bidx and bmap[bidx] or nil
+      if entry then
+        local pos = safe_bone_position(obj, entry.name)
+        if pos then
+          return pos, entry.zone, entry.name
+        end
+      end
+      if bidx and bidx >= 14 and bidx <= 19 and bmap._head then
+        local hpos = safe_bone_position(obj, bmap._head)
+        if hpos then
+          return hpos, "head", bmap._head
+        end
+      end
+      if bmap._spine then
+        local spos = safe_bone_position(obj, bmap._spine)
+        if spos then
+          return spos, "torso", bmap._spine
+        end
+      end
+    end
+    local spine_fallback = safe_bone_position(obj, "bip01_spine")
+    if spine_fallback then
+      return spine_fallback, "torso", "bip01_spine"
+    end
+  end
+
+  if type(obj.center) == "function" then
+    local ok, cpos = pcall(obj.center, obj)
+    if ok and cpos then
+      return make_vec(cpos.x, cpos.y, cpos.z), "body", nil
+    end
+  end
+  if type(obj.position) == "function" then
+    local p = obj:position()
+    if p then
+      return make_vec(p.x, p.y + 0.7, p.z), "body", nil
+    end
+  end
+  return nil, "body", nil
+end
+
+local function contains_any(text, list)
+  for i = 1, #list do
+    if string.find(text, list[i], 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
+local function classify_visual_armor(visual_name)
+  local key = type(visual_name) == "string" and string.lower(visual_name) or ""
+  local cached = armor_cache[key]
+  if cached then
+    return cached
+  end
+
+  local torso = "light"
+  local limbs = "light"
+  local helmet = false
+
+  if key ~= "" then
+    if contains_any(key, {"exo", "nosorog", "proto", "tank", "_tb", "tbseva", "heavy"}) then
+      torso = "exo"
+      limbs = "exo"
+      helmet = true
+    elseif contains_any(key, {"skat", "bulat", "berill", "specnaz", "military", "altyn", "combat", "armor", "_4"}) then
+      torso = "heavy"
+      helmet = true
+    elseif contains_any(key, {"seva", "sunrise", "zarya", "merc", "dolg", "monolith", "freedom", "csky", "isg", "vgr", "mirotvorec", "_2", "_3"}) then
+      torso = "medium"
+    end
+
+    if not helmet and contains_any(key, {"altyn", "shlem", "helm_battle", "helm_tactic", "helm_m40", "seva"}) then
+      helmet = true
+    end
+  end
+
+  local res = {torso = torso, limbs = limbs, helmet = helmet}
+  armor_cache[key] = res
+  return res
+end
+
+local function classify_weapon(who, raw_power, amount)
+  local w_sec = nil
+  if who and type(who.active_item) == "function" then
+    local ok, item = pcall(who.active_item, who)
+    if ok and item and type(item.section) == "function" then
+      local s = item:section()
+      if type(s) == "string" and s ~= "" then
+        w_sec = string.lower(s)
+      end
+    end
+  end
+
+  local kind = nil
+  if w_sec then
+    local cached = weapon_cache[w_sec]
+    if cached ~= nil then
+      kind = cached
+    else
+      if contains_any(w_sec, SHOTGUN_PATTERNS) then
+        kind = "shotgun"
+      elseif contains_any(w_sec, HEAVY_WEAPON_PATTERNS) then
+        kind = "heavy"
+      else
+        kind = "standard"
+      end
+      weapon_cache[w_sec] = kind
+    end
+  end
+
+  if kind == "shotgun" or kind == "heavy" then
+    return kind
+  end
+  if (raw_power and raw_power >= 0.60) or (amount and amount >= 0.45) then
+    return "heavy"
+  end
+  return kind or "standard"
+end
+
+local function resolve_hit_direction(obj, who, pending, local_direction)
+  if pending and pending.dir then
+    local d = normalize_dir(pending.dir)
+    if d then
+      return d
+    end
+  end
+  if who and type(who.position) == "function" and obj and type(obj.position) == "function" then
+    local wp = who:position()
+    local op = obj:position()
+    if wp and op then
+      local d = normalize_dir(make_vec(op.x - wp.x, op.y - wp.y, op.z - wp.z))
+      if d then
+        return d
+      end
+    end
+  end
+  if local_direction then
+    local d = normalize_dir(local_direction)
+    if d then
+      return d
+    end
+  end
+  return make_vec(0, 1, 0)
+end
+
+local function trim_bleed_map(map, max_count)
+  if max_count <= 0 then
+    for k in pairs(map) do
+      map[k] = nil
+    end
+    return
+  end
+  local count = 0
+  local oldest_id = nil
+  local oldest_time = math.huge
+  for id, entry in pairs(map) do
+    count = count + 1
+    if entry.created_at < oldest_time then
+      oldest_time = entry.created_at
+      oldest_id = id
+    end
+  end
+  if count > max_count and oldest_id then
+    map[oldest_id] = nil
+  end
+end
+
+local function count_total_bleeders()
+  local total = 0
+  for _ in pairs(wounded_bleed) do total = total + 1 end
+  for _ in pairs(bleeding_corpses) do total = total + 1 end
+  return total
+end
+
+local function register_bleeder(target_map, id, until_tg, interval_ms, bone_name, tg)
+  if cfg.max_bleeding_entities <= 0 then
+    return
+  end
+  if not target_map[id] and count_total_bleeders() >= cfg.max_bleeding_entities then
+    -- Evict corpse bleeders first, otherwise oldest wounded bleeder.
+    local evicted = false
+    local oldest_id, oldest_at = nil, math.huge
+    for cid, c in pairs(bleeding_corpses) do
+      if c.created_at < oldest_at then
+        oldest_at = c.created_at
+        oldest_id = cid
+      end
+    end
+    if oldest_id then
+      bleeding_corpses[oldest_id] = nil
+      evicted = true
+    end
+    if not evicted then
+      trim_bleed_map(wounded_bleed, cfg.max_bleeding_entities - 1)
+    end
+  end
+  target_map[id] = {
+    created_at = tg,
+    until_tg = until_tg,
+    next_at = tg + interval_ms,
+    bone_name = bone_name or "bip01_spine"
+  }
+end
+
+local function evaluate_armor(is_stalker, visual_name, zone, raw_power, post_damage, hit_kind)
+  if not is_stalker then
+    return {armored_hit = false, deflected = false, helmet = false}
+  end
+  if hit_kind ~= HIT_TYPE.FIRE_WOUND and hit_kind ~= HIT_TYPE.EXPLOSION and hit_kind ~= HIT_TYPE.WOUND and hit_kind ~= HIT_TYPE.WOUND_2 then
+    return {armored_hit = false, deflected = false, helmet = false}
+  end
+
+  local armor = classify_visual_armor(visual_name)
+  local ratio = nil
+  if raw_power and raw_power > 0.05 and post_damage and post_damage >= 0 then
+    ratio = post_damage / raw_power
+  end
+
+  local has_armor_on_zone = false
+  if zone == "head" then
+    has_armor_on_zone = armor.helmet
+  elseif zone == "torso" then
+    has_armor_on_zone = (armor.torso == "exo" or armor.torso == "heavy" or armor.torso == "medium")
+  elseif zone == "limb" then
+    has_armor_on_zone = (armor.limbs == "exo")
+  end
+
+  local deflected = false
+  if ratio ~= nil then
+    if has_armor_on_zone and ratio < 0.35 then
+      deflected = true
+    elseif (zone == "torso" or zone == "head") and ratio < 0.20 then
+      deflected = true
+    end
+  end
+
+  if hit_kind == HIT_TYPE.WOUND or hit_kind == HIT_TYPE.WOUND_2 then
+    -- Melee strikes spark only if an exoskeleton actually deflected the blow.
+    local exo_deflect = (armor.torso == "exo") and deflected
+    return {armored_hit = exo_deflect, deflected = exo_deflect, helmet = armor.helmet}
+  end
+
+  local armored_hit = deflected
+  if not armored_hit then
+    if armor.torso == "exo" then
+      armored_hit = true
+    elseif zone == "head" and armor.helmet then
+      armored_hit = true
+    elseif zone == "torso" and armor.torso == "heavy" then
+      armored_hit = true
+    elseif zone == "torso" and armor.torso == "medium" and (ratio == nil or ratio < 0.65) then
+      armored_hit = true
+    end
+  end
+
+  return {armored_hit = armored_hit, deflected = deflected, helmet = armor.helmet}
+end
+
+local function should_skip_hit_type(hit_kind)
+  return hit_kind == HIT_TYPE.BURN
+    or hit_kind == HIT_TYPE.LIGHT_BURN
+    or hit_kind == HIT_TYPE.CHEMICAL_BURN
+    or hit_kind == HIT_TYPE.RADIATION
+    or hit_kind == HIT_TYPE.TELEPATIC
+end
+
+local function emit_hit_effects(obj, amount, local_direction, who, bone_index, is_stalker)
+  if not cfg.enabled or not is_valid_target(obj) then
+    return
+  end
+  if bone_index == "from_death_callback" then
+    return
+  end
+  if not amount or amount <= 0 then
+    return
+  end
+
+  local id = obj:id()
+  local tg = type(time_global) == "function" and time_global() or 0
+  local pending = pending_hit[id]
+  pending_hit[id] = nil
+  if pending and (tg - pending.tg) > 250 then
+    pending = nil
+  end
+
+  local hit_kind = pending and pending.kind or HIT_TYPE.FIRE_WOUND
+  if should_skip_hit_type(hit_kind) then
+    return
+  end
+
+  local eff_bone = bone_index
+  if (eff_bone == nil or tonumber(eff_bone) == nil) and pending and pending.bone and pending.bone >= 0 then
+    eff_bone = pending.bone
+  end
+
+  local hit_pos, zone, bone_name = resolve_hit_pos_and_zone(obj, eff_bone, is_stalker)
+  if not hit_pos or not is_within_distance(hit_pos, cfg.max_distance) then
+    return
+  end
+
+  local hit_dir = resolve_hit_direction(obj, who, pending, local_direction)
+  local back_dir = make_vec(-hit_dir.x, -hit_dir.y, -hit_dir.z)
+  local exit_dir = hit_dir
+  local entry_pos = offset_pos(hit_pos, back_dir, 0.08)
+  local exit_pos = offset_pos(hit_pos, exit_dir, 0.16)
+
+  local raw_power = pending and pending.power or (amount / 100.0)
+  local post_damage = pending and pending.post_damage or nil
+  local lethal = (pending and pending.lethal) or (type(obj.alive) == "function" and not obj:alive()) or false
+  local wpn_class = classify_weapon(who, raw_power, amount)
+  local dist_cam = distance_to_camera(hit_pos)
+  local vis_name = type(obj.get_visual_name) == "function" and obj:get_visual_name() or ""
+  local armor_state = evaluate_armor(is_stalker, vis_name, zone, raw_power, post_damage, hit_kind)
+
+  -- Remember hit metadata for death bursts triggered immediately after this hit.
+  last_hit_meta[id] = {
+    tg = tg,
+    pos = hit_pos,
+    dir = hit_dir,
+    zone = zone,
+    bone_name = bone_name,
+    weapon_class = wpn_class,
+    kind = hit_kind
+  }
+
+  local last_fx = last_hit_fx_at[id]
+  if last_fx and (tg - last_fx) < cfg.per_npc_cooldown_ms then
+    return
+  end
+  last_hit_fx_at[id] = tg
+
+  -- Shock hits produce electrical sparks only.
+  if hit_kind == HIT_TYPE.SHOCK then
+    if cfg.sparks_enabled then
+      spawn_particle(PARTICLES.sparks_fine_1, entry_pos, back_dir, 900, tg)
+      spawn_particle(PARTICLES.sparks_glow, entry_pos, back_dir, 400, tg)
+    end
+    return
+  end
+
+  -- Blunt strikes produce cloth dust and blood only on strong impacts.
+  if hit_kind == HIT_TYPE.STRIKE or hit_kind == HIT_TYPE.PHYSIC_STRIKE then
+    if is_stalker and cfg.cloth_dust_enabled then
+      spawn_particle(PARTICLES.dust, entry_pos, back_dir, 900, tg)
+    end
+    if cfg.blood_enabled and amount >= 0.25 then
+      spawn_particle(PARTICLES.blood_drops_fine, entry_pos, back_dir, 800, tg)
+      play_impact_sound(SOUNDS.flesh, obj, id, hit_pos, 0.75, tg)
+    end
+    return
+  end
+
+  -- Explosion hits produce heavy gore and shrapnel sparks.
+  if hit_kind == HIT_TYPE.EXPLOSION then
+    if cfg.blood_enabled then
+      spawn_particle(PARTICLES.blood_overkill_burst, hit_pos, exit_dir, 1400, tg)
+      spawn_particle(PARTICLES.blood_overkill_mist, exit_pos, exit_dir, 1200, tg)
+    end
+    if is_stalker and cfg.sparks_enabled then
+      spawn_particle(PARTICLES.sparks_heavy_2, hit_pos, back_dir, 1000, tg)
+    end
+    if lethal then
+      last_death_burst_at[id] = tg
+    end
+    return
+  end
+
+  local played_sound = false
+  local strong_hit = lethal or wpn_class == "heavy" or wpn_class == "shotgun" or hit_kind == HIT_TYPE.WOUND or hit_kind == HIT_TYPE.WOUND_2
+
+  -- Headshots on stalkers.
+  if is_stalker and zone == "head" then
+    if armor_state.helmet and cfg.sparks_enabled then
+      if armor_state.deflected then
+        spawn_particle(PARTICLES.sparks_heavy_1, entry_pos, back_dir, 1000, tg)
+        spawn_particle(PARTICLES.sparks_glow, entry_pos, back_dir, 400, tg)
+        played_sound = play_impact_sound(SOUNDS.ricochet, obj, id, hit_pos, 0.95, tg)
+      else
+        spawn_particle(PARTICLES.sparks_fine_1, entry_pos, back_dir, 900, tg)
+        spawn_particle(PARTICLES.sparks_flash, entry_pos, back_dir, 400, tg)
+        played_sound = play_impact_sound(SOUNDS.metal, obj, id, hit_pos, 0.85, tg)
+      end
+    end
+
+    if cfg.blood_enabled and (not armor_state.deflected or lethal) then
+      spawn_particle(PARTICLES.headshot, hit_pos, exit_dir, 2000, tg)
+      if strong_hit then
+        spawn_particle(PARTICLES.blood_exit_drops, exit_pos, exit_dir, 900, tg)
+      end
+      if not played_sound then
+        played_sound = play_impact_sound(SOUNDS.headshot, obj, id, hit_pos, 1.0, tg)
+      end
+      if lethal then
+        last_death_burst_at[id] = tg
+      end
+    end
+  elseif is_stalker and armor_state.armored_hit then
+    -- Armored body or exoskeleton limb hit.
+    if cfg.sparks_enabled then
+      local armor = classify_visual_armor(vis_name)
+      if armor_state.deflected or armor.torso == "exo" then
+        local sp = (math.random(1, 2) == 1) and PARTICLES.sparks_heavy_1 or PARTICLES.sparks_heavy_2
+        spawn_particle(sp, entry_pos, back_dir, 1000, tg)
+        spawn_particle(PARTICLES.sparks_glow, entry_pos, back_dir, 400, tg)
+        local snd_pool = armor_state.deflected and SOUNDS.ricochet or SOUNDS.metal
+        played_sound = play_impact_sound(snd_pool, obj, id, hit_pos, armor_state.deflected and 0.95 or 0.85, tg)
+      else
+        local sp = (math.random(1, 2) == 1) and PARTICLES.sparks_fine_1 or PARTICLES.sparks_fine_2
+        spawn_particle(sp, entry_pos, back_dir, 900, tg)
+        played_sound = play_impact_sound(SOUNDS.metal, obj, id, hit_pos, 0.80, tg)
+      end
+    end
+
+    if cfg.cloth_dust_enabled then
+      spawn_particle((math.random(1, 2) == 1) and PARTICLES.cloth or PARTICLES.dust, entry_pos, back_dir, 900, tg)
+    end
+
+    if cfg.blood_enabled and not armor_state.deflected then
+      spawn_particle(PARTICLES.blood_entry, entry_pos, back_dir, 1000, tg)
+      if strong_hit then
+        spawn_particle(PARTICLES.blood_exit_spray, exit_pos, exit_dir, 1100, tg)
+      end
+      if not played_sound then
+        played_sound = play_impact_sound(SOUNDS.flesh, obj, id, hit_pos, 0.85, tg)
+      end
+      if lethal then
+        last_death_burst_at[id] = tg
+      end
+    end
+  else
+    -- Unarmored stalker or mutant flesh hit.
+    if cfg.blood_enabled then
+      local entry_fx = (strong_hit or raw_power >= 0.20 or amount >= 0.15) and PARTICLES.blood_entry or PARTICLES.blood_drops_fine
+      spawn_particle(entry_fx, entry_pos, back_dir, 1000, tg)
+      if strong_hit then
+        local exit_fx = (wpn_class == "heavy" or wpn_class == "shotgun") and PARTICLES.blood_heavy_spray or PARTICLES.blood_exit_spray
+        spawn_particle(exit_fx, exit_pos, exit_dir, 1100, tg)
+      end
+      if wpn_class == "shotgun" and lethal and dist_cam < 12 then
+        spawn_particle(PARTICLES.blood_overkill_burst, exit_pos, exit_dir, 1300, tg)
+      end
+      if lethal then
+        last_death_burst_at[id] = tg
+      end
+    end
+
+    if is_stalker and cfg.cloth_dust_enabled and hit_kind == HIT_TYPE.FIRE_WOUND and math.random(100) <= 35 then
+      spawn_particle(PARTICLES.dust, entry_pos, back_dir, 800, tg)
+    end
+
+    if not played_sound then
+      local pool = (lethal and dist_cam < 20) and SOUNDS.headshot or SOUNDS.flesh
+      play_impact_sound(pool, obj, id, hit_pos, strong_hit and 0.95 or 0.80, tg)
+    end
+  end
+
+  -- Register bleeding for surviving wounded stalkers.
+  if is_stalker and cfg.wounded_bleed_enabled and not armor_state.deflected and not lethal then
+    local alive = type(obj.alive) ~= "function" or obj:alive()
+    local hp = tonumber(obj.health) or 1.0
+    local is_w = xr_wounded and type(xr_wounded.is_wounded) == "function" and xr_wounded.is_wounded(obj)
+    if alive and (hp < 0.40 or is_w) then
+      register_bleeder(wounded_bleed, id, tg + 25000, cfg.wounded_bleed_interval_ms, bone_name or "bip01_spine", tg)
+    end
+  end
+end
+
+local function on_before_hit(npc, power, dir, who, bone, kind, impulse, flags)
+  if not cfg.enabled or not is_valid_target(npc) then
+    return
+  end
+  if not power or power <= 0 then
+    return
+  end
+  local id = npc:id()
+  local tg = type(time_global) == "function" and time_global() or 0
+  pending_hit[id] = {
+    power = power,
+    dir = dir and make_vec(dir.x, dir.y, dir.z) or nil,
+    who_id = who and type(who.id) == "function" and who:id() or nil,
+    bone = tonumber(bone) or -1,
+    kind = tonumber(kind),
+    impulse = impulse,
+    tg = tg
+  }
+end
+
+local function on_before_health_damage(npc, available, damage, who, bone, kind, flags)
+  if not cfg.enabled or not is_valid_target(npc) then
+    return
+  end
+  local id = npc:id()
+  local p = pending_hit[id]
+  local tg = type(time_global) == "function" and time_global() or 0
+  if not p or (tg - p.tg) > 250 then
+    p = {
+      power = nil,
+      dir = nil,
+      who_id = who and type(who.id) == "function" and who:id() or nil,
+      bone = tonumber(bone) or -1,
+      kind = tonumber(kind),
+      tg = tg
+    }
+    pending_hit[id] = p
+  end
+  p.post_damage = damage
+  p.available = available
+  if type(damage) == "number" and type(available) == "number" then
+    p.lethal = (damage >= available - 0.001)
+  end
+end
+
+local function on_npc_hit(obj, amount, local_direction, who, bone_index)
+  emit_hit_effects(obj, amount, local_direction, who, bone_index, true)
+end
+
+local function on_monster_hit(obj, amount, local_direction, who, bone_index)
+  emit_hit_effects(obj, amount, local_direction, who, bone_index, false)
+end
+
+local function handle_death(victim, who, is_stalker)
+  if not cfg.enabled or not is_valid_target(victim) then
+    return
+  end
+  local id = victim:id()
+  local tg = type(time_global) == "function" and time_global() or 0
+  wounded_bleed[id] = nil
+  pending_hit[id] = nil
+
+  local meta = last_hit_meta[id]
+  last_hit_meta[id] = nil
+  if meta and (tg - meta.tg) > 600 then
+    meta = nil
+  end
+  if meta and should_skip_hit_type(meta.kind) then
+    return
+  end
+
+  local bone_name = meta and meta.bone_name or (is_stalker and "bip01_spine" or nil)
+  local pos = (meta and meta.pos) or select(1, resolve_hit_pos_and_zone(victim, nil, is_stalker))
+  local dir = (meta and meta.dir) or resolve_hit_direction(victim, who, nil, nil)
+
+  if cfg.death_burst_enabled and cfg.blood_enabled and pos and is_within_distance(pos, cfg.max_distance) then
+    local last_burst = last_death_burst_at[id]
+    if not last_burst or (tg - last_burst) > 50 then
+      last_death_burst_at[id] = tg
+      local exit_pos = offset_pos(pos, dir, 0.14)
+      if is_stalker and meta and meta.zone == "head" then
+        spawn_particle(PARTICLES.headshot, pos, dir, 1800, tg)
+      else
+        spawn_particle(PARTICLES.blood_exit_spray, exit_pos, dir, 1100, tg)
+      end
+    end
+  end
+
+  if cfg.corpse_bleed_enabled and cfg.corpse_bleed_duration_ms > 0 then
+    register_bleeder(bleeding_corpses, id, tg + cfg.corpse_bleed_duration_ms, math.min(700, cfg.corpse_bleed_interval_ms), bone_name, tg)
+  end
+end
+
+local function on_npc_death(victim, who)
+  handle_death(victim, who, true)
+end
+
+local function on_monster_death(victim, who)
+  handle_death(victim, who, false)
+end
+
+local function on_entity_destroy(obj)
+  if not obj or type(obj.id) ~= "function" then
+    return
+  end
+  local id = obj:id()
+  pending_hit[id] = nil
+  last_hit_meta[id] = nil
+  last_hit_fx_at[id] = nil
+  last_sound_at[id] = nil
+  last_death_burst_at[id] = nil
+  wounded_bleed[id] = nil
+  bleeding_corpses[id] = nil
+end
+
+local function resolve_online_obj(id)
+  if level and type(level.object_by_id) == "function" then
+    return level.object_by_id(id)
+  end
+  if db and db.storage and db.storage[id] then
+    return db.storage[id].object
+  end
+  return nil
+end
+
+function on_update()
+  if not cfg.enabled then
+    return
+  end
+  local tg = type(time_global) == "function" and time_global() or 0
+  if tg < next_bleed_update_at then
+    return
+  end
+  next_bleed_update_at = tg + 150
+  prune_particles(tg)
+
+  local down_dir = make_vec(0, -1, 0)
+
+  if cfg.wounded_bleed_enabled and cfg.blood_enabled then
+    for id, entry in pairs(wounded_bleed) do
+      local obj = resolve_online_obj(id)
+      local hp = obj and tonumber(obj.health) or 1.0
+      if not obj or not is_valid_target(obj) or (type(obj.alive) == "function" and not obj:alive()) or hp >= 0.45 or tg >= entry.until_tg then
+        wounded_bleed[id] = nil
+      elseif tg >= entry.next_at then
+        entry.next_at = tg + cfg.wounded_bleed_interval_ms
+        local pos = safe_bone_position(obj, entry.bone_name) or select(1, resolve_hit_pos_and_zone(obj, nil, true))
+        if pos and is_within_distance(pos, 35) then
+          local drip_pos = make_vec(pos.x + (math.random() - 0.5) * 0.14, pos.y + 0.05, pos.z + (math.random() - 0.5) * 0.14)
+          spawn_particle(PARTICLES.blood_drops, drip_pos, down_dir, 900, tg)
+        end
+      end
+    end
+  end
+
+  if cfg.corpse_bleed_enabled and cfg.blood_enabled then
+    for id, entry in pairs(bleeding_corpses) do
+      local obj = resolve_online_obj(id)
+      if not obj or not is_valid_target(obj) or tg >= entry.until_tg then
+        bleeding_corpses[id] = nil
+      elseif tg >= entry.next_at then
+        entry.next_at = tg + cfg.corpse_bleed_interval_ms
+        local is_stk = type(IsStalker) == "function" and IsStalker(obj)
+        local pos = (entry.bone_name and safe_bone_position(obj, entry.bone_name)) or select(1, resolve_hit_pos_and_zone(obj, nil, is_stk))
+        if pos and is_within_distance(pos, 35) then
+          local drip_pos = make_vec(pos.x + (math.random() - 0.5) * 0.18, pos.y + 0.06, pos.z + (math.random() - 0.5) * 0.18)
+          spawn_particle(PARTICLES.blood_drops, drip_pos, down_dir, 900, tg)
+        end
+      end
+    end
+  end
+end
+
+function on_game_load()
+  cleanup_all()
+  if not cfg.enabled then
+    return
+  end
+
+  if type(get_console) == "function" then
+    local ok, con = pcall(get_console)
+    if ok and con then
+      if cfg.enable_skeleton_wallmarks and type(con.execute) == "function" then
+        pcall(con.execute, con, "r__wallmarks_on_skeleton 1")
+      end
+      if cfg.wallmark_ttl and cfg.wallmark_ttl > 0 and type(con.execute) == "function" then
+        local cur_ttl = nil
+        if type(con.get_float) == "function" then
+          local g_ok, val = pcall(con.get_float, con, "r__wallmark_ttl")
+          if g_ok and type(val) == "number" then
+            cur_ttl = val
+          end
+        end
+        if not cur_ttl or cur_ttl < cfg.wallmark_ttl then
+          pcall(con.execute, con, "r__wallmark_ttl " .. tostring(cfg.wallmark_ttl))
+        end
+      end
+    end
+  end
+
+  if type(sound_prefetch_dir) == "function" then
+    pcall(sound_prefetch_dir, "material\\bullet\\collide\\")
+    pcall(sound_prefetch_dir, "material\\metal\\shoot\\")
+    pcall(sound_prefetch_dir, "monsters\\flesh\\")
+    pcall(sound_prefetch_dir, "actor\\")
+  end
+  log("loaded (skeleton_wm=%s, wallmark_ttl=%s, max_particles=%s)", tostring(cfg.enable_skeleton_wallmarks), tostring(cfg.wallmark_ttl), tostring(cfg.max_active_particles))
+end
+
+local function subscribe_event_bus()
+  if not (event_bus and type(event_bus.subscribe) == "function") then
+    return
+  end
+  for i = 1, #bus_subscriptions do
+    if type(event_bus.unsubscribe) == "function" then
+      pcall(event_bus.unsubscribe, bus_subscriptions[i])
+    end
+  end
+  bus_subscriptions = {}
+
+  bus_subscriptions[#bus_subscriptions + 1] = event_bus.subscribe("npc_on_before_hit", on_before_hit)
+  bus_subscriptions[#bus_subscriptions + 1] = event_bus.subscribe("monster_on_before_hit", on_before_hit)
+
+  local can_health_dmg = true
+  if type(event_bus.schema) == "function" then
+    can_health_dmg = (event_bus.schema("npc_on_before_health_damage") == "oNNo?II")
+  end
+  if can_health_dmg then
+    bus_subscriptions[#bus_subscriptions + 1] = event_bus.subscribe("npc_on_before_health_damage", on_before_health_damage)
+  end
+end
+
+function on_game_start()
+  load_ini_config()
+  if not cfg.enabled then
+    return
+  end
+
+  if not hooks_registered and type(RegisterScriptCallback) == "function" then
+    RegisterScriptCallback("on_game_load", on_game_load)
+    RegisterScriptCallback("on_level_changing", cleanup_all)
+    RegisterScriptCallback("actor_on_net_destroy", cleanup_all)
+    RegisterScriptCallback("actor_on_update", on_update)
+    RegisterScriptCallback("npc_on_hit_callback", on_npc_hit)
+    RegisterScriptCallback("monster_on_hit_callback", on_monster_hit)
+    RegisterScriptCallback("npc_on_death_callback", on_npc_death)
+    RegisterScriptCallback("monster_on_death_callback", on_monster_death)
+    RegisterScriptCallback("npc_on_net_destroy", on_entity_destroy)
+    hooks_registered = true
+  end
+
+  subscribe_event_bus()
+end
+
+_test = {
+  cfg = cfg,
+  active_particles = active_particles,
+  pending_hit = pending_hit,
+  wounded_bleed = wounded_bleed,
+  bleeding_corpses = bleeding_corpses,
+  classify_visual_armor = classify_visual_armor,
+  classify_weapon = classify_weapon,
+  normalize_dir = normalize_dir,
+  resolve_hit_pos_and_zone = resolve_hit_pos_and_zone,
+  on_before_hit = on_before_hit,
+  on_before_health_damage = on_before_health_damage,
+  on_npc_hit = on_npc_hit,
+  on_monster_hit = on_monster_hit,
+  on_npc_death = on_npc_death,
+  on_monster_death = on_monster_death,
+  on_entity_destroy = on_entity_destroy,
+  on_update = on_update,
+  on_game_load = on_game_load,
+  cleanup_all = cleanup_all,
+  state = function()
+    return {
+      active_particles = active_particles,
+      pending_hit = pending_hit,
+      wounded_bleed = wounded_bleed,
+      bleeding_corpses = bleeding_corpses,
+      last_hit_meta = last_hit_meta
+    }
+  end
+}
