@@ -39,7 +39,7 @@ local CORNER = {offset = 35, turns = {50, 40, 60, 30, 20, 12}, step = 0.15, reac
   wall_min = 0.4, wall_max = 1.55, room = 0.4, min_dot = 0.82}
 
 local function log(fmt, ...)
-  if C.debug then printf("[gw_smart_cover] " .. fmt, ...) end
+  if C.debug then printf("[gw_smart_cover] %s " .. fmt, string.format("%.2f", time_global() / 1000), ...) end
 end
 
 -- "min, max" в миллисекундах, как в gw_squad_combat
@@ -80,6 +80,7 @@ function configure(ini)
   C.suppress_ms = ini:r_float_ex("settings", "suppress_memory_ms") or 8000
   C.cover_suppress_ms = ini:r_float_ex("settings", "cover_suppress_ms") or 15000
   C.suppress_dist = ini:r_float_ex("settings", "suppress_max_dist") or 70
+  C.suppress_auto_dist = ini:r_float_ex("settings", "suppress_auto_dist") or 100
   models = ini_file("ai_tweaks\\gw_smart_cover_models.ltx")
 end
 
@@ -1718,8 +1719,13 @@ function step(npc, r, enemy, focus, tg, options)
   -- пределах дистанции и при чистой линии от оружия. Прикрывая перебежку своих, место держат под огнём дольше.
   local window = r.cover_bound and C.cover_suppress_ms or C.suppress_ms
   local memory = npc:memory_time(enemy)
+  local reach, kind_of = C.suppress_dist, gw_squad_tactics.weapon_kind
+  if r.role ~= "hold" and C.suppress_auto_dist and type(kind_of) == "function" then
+    local wkind = kind_of(w)
+    if wkind == "rifle" or wkind == "lmg" then reach = math.max(reach, C.suppress_auto_dist) end
+  end
   local suppress = not sees and ready and fresh_ms < window and memory > 0 and tg - memory < window and
-    npc:position():distance_to_sqr(focus) < C.suppress_dist ^ 2 and muzzle_clear
+    npc:position():distance_to_sqr(focus) < reach ^ 2 and muzzle_clear
   u.suppress_until = suppress and tg + 1200 or 0
   local recent = recently_seen(u, tg)
   local can_expose = sees or recent or suppress or (fresh_ms < 6000 and muzzle_clear)
