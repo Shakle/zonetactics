@@ -110,6 +110,11 @@ local FIGHT = {
   alert_squad_sqr = cfg_float("alert_squad_radius", 120) ^ 2,
   alert_base_sqr = cfg_float("alert_base_radius", 90) ^ 2,
   alert_monster_sqr = cfg_float("alert_monster_radius", 40) ^ 2,
+  -- 2026-12-28: бой с мутантом - бой всего отряда (см. FIGHT.rally_vs_monster)
+  monster_help_on = cfg_bool("monster_help", true),
+  monster_help_dist = cfg_float("monster_help_dist", 70),
+  monster_help_ms = 8000,
+  monster_help = {}, monster_rally = {}, monster_told = {},
   hit_reveal_sqr = cfg_float("hit_reveal_radius", 175) ^ 2,
   alert_friends_sqr = cfg_float("alert_friends_radius", 80) ^ 2,
   friend_scan_ms = 5000,
@@ -128,6 +133,13 @@ local FIGHT = {
   -- 2026-11-10: никто в отряде врага не видит и по отряду не стреляют - к бою подтягиваются все разом, шагом длиннее
   far_march_step = cfg_float("far_march_step", 30),
   far_march = cfg_bool("far_march", true),
+  far_answer = cfg_bool("far_answer", true),
+  far_answer_dist = cfg_range("far_answer_dist", 85, 200),
+  far_answer_npc = cfg_bool("far_answer_npc", true),
+  -- 2026-12-29: наступающий с автоматом или пулемётом бьёт по замеченному месту дальше suppress_max_dist (см. suppress_sqr)
+  suppress_auto_dist = cfg_float("suppress_auto_dist", 100),
+  far_state = {},
+  far_near = {},
   route_bounds = cfg_bool("route_bounds", true),
   -- 2026-11-10: отряд - одно целое: стрелок с рабочей линией не остаётся дальше этого позади закрепившихся передних
   cohesion_lag = cfg_float("cohesion_lag", 18),
@@ -226,6 +238,10 @@ local FIGHT = {
   hear_alerts = {}, -- throttle shared audible alerts separately from real hits/deaths
   crush_cover_share = cfg_float("crush_cover_share", 0.34),
   move_fire_sqr = cfg_float("move_fire_dist", 36) ^ 2,
+  -- 2026-12-28: огонь на бегу при прорыве базы (breach_run_fire); reserve - доля магазина, которая остаётся на вход
+  breach_run = {on = cfg_bool("breach_run_fire", true), reserve = cfg_float("breach_run_reserve", 0.7)},
+  causeway_fire = cfg_bool("causeway_run_fire", true), -- 2026-12-28: огонь на бегу и на узких мостках (causeway_silent)
+  far_order_dist = cfg_float("far_order_dist", 200), -- 2026-12-29: до скольких метров от камеры приказ доходит сразу (far_orders)
   -- 2026-11-04: к раненому или сдавшемуся врагу идёт один отряд (wounded_taken). enemy id -> {squad, last,
   -- at = {npc id -> время}, dist = {npc id -> м}}: кто из взявшего отряда недавно его оценивал и как близко
   wounded_claim_ms = cfg_float("wounded_claim_ms", 5000),
@@ -485,7 +501,7 @@ local hostile_cache = {}
 
 local function dbg(fmt, ...)
   if DEBUG then
-    printf("[gw_squad_combat] " .. fmt, ...)
+    printf("[gw_squad_combat] %s " .. fmt, string.format("%.2f", time_global() / 1000), ...)
   end
 end
 
@@ -573,6 +589,37 @@ function active_role(id)
     end
   end
   if sc and sc.active == false and not (st and st.rx_dont_shoot) then return false end
+  return true
+end
+
+-- 2026-12-29. Бойца ведёт бой отряда, а позу или путь ему приказывает другой скрипт. Лог 29 декабря: четверо военных
+-- на постах блокпоста стояли под огнём в караульной позе поста, один погиб после 49 с без выстрела. Когда отряд берёт
+-- бойца, движок сообщает посту о приходе на точку (patrol_path_in_point), и пост ставит его в позу; посты раздаёт и
+-- смарт-террейн посреди боя. Такие приказы не исполняются (state_mgr, move_mgr), а в лог раз в 10 с на бойца пишется
+-- вся цепочка вызовов. После боя схема поста начинает заново сама (initialize).
+-- Внутри такта (ticking) позу приказывает сам бой, но караульной позы и пути поста у него нет - это не он и там.
+-- "idle" пропускаем: это сброс позы (разговор, выход из укрытия с анимацией).
+function refuses(npc, order)
+  local storage = db.storage[npc:id()]
+  local st = storage and storage.squad_combat
+  if not (st and st.active and st.tick_at) or order == "idle" or
+      (st.ticking and order ~= "guard" and order ~= "of the post") then return false end
+  local tg = time_global()
+  if tg - st.tick_at > 3000 then return false end
+  if DEBUG then
+    st.refused = (st.refused or 0) + 1
+    if tg >= (st.refused_log_at or 0) then
+      local chain = {}
+      for level = 3, 14 do
+        local from = debug.getinfo(level, "Sl")
+        if not from then break end
+        chain[#chain + 1] = string.format("%s:%s", from.source:match("([%w_]+)%.%w+$") or from.what, tostring(from.currentline))
+      end
+      dbg("%s: fights with his squad, order %s of another script ignored (%s since the last line), called by %s", npc:name(),
+        tostring(order), tostring(st.refused), table.concat(chain, " < "))
+      st.refused, st.refused_log_at = 0, tg + 10000
+    end
+  end
   return true
 end
 
@@ -786,6 +833,10 @@ local function is_companion(npc)
   return npc:has_info("npcx_is_companion")
 end
 
+function FIGHT.hired(id)
+  return axr_companions and axr_companions.non_task_companions and axr_companions.non_task_companions[id]
+end
+
 local function is_service_squad(squad)
   local sec = squad:section_name()
   if not sec then return false end
@@ -905,6 +956,9 @@ function alert_direction(npc, tg)
   if not IsSquad(squad) or squad.current_action ~= 1 or is_service_squad(squad) then return nil end
   local now = tg or time_global()
   local g = sector_context(squad, now)
+  -- A patrol or camper must not take over a sector this fighter already cleared.
+  local st = g and db.storage[npc:id()]
+  if st and st.gw_sector_aborted_at and g.sector_at <= st.gw_sector_aborted_at then return nil end
   local sector_pos = g and g.sector_pos or nil
   local p = npc:position()
   if not sector_pos then
@@ -1554,12 +1608,115 @@ function squad_fighting_id(squad_id, tg)
   return false
 end
 
+-- 2026-12-28: бой с мутантом - бой всего отряда. Движок не берёт целью мутанта дальше max_ignore_distance (25 м,
+-- m_stalker.ltx), пока тот не ударит самого бойца (CEnemyManager::useful), и тревога от товарища до цели не доходила:
+-- один боец стрелял, остальные смотрели. Пока мутант дерётся с бойцом отряда, для всех его бойцов предел -
+-- monster_help_dist, и только для этого мутанта и его стаи; остальных мутантов отряд по-прежнему не трогает издалека.
+-- FIGHT.monster_help: npc id -> {prev = прежний предел, until_at, mobs = {id стаи или мутанта -> до какого времени}}
+function FIGHT.monster_key(monster)
+  local pack = get_object_squad(monster)
+  return IsSquad(pack) and pack.id or monster:id()
+end
+
+-- Кровосос под маскировкой не виден и движку (CAI_Bloodsucker::can_be_seen): о нём не докладывают, пока не проявится
+function FIGHT.monster_hidden(monster)
+  if not (clsid and clsid.bloodsucker_s and type(monster.clsid) == "function") then return false end
+  return monster:clsid() == clsid.bloodsucker_s and type(monster.get_visibility_state) == "function" and
+    monster:get_visibility_state() ~= 2
+end
+
+-- Крысы и тушканчики - не повод поднимать весь отряд, полтергейст невидим почти всё время: для них предел прежний
+function FIGHT.monster_help_worthy(monster)
+  local cid = type(monster.clsid) == "function" and monster:clsid() or nil
+  if cid == nil or not clsid then return true end
+  return cid ~= clsid.rat_s and cid ~= clsid.tushkano_s and cid ~= clsid.poltergeist_s
+end
+
+function FIGHT.help_vs_monster(npc, key, tg)
+  if not FIGHT.monster_help_on or type(npc.max_ignore_monster_distance) ~= "function" then return end
+  local id = npc:id()
+  local h = FIGHT.monster_help[id]
+  if not h then
+    local prev = npc:max_ignore_monster_distance()
+    if type(prev) ~= "number" or prev >= FIGHT.monster_help_dist then return end
+    h = {prev = prev, mobs = {}}
+    FIGHT.monster_help[id] = h
+    npc:max_ignore_monster_distance(FIGHT.monster_help_dist)
+  end
+  h.until_at = tg + FIGHT.monster_help_ms
+  h.mobs[key] = h.until_at
+end
+
+function FIGHT.monster_help_update(npc, id, tg)
+  local h = FIGHT.monster_help[id]
+  if not h or tg < h.until_at then return end
+  FIGHT.monster_help[id] = nil
+  -- логика могла за это время задать свой предел (stalker_generic.reset_threshold): его не трогаем
+  if npc:max_ignore_monster_distance() == FIGHT.monster_help_dist then npc:max_ignore_monster_distance(h.prev) end
+end
+
+-- true - мутант из боя отряда; false - посторонний и дальше обычного предела; nil - решают прежние правила
+function FIGHT.monster_help_state(npc, enemy, gap, tg)
+  local id = npc:id()
+  local h = FIGHT.monster_help[id]
+  if not h then return nil end
+  local known = h.mobs[FIGHT.monster_key(enemy)]
+  if known and tg < known then
+    -- исчезнувшего под маскировкой издалека помнит только тот, кто сам его недавно видел или слышал
+    if gap >= h.prev ^ 2 and FIGHT.monster_hidden(enemy) and tg - (npc:memory_time(enemy) or 0) > 4000 then return false end
+    return gap < FIGHT.monster_help_dist ^ 2 or nil
+  end
+  local mh = FIGHT.monster_hits and FIGHT.monster_hits[id]
+  if mh and mh.id == enemy:id() then return nil end
+  if gap >= h.prev ^ 2 then return false end
+  return nil
+end
+
+function FIGHT.rally_vs_monster(npc, monster, tg)
+  if not FIGHT.monster_help_on or npc:relation(monster) < game_object.enemy or
+      not FIGHT.monster_help_worthy(monster) then return end
+  local squad = get_object_squad(npc)
+  if not IsSquad(squad) or is_service_squad(squad) or squad.player_id == "zombied" then return end
+  local key = FIGHT.monster_key(monster)
+  local last = FIGHT.monster_rally[squad.id]
+  if last and last.key == key and tg - last.at < 500 then return end
+  FIGHT.monster_rally[squad.id] = {key = key, at = tg}
+  for m in squad:squad_members() do
+    local st = db.storage[m.id]
+    local mate = st and st.object
+    if mate and IsStalker(mate) and mate:alive() then FIGHT.help_vs_monster(mate, key, tg) end
+  end
+end
+
+-- Мутант выбрал целью бойца отряда: кто его видит, встречает огнём сразу, а не после первого удара
+function FIGHT.monster_on_update(monster, st)
+  local tg = time_global()
+  if not st or tg < (st.gw_rally_at or 0) then return end
+  st.gw_rally_at = tg + 700
+  if not monster:alive() then return end
+  local prey = monster:get_enemy()
+  if not (prey and prey:id() ~= 0 and IsStalker(prey) and prey:alive()) then return end
+  local gap = prey:position():distance_to_sqr(monster:position())
+  if gap >= FIGHT.monster_help_dist ^ 2 or FIGHT.monster_hidden(monster) then return end
+  if gap < 8 ^ 2 then
+    FIGHT.monster_attack(prey, monster, tg, get_object_squad(prey)) -- вплотную к бойцу проявляется и кровосос
+  else
+    FIGHT.rally_vs_monster(prey, monster, tg)
+  end
+end
+
 -- xr_combat_ignore.is_enemy: противник вне задачи отряда - не враг, пока не стреляет по бойцу или по отряду
 function task_ignores(npc, enemy)
   local is_stalker = IsStalker(enemy)
   local is_monster = not is_stalker and IsMonster(enemy)
-  if not ENABLED or FIGHT.duty_zone <= 0 or not (is_stalker or is_monster) then return false end
+  if not ENABLED or not (is_stalker or is_monster) then return false end
   local id = npc:id()
+  local helping
+  if is_monster and FIGHT.monster_help[id] then
+    helping = FIGHT.monster_help_state(npc, enemy, enemy:position():distance_to_sqr(npc:position()), time_global())
+    if helping == false then return true end
+  end
+  if FIGHT.duty_zone <= 0 then return false end
   if is_companion(npc) or get_object_story_id(id) then return false end
   local squad = get_object_squad(npc)
   if not IsSquad(squad) then return false end
@@ -1634,6 +1791,7 @@ function task_ignores(npc, enemy)
   local k = ((current and current:id() == enemy:id()) or has_role) and FIGHT.duty_hysteresis or 1
   local sees = type(npc.see) == "function" and npc:alive() and enemy:alive() and npc:see(enemy)
   if is_monster then
+    if helping then return false end
     local m_near = sees and FIGHT.march_monster_seen or FIGHT.march_monster_unseen
     if gap < (m_near * k) ^ 2 then return false end
     if epos:distance_to_sqr(area.center) < (FIGHT.duty_zone * k) ^ 2 and
@@ -3581,6 +3739,72 @@ function FIGHT.nav.progress(npc, st, vid, tg, pos_limit)
     end
   end
   return ok
+end
+
+-- 2026-12-29. Застывший боец: бежать приказано, а цель движения у движка всё ещё "стоять". Дальше 100 м от камеры
+-- (npc_perf_binder_far_dist) приказ может идти до бойца дольше, чем 3,2 с до отмены забега, и забеги отменяются один за
+-- другим. В части случаев (лог 28 декабря, холм АТП) обновление было, а боец всё равно стоял: причина не найдена.
+-- Поэтому поза сбрасывается, как при входе в бой, приказ передаётся сразу, а в лог пишется, что бойца держало.
+-- Возвращает true, если боец отпущен: место прежнее, срок на дорогу новый.
+function FIGHT.nav.unfreeze(npc, st, tg)
+  local storage = db.storage[npc:id()]
+  local sm = storage and storage.state_mgr
+  local sd = sm and state_lib and state_lib.states[sm.target_state]
+  if not (sd and move and (sd.movement == move.run or sd.movement == move.walk)) or
+      type(npc.target_movement_type) ~= "function" or npc:target_movement_type() ~= move.stand or
+      FIGHT.nav.on_ladder_now(npc) or npc:in_smart_cover() or
+      (st.unfrozen_vid == st.vid and tg - st.unfrozen_at < 15000) then return nil end
+  st.unfrozen_vid, st.unfrozen_at = st.vid, tg
+  if DEBUG then dbg("%s: frozen on the way, order handed over again (%s)", npc:name(), FIGHT.nav.frozen_reason(npc, sm, tg)) end
+  local wpn, active = npc:best_weapon(), npc:active_item()
+  local busy = false
+  for _, w in ipairs({wpn or false, active or false}) do
+    local ws = w and IsWeapon(w) and type(w.get_state) == "function" and w:get_state()
+    if ws == 14 or ws == 2 or ws == 3 then busy = true end
+  end
+  if wpn and IsWeapon(wpn) and not busy then npc:set_item(object.idle, wpn) end
+  sm.combat, sm.alife = false, false
+  npc:clear_animations()
+  sm.animation:set_state(nil, true)
+  sm.animation:set_control()
+  sm.animstate:set_state(nil, true)
+  sm.animstate:set_control()
+  sm:invalidate_caches()
+  sm:flush_updates(3)
+  -- планировщик поз не ответил и теперь: приказ движку напрямую
+  if npc:target_movement_type() == move.stand then npc:set_movement_type(sd.movement) end
+  st.nav_trail = nil
+  return true
+end
+
+-- 2026-12-29. Дальше npc_perf_binder_far_dist от камеры (на Mac 100 м) движок обновляет скрипт бойца редко, и приказ
+-- отряда доходил до него за секунды, до 8 с (лог 29 декабря). Бойцу, которого ведёт бой отряда, до far_order_dist от
+-- камеры менеджер поз передаёт приказ прямо в такте боя. Вблизи обновления чаще, чем раз в 400 мс, и здесь делать
+-- нечего; бойцы вне боя обновляются как раньше.
+function FIGHT.nav.far_orders(npc)
+  local sm = FIGHT.far_order_dist > 0 and db.storage[npc:id()].state_mgr
+  local last = sm and sm.__last_planner_update
+  if not last or time_global() - last < 400 then return end
+  local cam = type(device) == "function" and device().cam_pos
+  if cam and cam:distance_to_sqr(npc:position()) <= FIGHT.far_order_dist ^ 2 then sm:update() end
+end
+
+function FIGHT.nav.frozen_reason(npc, sm, tg)
+  local step = "none"
+  if sm.planner:initialized() then
+    local cid = sm.planner:current_action_id()
+    step = tostring(cid)
+    for name, op in pairs(state_mgr_goap.operators) do if op == cid then step = name end end
+  end
+  local mgr, active = npc:motivation_action_manager(), npc:active_item()
+  local anim, pose = sm.animation.states, sm.animstate.states
+  local dev = type(device) == "function" and device() or nil
+  return string.format("order=%s step=%s action=%s combat=%s alife=%s weapon_lock=%s strap=%s anim=%s/%s pose=%s/%s mental=%s body=%s updated=%s camera=%s",
+    tostring(sm.target_state), step, tostring(mgr and mgr:initialized() and mgr:current_action_id()), tostring(sm.combat), tostring(sm.alife),
+    tostring(state_mgr_weapon.weapon_locked(npc)), tostring(active and IsWeapon(active) and npc:is_weapon_going_to_be_strapped(active)),
+    tostring(anim.current_state), tostring(anim.anim_marker), tostring(pose.current_state), tostring(pose.anim_marker),
+    tostring(npc:target_mental_state()), tostring(npc:target_body_state()), tostring(sm.__last_planner_update and tg - sm.__last_planner_update),
+    tostring(dev and dev.cam_pos and math.floor(dev.cam_pos:distance_to(npc:position()))))
 end
 
 function FIGHT.nav.exit_bottleneck(npc, start_vid, exclude, from_pos, leash_center, leash_sqr, bound_origin, bound_limit)
@@ -5685,9 +5909,12 @@ function FIGHT.nav.ladder_wait_spot(npc, key, pos, exit_end_vid, other_end_pos, 
       prev_wait.vid and prev_wait.vid < MAX_U32_TYPE_SIZE and
       not FIGHT.nav.ladder(prev_wait.vid) and usable_vid(npc, prev_wait.vid) and prev_wait.pos and
       math.abs((prev_wait.pos.y or 0) - (pos.y or 0)) <= 0.9 and
-      (pos:distance_to_sqr(exit_pos) > 2.2 ^ 2 or
+      -- 2026-12-29: у широкой лестницы концов несколько, и ближний меняется с каждым шагом ждущего. Место сверяют с тем
+      -- концом, от которого его выбрали: иначе боец бегал вдоль ступеней от одного края к другому
+      (pos:distance_to_sqr(exit_pos) > 2.2 ^ 2 or prev_wait.key == key or
         (prev_wait.pos.x - exit_pos.x) ^ 2 + (prev_wait.pos.z - exit_pos.z) ^ 2 >= 1.8 ^ 2) and
       waiter_slot_free(prev_wait.pos, prev_wait.vid) then
+    if prev_wait.key == key then prev_wait.until_at = tg + 2000 end
     return prev_wait.vid
   end
 
@@ -7913,6 +8140,9 @@ local function alert_members(squad, enemy, center, radius_sqr, skip_id, garrison
         npc and IsStalker(npc) and npc:position():distance_to_sqr(center) < radius_sqr and
           can_be_alerted(npc, enemy, garrison)
        then
+        if IsMonster(enemy) and FIGHT.monster_help_on and FIGHT.monster_help_worthy(enemy) then
+          FIGHT.help_vs_monster(npc, FIGHT.monster_key(enemy), time_global())
+        end
         npc:make_object_visible_somewhen(enemy)
         local_contact[npc:id()] = time_global()
         count = count + 1
@@ -7930,6 +8160,7 @@ local function alert_group(reporter, enemy, tg)
     return
   end
   next_alert[id] = tg + FIGHT.alert_cooldown
+  if FIGHT.hired(id) then gw_companion_alert.report(reporter, enemy, tg, false, FIGHT) end
 
   if not ((IsStalker(enemy) or IsMonster(enemy)) and enemy:alive()) then
     return
@@ -7953,6 +8184,10 @@ local function alert_group(reporter, enemy, tg)
   local sector = sector_context(squad, tg)
 
   local monster = IsMonster(enemy)
+  if monster and FIGHT.monster_help_on then
+    FIGHT.rally_vs_monster(reporter, enemy, tg)
+    if FIGHT.monster_hidden(enemy) then return end
+  end
   local count =
     alert_members(squad, enemy, reporter:position(), monster and FIGHT.alert_monster_sqr or FIGHT.alert_squad_sqr, id)
 
@@ -8027,6 +8262,7 @@ local function alert_group(reporter, enemy, tg)
               local og = groups[other.id]
               if og then og.next_update = 0 end
             end
+            if monster and FIGHT.monster_help_worthy(enemy) then FIGHT.help_vs_monster(npc, FIGHT.monster_key(enemy), tg) end
             npc:make_object_visible_somewhen(enemy)
             count = count + 1
           end
@@ -8503,17 +8739,32 @@ local function watch_sector(npc, st, squad, tg, short)
   r.watch_squad = squad.id
   r.watch_until = g.sector_at + hold_ms + check_ms
   r.watch_observed_at = g.sector_at
-  r.expire = math.min(r.expire, r.watch_until)
   r.target_id, r.firing, r.enemy_pos = nil, nil, nil
   r.bound_origin, r.bound_limit = r.watch_origin, WATCH_SHIFT
   r.watch_leader, r.watch_count = id, 0
+  local ahead = 0
   for m in squad:squad_members() do
     local other = roles[m.id]
     if other and other.role == "watch" and tg < other.expire then
       r.watch_count = r.watch_count + 1
       r.watch_leader = math.min(r.watch_leader, m.id)
+      if m.id < id then ahead = ahead + 1 end
     end
   end
+  -- One sentry covers the original bearing until the end. Others lower their
+  -- rifles in turn and peel off during the check. Marching squads only glance.
+  r.watch_relaxed = false
+  if not short and ahead > 0 and not squad_hot(g, tg) then
+    local ready_until = math.max(g.sector_at + hold_ms * 0.30, (g.fire_at or -math.huge) + FIGHT.hot_ms)
+    r.watch_relaxed = tg >= ready_until + (id % 4) * 1200
+    r.watch_until = r.watch_until - check_ms * math.min(1, ahead / 4)
+    if tg >= r.watch_until then
+      st.gw_sector_aborted_at = g.sector_at
+      roles[id] = nil
+      return false
+    end
+  end
+  r.expire = math.min(r.expire, r.watch_until)
   r.leash_center = home and home.position or nil
   r.leash_sqr = home and home.position and watch_leash2 or nil
   return true
@@ -9912,6 +10163,19 @@ function FIGHT.covering_rifle(npc, enemy, focus, tg)
     tactics.safe_lane(npc, aim_pos, tg) and FIGHT.fire_from(pos, aim_pos, stand)
 end
 
+-- Квадрат дальности огня по месту, где врага недавно видели, но сейчас не видно. Автомат и пулемёт прижимают и дальше
+-- своего рубежа: на штурме базы наступающие с автоматами молчали на 71-100 м, хотя линия огня была. Только тем, кто
+-- наступает: у гарнизона (hold) дальность прежняя, иначе его пулемёты выиграли бы от этого больше.
+function FIGHT.suppress_sqr(npc, r, hot_sq)
+  local max_d2 = hot_sq and math.max(SUPPRESS_DIST_SQR, 85 ^ 2) or SUPPRESS_DIST_SQR
+  if r.role ~= "hold" and FIGHT.suppress_auto_dist ^ 2 > max_d2 then
+    local w = npc:active_item() or npc:best_weapon()
+    local kind = w and tactics.weapon_kind(w)
+    if kind == "rifle" or kind == "lmg" then return FIGHT.suppress_auto_dist ^ 2 end
+  end
+  return max_d2
+end
+
 -- Огневое прижатие края укрытия/окна при свежем контакте (< 5 с) без слепой стрельбы в камыш (D131)
 function FIGHT.edge_aim(npc, st, r, enemy, ene_pos, stand, suppress_ms, proven, tg)
   if not enemy then return nil end
@@ -9934,7 +10198,7 @@ function FIGHT.edge_aim(npc, st, r, enemy, ene_pos, stand, suppress_ms, proven, 
       (not reed_return_fire and ev_age >= suppress_ms) then
     return nil
   end
-  local max_d2 = hot_sq and math.max(SUPPRESS_DIST_SQR, 85 ^ 2) or SUPPRESS_DIST_SQR
+  local max_d2 = FIGHT.suppress_sqr(npc, r, hot_sq)
   if npc:position():distance_to_sqr(ene_pos) >= max_d2 then return nil end
   if st.kind == "blind" and not proven and not r.suppress_watch and not reed_return_fire then return nil end
   local eye = at_height(npc:position(), stand and EYE_STAND or EYE_CROUCH)
@@ -9998,6 +10262,106 @@ function FIGHT.edge_aim(npc, st, r, enemy, ene_pos, stand, suppress_ms, proven, 
     end
   end
   return nil
+end
+
+-- 2026-12-28. Игрок обстреливает издалека, откуда NPC его не видят (зрение около 80 м). Раньше боец на посту стоял
+-- под пулями и смотрел в его сторону. Теперь винтовка коротко отвечает по последнему известному месту, если линия
+-- огня чистая, а между очередями боец приседает. Только пока стрелок стреляет (under_fire_from): бои ближе
+-- far_answer_dist идут как раньше.
+-- То же для стрелка-NPC (far_answer_npc): с оптикой он видит до 170 м, а цель его не видит. Ответная очередь вслепую
+-- сама обстрелом не считается, иначе два отряда без конца стреляли бы друг в друга по памяти.
+function FIGHT.far_threat(npc, enemy, tg)
+  if not (FIGHT.far_answer and enemy and IsStalker(enemy) and enemy:alive()) then return nil end
+  local eid = enemy:id()
+  if eid ~= 0 and (not FIGHT.far_answer_npc or IsWounded(enemy)) then return nil end
+  if npc:see(enemy) or character_community(npc) == "zombied" or not under_fire_from(npc, enemy) then return nil end
+  local es = eid ~= 0 and FIGHT.far_state[eid]
+  if es and es.fired_at and tg - es.fired_at < 2 * FIGHT.hot_ms and not enemy:see(npc) then return nil end
+  local pos = tactics.known_position(npc, enemy, tg, nil, FIGHT.hot_ms)
+  local d2 = pos and npc:position():distance_to_sqr(pos)
+  if not d2 or d2 < FIGHT.far_answer_dist[1] ^ 2 or d2 > FIGHT.far_answer_dist[2] ^ 2 then return nil end
+  return pos
+end
+
+-- Рядом известен другой враг: ближний бой важнее дальнего стрелка, защитник не садится за укрытие от одного него.
+function FIGHT.nearer_enemy(npc, eid, tg)
+  local s = FIGHT.far_near[npc:id()]
+  if s and s.eid == eid and tg - s.at < 1000 then return s.near end
+  local near, pos = false, npc:position()
+  for o in npc:memory_visible_objects() do
+    local obj = o:object()
+    if obj and obj:id() ~= eid and obj:id() ~= npc:id() and tg - o.level_time < KNOWN_ENEMY_MS and IsStalker(obj) and
+        obj:alive() and not IsWounded(obj) and npc:relation(obj) >= game_object.enemy and
+        pos:distance_to_sqr(obj:position()) < FIGHT.far_answer_dist[1] ^ 2 then
+      near = true
+      break
+    end
+  end
+  FIGHT.far_near[npc:id()] = {eid = eid, at = tg, near = near}
+  return near
+end
+
+-- Стреляет по памяти, поэтому кладёт очередь рядом: стрелка прижимает и заставляет сменить место, а не убивает
+-- из невидимости. Чистый ствол проверяется по самой линии: дальняя цель почти не сдвигает ствол вбок.
+function FIGHT.far_aim(npc, pos, tg, stand)
+  local w = FIGHT.loaded_weapon(npc)
+  local kind = w and tactics.weapon_kind(w)
+  if kind ~= "rifle" and kind ~= "sniper" and kind ~= "lmg" then return nil end
+  local s = FIGHT.far_state[npc:id()]
+  local from = npc:position()
+  local muzzle = at_height(from, stand and 1.4 or 0.85)
+  local dir = flat_dir(from, pos)
+  if not (s and s.side and dir) then return nil end
+  for _, side in ipairs({s.side, -s.side}) do
+    for _, h in ipairs({TARGET_HEIGHT, FIGHT.head_height}) do
+      local aim = vector():set(pos.x - dir.z * side, pos.y + h, pos.z + dir.x * side)
+      if FIGHT.bullet_line(muzzle, aim) and tactics.safe_lane(npc, aim, tg) then
+        s.fired_at = tg
+        return aim
+      end
+    end
+  end
+end
+
+-- Очередь - присел - очередь. Возвращает true, пока идёт время очереди.
+function FIGHT.far_burst(npc, tg)
+  local id = npc:id()
+  local s = FIGHT.far_state[id]
+  if not s or tg - s.at > 3000 then
+    s = {fire = false, until_at = tg + 500 + 1200 * (1 - tactics.skill(npc))}
+    FIGHT.far_state[id] = s
+  end
+  s.at = tg
+  if tg >= s.until_at then
+    s.fire = not s.fire
+    s.until_at = tg + (s.fire and math.random(1800, 3000) or math.random(2200, 3800))
+    s.side = math.random(12, 28) / 10 * (math.random(2) == 1 and 1 or -1)
+  end
+  return s.fire
+end
+
+-- Для поста кемпера (вышка): состояние и точка, куда смотреть или стрелять; nil - дальнего обстрела нет.
+function far_post_answer(npc, enemy, tg)
+  if not ENABLED or FIGHT.nav.on_ladder_now(npc) then return nil end
+  local pos = FIGHT.far_threat(npc, enemy, tg)
+  if not pos then return nil end
+  if FIGHT.far_burst(npc, tg) then
+    local aim, stand = FIGHT.far_aim(npc, pos, tg, false), false
+    if not aim then aim, stand = FIGHT.far_aim(npc, pos, tg, true), true end
+    if aim then
+      tactics.order(npc, aim, tg)
+      local sniper = FIGHT.use_sniper_fire(npc, npc:best_weapon(), pos)
+      return stand and (sniper and "threat_sniper_fire" or "threat_fire") or
+        (sniper and "hide_sniper_fire" or "hide_fire"), aim, true
+    end
+  end
+  -- присесть здесь не помогает (перила, низкий борт): пауза короче, чтобы не сидеть под пулями молча
+  local s = FIGHT.far_state[npc:id()]
+  if not s.fire and s.until_at > tg + 1200 and
+      FIGHT.bullet_line(at_height(pos, EYE_STAND), at_height(npc:position(), EYE_CROUCH)) then
+    s.until_at = tg + 1200
+  end
+  return "hide_na", at_height(pos, TARGET_HEIGHT), false
 end
 
 function FIGHT.allied_cover(npc, focus, tg, ctx)
@@ -18360,6 +18724,49 @@ function FIGHT.find_shelter(npc, r, st, focus, tg, radius, range, steps, support
   return best, best_kind, best_peek, best_protected
 end
 
+-- 2026-12-28. Защитник точки под дальним обстрелом. Обзора отсюда всё равно нет, поэтому из укрытия он за ним
+-- не выходит; кто на виду - идёт в ближайшее защищённое место в пределах точки. Винтовка на месте отвечает
+-- короткими очередями, остальные сидят пригнувшись.
+function action_squad_combat:far_defend(npc, r, enemy, pos, tg)
+  local st, lvid = self.st, npc:level_vertex_id()
+  st.bad = st.bad or {}
+  if not FIGHT.protected(npc, lvid, pos) then
+    local goal = st.far_vid and FIGHT.nav.vpos(st.far_vid)
+    local walking = goal and npc:position():distance_to_sqr(goal) > 0.65 ^ 2
+    if st.far_vid and not (usable_vid(npc, st.far_vid, st.bad) and FIGHT.protected(npc, st.far_vid, pos) and
+        (not walking or FIGHT.nav.progress(npc, st, st.far_vid, tg))) then
+      st.bad[st.far_vid] = tg + 6000
+      st.far_vid, walking = nil, nil
+    end
+    if not st.far_vid and tg >= (st.far_search_at or 0) and FIGHT.heavy_search_ok(3) then
+      st.far_search_at = tg + 3000
+      local vid, kind, peek = FIGHT.find_shelter(npc, r, st, pos, tg, 14.5, nil, {2, 4, 6.5, 9, 11.5, 14})
+      if vid and vid ~= lvid then
+        claim_vid(npc, st, vid)
+        st.far_vid, st.kind, st.peek_vid, st.at_cover, st.nav_trail = vid, kind, peek, nil, nil
+        tactics.reserve(npc, vid, tg)
+        walking = true
+      end
+    end
+    if walking then
+      if st.vid ~= st.far_vid then claim_vid(npc, st, st.far_vid) end
+      self:move_to_cover(npc, r, enemy, false, pos, tg)
+      return
+    end
+  end
+  if st.vid ~= lvid then
+    claim_vid(npc, st, lvid)
+    st.kind, st.peek_vid = rate_position(npc, lvid, pos, st.bad)
+  end
+  if not st.at_cover then st.at_cover, st.arrived_at = true, tg end
+  if self:reload_if_needed(npc, pos, tg) then return end
+  npc:set_dest_level_vertex_id(lvid)
+  local state, aim, fires = far_post_answer(npc, enemy, tg)
+  if fires then r.firing, r.fire_at = true, tg end
+  state_mgr.set_state(npc, state or "hide_na", nil, nil, {look_position = aim or pos},
+    {fast_set = true, gw_fire_target_id = fires and enemy:id() or nil})
+end
+
 function action_squad_combat:improve_cover(npc, r, enemy, focus, tg, seeking)
   local st, id = self.st, npc:id()
   local g = groups[fighter_squad[id]]
@@ -19112,6 +19519,15 @@ function FIGHT.move_look_ok(pos, dest_vid, look_pos, min_dot)
   return (mdir.x * ldir.x + mdir.z * ldir.z) >= (min_dot or 0.15)
 end
 
+-- 2026-12-28: на мостках и дамбах шириной в одну клетку, без стен, бежали молча, пока враг не окажется в 4-6 м (near),
+-- хотя укрыться там негде. Теперь стреляют на бегу и там (causeway_run_fire), как в любом другом узком месте, но только
+-- по врагу впереди, в пределах 45° от пути: дальше движок переводит ноги на боковой бег, он почти вдвое медленнее, а
+-- задерживаться на мостках нельзя.
+function FIGHT.causeway_silent(pos, dest_vid, fire_pos, near)
+  return pos:distance_to_sqr(fire_pos) > near ^ 2 and
+    not (FIGHT.causeway_fire and FIGHT.move_look_ok(pos, dest_vid, fire_pos, 0.72))
+end
+
 function action_squad_combat:move_to_cover(npc, r, enemy, see, ene_pos, tg)
   if self.st._no_sight_vid ~= self.st.vid then
     self.st.no_sight_since = nil
@@ -19297,7 +19713,8 @@ function action_squad_combat:move_to_cover(npc, r, enemy, see, ene_pos, tg)
     if on_stair or dest_d2 > 4 ^ 2 then fire_on_move = false end
     state = "assault"
   elseif clearing_choke or ((self.st.cover_upgrade or r.contact_cover or urgent_escape or urgent_post or (r.close_in and not tactics.under_fire(npc:id(), tg))) and not on_stair) then
-    if not r.leash_center and FIGHT.nav.open_causeway(npc:position(), npc:level_vertex_id()) and d_sqr > 4 ^ 2 then
+    if not r.leash_center and FIGHT.nav.open_causeway(npc:position(), npc:level_vertex_id()) and
+        FIGHT.causeway_silent(npc:position(), move_dest, ene_pos, 4) then
       fire_on_move = false
       state = "assault"
     else
@@ -19878,7 +20295,7 @@ function action_squad_combat:execute_watch(npc, r, tg)
   -- vector не имеет оператора ==: разные объекты через ~= сравнивать нельзя, только по ссылке
   if not rawequal(st.watch_origin, r.watch_origin) then
     st.watch_origin, st.anchor, st.bad = r.watch_origin, r.anchor, {}
-    st.watch_heading, st.watch_check_logged = nil, nil
+    st.watch_heading, st.watch_check_logged, st.watch_look_at = nil, nil, nil
     if st.vid and allowed(st.vid) then
       local kind, _, peek = rate_position(npc, st.vid, r.watch_focus)
       if kind == "corner" and not (peek and allowed(peek)) then
@@ -19950,20 +20367,22 @@ function action_squad_combat:execute_watch(npc, r, tg)
   end
   if r.watch_check then
     if not st.watch_check_logged then dbg("%s: checks the quiet threat sector", npc:name()); st.watch_check_logged = true end
-    if not leader or r.watch_count == 1 then
-      local angle = ({-25, 0, 25})[math.floor((tg + npc:id() % 3 * 700) / 3500) % 3 + 1]
-      local axis = flat_dir(r.watch_origin, r.watch_focus)
-      if axis then
-        axis = vector_rotate_y(axis, angle)
-        focus:set(r.watch_origin.x + axis.x * 45, r.watch_origin.y + TARGET_HEIGHT, r.watch_origin.z + axis.z * 45)
-      end
-    end
   else
     st.watch_check_logged = nil
   end
+  if r.watch_relaxed or (r.watch_check and (not leader or r.watch_count == 1)) then
+    local phase = math.floor((tg - r.watch_observed_at + (npc:id() * 1373) % 10500) / 3500)
+    local angle = (phase % 3 - 1) * 25
+    local axis = flat_dir(r.watch_origin, r.watch_focus)
+    if axis then
+      axis = vector_rotate_y(axis, angle)
+      focus:set(r.watch_origin.x + axis.x * 45, r.watch_origin.y + TARGET_HEIGHT, r.watch_origin.z + axis.z * 45)
+    end
+  end
   -- 2026-11-06: не смотреть в забор. Если прямо в сторону сектора в нескольких метрах преграда (место с обзором
   -- рядом не нашлось), наблюдать ближайшее открытое направление в пределах сектора, а не стену в шаге от себя.
-  if tg >= (st.watch_look_at or 0) then
+  if tg >= (st.watch_look_at or 0) or st.watch_seen_at ~= r.watch_observed_at then
+    st.watch_seen_at = r.watch_observed_at
     st.watch_look_at, st.watch_look = tg + 1500, nil
     local eye, axis0 = at_height(pos, EYE_STAND), flat_dir(pos, focus)
     if axis0 and not FIGHT.sight_line(eye, vector():set(pos.x + axis0.x * 6, eye.y, pos.z + axis0.z * 6)) then
@@ -19983,8 +20402,8 @@ function action_squad_combat:execute_watch(npc, r, tg)
   local spot = (st.kind == "corner" and st.peek_vid) or st.vid
   npc:set_dest_level_vertex_id(spot)
   local moving = not at_combat_spot(npc, spot, st)
-  state_mgr.set_state(npc, moving and "raid" or (peek and "threat_na" or "hide_na"), nil, nil,
-    {look_position = focus}, {fast_set = true})
+  local stance = not peek and "hide_na" or (r.watch_relaxed and "guard_na" or "threat_na")
+  state_mgr.set_state(npc, moving and "raid" or stance, nil, nil, {look_position = focus}, {fast_set = true})
 end
 
 -- Движок строит путь к вершине (в том числе через дверь), а не по лучу прямо сквозь здание.
@@ -19993,6 +20412,30 @@ function FIGHT.nav.entry_valid(npc, entry, tg)
   return not entry.cancelled and not entry.done and tg < entry.until_at and
     IsSquad(squad) and squad.id == entry.squad and squad.assigned_target_id == entry.order and
     npc:position():distance_to_sqr(entry.center) <= (FIGHT.sweep.radius + 0.5) ^ 2
+end
+
+-- 2026-12-28: бегущий на прорыв базы видел врага, но дальше move_fire_dist молчал, пока в него самого не попадут (штурм
+-- блокпоста на Кордоне). Дистанции и задержки теперь как у обычной перебежки (move_to_cover): до 55 м после 0,9 с обзора,
+-- в перестрелке - до рабочей дальности после 0,25 с. Только по врагу впереди, в пределах 45° от пути: дальше движок
+-- переводит ноги на боковой бег, он почти вдвое медленнее. И только верхом магазина (breach_run.reserve): с пустым боец
+-- встаёт перезаряжаться на открытом месте. Второй результат - бежать лицом к врагу: пуля на бегу летит туда, куда
+-- смотрит голова, к началу очереди она должна быть уже наведена.
+function FIGHT.breach_run_fire(npc, st, see, pos, waypoint, fire_pos, tg)
+  if not (FIGHT.breach_run.on and see) then return false, false end
+  if not st.breach_seen_at or tg - st.breach_seen_at >= 500 then st.breach_see_at = tg end
+  st.breach_seen_at = tg
+  if not FIGHT.move_look_ok(pos, waypoint, fire_pos, 0.72) then return false, false end
+  local id = npc:id()
+  local sq_id = fighter_squad[id]
+  local hot = tactics.under_fire(id, tg) or (hit_at[id] ~= nil and tg - hit_at[id] < 4000) or
+    (sq_id ~= nil and squad_hot(groups[sq_id], tg))
+  local reach = FIGHT.effective_range(npc, npc:active_item() or npc:best_weapon(), tg)
+  local d2 = pos:distance_to_sqr(fire_pos)
+  if d2 > (hot and reach or math.min(reach, 55)) ^ 2 then return false, false end
+  local w = FIGHT.loaded_weapon(npc)
+  local delay = d2 < FIGHT.move_fire_sqr and 0 or (hot and 250 or 900)
+  return w ~= nil and w:get_ammo_in_magazine() > (FIGHT.mag_size(w) or 30) * FIGHT.breach_run.reserve and
+    tg - st.breach_see_at >= delay, true
 end
 
 function action_squad_combat:execute_entry(npc, r, enemy, see, focus, tg)
@@ -20153,10 +20596,15 @@ function action_squad_combat:execute_entry(npc, r, enemy, see, focus, tg)
   local entry_cqb_clear = (pos:distance_to_sqr(fire_pos) <= 14 ^ 2 or
       (FIGHT.zombied.is_zombied(enemy) and pos:distance_to_sqr(fire_pos) <= 22 ^ 2)) and
     FIGHT.fire_from(pos, fire_pos, true) and FIGHT.center_muzzle_clear(pos, fire_pos, true)
-  local fires = (not entry_ladder) and not (on_causeway and pos:distance_to_sqr(fire_pos) > 6 ^ 2) and
+  local silent_lane = on_causeway and FIGHT.causeway_silent(pos, waypoint, fire_pos, 6)
+  local run_fire, run_aim = false, false
+  if entry.base_breach and not silent_lane and (FIGHT.causeway_fire or not on_causeway) then
+    run_fire, run_aim = FIGHT.breach_run_fire(npc, st, see, pos, waypoint, fire_pos, tg)
+  end
+  local fires = (not entry_ladder) and not silent_lane and
     not (nst_m and nst_m.rx_dont_shoot) and not (st.entry_rx_until and tg < st.entry_rx_until) and
-    see and pos:distance_to_sqr(fire_pos) < entry_fire_lim and
-    not (not entry_under_fire and entry.base_breach and entry.door_pos and tactics.indoor and not tactics.indoor(pos) and
+    see and (run_fire or pos:distance_to_sqr(fire_pos) < entry_fire_lim) and
+    not (not run_fire and not entry_under_fire and entry.base_breach and entry.door_pos and tactics.indoor and not tactics.indoor(pos) and
       pos:distance_to_sqr(entry.door_pos) > 7 ^ 2 and pos:distance_to_sqr(fire_pos) > 22 ^ 2 and
       pos:distance_to_sqr(entry.door_pos) < pos:distance_to_sqr(fire_pos)) and
     (entry_cqb_clear or (FIGHT.move_fire_clear(pos, waypoint, fire_pos, true) and
@@ -20167,7 +20615,7 @@ function action_squad_combat:execute_entry(npc, r, enemy, see, focus, tg)
   if fires then r.firing, r.fire_at = true, tg; tactics.order(npc, fire_pos, tg) end
   local fast_entry = entry.quick or (entry.home and entry.home < 0) or on_causeway
   local state = entry_ladder and "assault" or (fast_entry and (fires and "assault_fire" or "assault") or (fires and "raid_fire" or "raid"))
-  local entry_look = (not entry_ladder and (fires or (entry_under_fire and not FIGHT.wall_shielded(pos, fire_pos)))) and
+  local entry_look = (not entry_ladder and (fires or run_aim or (entry_under_fire and not FIGHT.wall_shielded(pos, fire_pos)))) and
     (see and {look_object = enemy} or {look_position = fire_pos}) or nil
   state_mgr.set_state(npc, state, nil, nil, entry_look,
     {fast_set = true, gw_fire_target_id = fires and enemy:id()})
@@ -20660,9 +21108,7 @@ function FIGHT.keep_stationary_spot(npc, st, r, enemy, ene_pos, tg, see, hot_sq,
   end
 end
 
-function action_squad_combat:execute()
-  action_base.execute(self)
-
+function action_squad_combat:fight()
   local npc = self.object
   local id = npc:id()
   local st = self.st
@@ -20843,6 +21289,15 @@ function action_squad_combat:execute()
       {vid = st.vid, kind = st.kind, at_cover = st.at_cover, hit = hit_at[id], pinned = pinned,
       storm_push = (groups[sq_id_ex] and groups[sq_id_ex].stage == "storm") or r.push == true or r.objective_push == true,
       answering = pinned and (st.at_cover or (hit_at[id] ~= nil and tg - hit_at[id] < 2500)) and FIGHT.answer_posture(npc, ene_pos, tg, see)}) then return end
+  if r.role == "hold" and r.leash_center and not (see or ladder_now or owns_cover or r.entry or r.redeploy or
+      r.zomb_fallback or r.service_post or r.rear_look or r.ladder_hold) then
+    local far_pos = FIGHT.far_threat(npc, enemy, tg)
+    if far_pos and not FIGHT.nearer_enemy(npc, enemy:id(), tg) then
+      self:far_defend(npc, r, enemy, far_pos, tg)
+      return
+    end
+  end
+  st.far_vid = nil
 
   if npc:path_type() ~= game_object.level_path then
     npc:set_path_type(game_object.level_path)
@@ -21398,7 +21853,7 @@ function action_squad_combat:execute()
         end
       end
       if not usable_vid(npc, st.vid) or (st.cover_upgrade and tg >= st.escape_until) or
-          not FIGHT.nav.progress(npc, st, st.vid, tg) then
+          not (FIGHT.nav.progress(npc, st, st.vid, tg) or FIGHT.nav.unfreeze(npc, st, tg)) then
         -- Drop a failed destination across role updates; don't issue the same
         -- bound again with a fresh timer or pick another point behind that wall.
         FIGHT.nav.failed(npc, st.vid, tg)
@@ -21773,6 +22228,17 @@ function action_squad_combat:execute()
   if not aim and not see and not sniper then
     aim = FIGHT.edge_aim(npc, st, r, enemy, ene_pos, stand, suppress_ms, proven, tg)
   end
+  -- наступающие отвечают издалека только игроку: перебежки в бою отрядов NPC идут как раньше
+  local far_pos = not aim and not see and (enemy:id() == 0 or r.role == "hold") and FIGHT.far_threat(npc, enemy, tg)
+  local far_fire = far_pos and (FIGHT.far_burst(npc, tg) or st.kind == "window" or st.kind == "corner")
+  if far_fire then
+    aim = FIGHT.far_aim(npc, far_pos, tg, stand)
+    if not aim and not stand then
+      aim = FIGHT.far_aim(npc, far_pos, tg, true)
+      stand = aim ~= nil
+    end
+    far_fire = aim ~= nil
+  end
   r.suppress_aim = aim
   local suppress = aim ~= nil
   local fire_lane = see or suppress
@@ -22093,7 +22559,7 @@ function action_squad_combat:execute()
       st.reed_line_at ~= nil and tg - st.reed_line_at < suppress_ms and
       not FIGHT.bullet_line(at_height(npc:position(), 1.4), at_height(aim, 1.4)) and
       not FIGHT.muzzle_clear(npc:position(), aim, true, 0)
-    if not legacy_reed_sup and (not FIGHT.muzzle_clear(npc:position(), aim, stand, 0, sup_narrow) or
+    if not legacy_reed_sup and not far_fire and (not FIGHT.muzzle_clear(npc:position(), aim, stand, 0, sup_narrow) or
         not (FIGHT.muzzle_clear(npc:position(), ene_pos, true, 1.35, sup_narrow) or
           (sup_narrow and FIGHT.window_fire_clear(npc:position(), ene_pos, true, true))) or
         not (FIGHT.muzzle_clear(npc:position(), enemy:position(), true, 1.35, sup_narrow) or
@@ -22111,6 +22577,15 @@ function action_squad_combat:execute()
   else
     state_mgr.set_state(npc, stand and "threat_na" or "hide_na", nil, nil, {look_position = idle_look}, {fast_set = true})
   end
+end
+
+function action_squad_combat:execute()
+  action_base.execute(self)
+  -- приказы позы внутри такта - свои, между тактами - чужие (refuses)
+  self.st.ticking, self.st.tick_at = true, time_global()
+  self:fight()
+  self.st.ticking = nil
+  FIGHT.nav.far_orders(self.object)
 end
 
 --------------------------------------------------------------------------------------------------------------------
@@ -22212,6 +22687,7 @@ local function npc_on_update(npc, st)
   tactics.track(npc, tg, true)
   local enemy = FIGHT.native_enemy(npc)
   if enemy or roles[id] then tactics.sample(npc, tg) end
+  if FIGHT.monster_help[id] then FIGHT.monster_help_update(npc, id, tg) end
   -- 2026-11-14: раненый враждебным NPC и лежащий известен врагам (FIGHT.finish)
   if FIGHT.finish.hit[id] and npc.health * 100 <= WOUNDED_HP then
     if tg - FIGHT.finish.hit[id] > FIGHT.finish.known_ms then
@@ -22410,6 +22886,9 @@ local function npc_on_hear_callback(npc, who_id, kind, dist_sqr, power, pos)
   local who, impact, aimed, direct, hear_wall_blocked = tactics.on_hear(npc, who_id, kind, dist_sqr, power, pos)
   if not (ENABLED and who) then return end
   local tg = time_global()
+  if FIGHT.alert_enabled and (impact or aimed) and not hear_wall_blocked and FIGHT.hired(npc:id()) then
+    gw_companion_alert.hear(npc, who, tg, pos, impact)
+  end
   local npos = npc:position()
   local area = IsSquad(squad) and duty_area(squad, tg) or nil
   if IsSquad(squad) and FIGHT.origin_departing(npc, squad, tg, area, false) and
@@ -22521,6 +23000,15 @@ end
 -- WOUNDED: смертельное попадание не в голову с шансом wound_instead_of_death оставляет бойца лежать раненым
 -- (событие движка npc_on_before_hit меняет силу попадания до урона)
 --------------------------------------------------------------------------------------------------------------------
+-- 2026-12-28: мутант ударил или убил бойца - о нём знает весь отряд, даже если сам боец уже не ответит
+function FIGHT.monster_attack(victim, monster, tg, squad)
+  if not (FIGHT.monster_help_on and FIGHT.alert_enabled) or not IsSquad(squad) then return end
+  FIGHT.rally_vs_monster(victim, monster, tg)
+  if tg - (FIGHT.monster_told[squad.id] or -1000) < 1000 then return end
+  FIGHT.monster_told[squad.id] = tg
+  alert_members(squad, monster, victim:position(), FIGHT.alert_monster_sqr, victim:id())
+end
+
 -- Здоровье считывается после применения отложенного ConditionHit; см. отдельный модуль.
 function wounded_health()
   return ENABLED and WOUNDED_HP or 20
@@ -22553,7 +23041,10 @@ local function npc_on_hit_callback(npc, amount, local_direction, who, bone_index
       local sq = get_object_squad(npc)
       record_incoming_fire(npc, who, tg, sq, nil, false, true)
       FIGHT.note_march_evade(sq, tg, true)
-      if FIGHT.alert_enabled then alert_about_shooter(npc, who, tg) end
+      if FIGHT.alert_enabled then
+        alert_about_shooter(npc, who, tg)
+        if FIGHT.reveal_on_hit and FIGHT.hired(npc:id()) then gw_companion_alert.report(npc, who, tg, true, FIGHT) end
+      end
     else
       local sq = get_object_squad(npc)
       note_squad_combat(sq, tg)
@@ -22561,6 +23052,7 @@ local function npc_on_hit_callback(npc, amount, local_direction, who, bone_index
       if IsMonster(who) and who:alive() and IsStalker(npc) then
         FIGHT.monster_hits = FIGHT.monster_hits or {}
         FIGHT.monster_hits[npc:id()] = {id = who:id(), at = tg}
+        FIGHT.monster_attack(npc, who, tg, sq)
       end
     end
   end
@@ -22650,11 +23142,14 @@ local function forget(id, destroyed)
     if not f.shooters or next(f.shooters) == nil then f.shooter_squads = nil end
   end
   hit_at[id] = nil
+  FIGHT.far_state[id] = nil
+  FIGHT.far_near[id] = nil
   fighter_squad[id] = nil
   local_contact[id] = nil
   actor_hit_at[id] = nil
   other_enemy_cache[id] = nil
   if FIGHT.monster_hits then FIGHT.monster_hits[id] = nil end
+  FIGHT.monster_help[id] = nil
   if FIGHT.rpg_backup then FIGHT.rpg_backup[id] = nil end
   FIGHT.sweep.next_npc[id], FIGHT.nav.blocked[id] = nil, nil
   if FIGHT.nav then
@@ -22731,6 +23226,9 @@ local function npc_on_death_callback(victim, who)
     next_shooter_alert[id] = nil
     record_incoming_fire(victim, who, time_global(), get_object_squad(victim), nil, false, true)
     alert_about_shooter(victim, who, time_global())
+  elseif not is_zombied_npc(victim) and type(victim.position) == "function" and IsStalker(victim) and who and
+      type(who.id) == "function" and IsMonster(who) and who:alive() then
+    FIGHT.monster_attack(victim, who, time_global(), get_object_squad(victim))
   end
   for _, entry in pairs(battle_squads) do entry.enemies[id] = nil end
   forget(id)
@@ -22783,6 +23281,7 @@ local function squad_on_remove(squad)
     FIGHT.duty_cache[squad.id] = nil
     FIGHT.own_fight_cache[squad.id] = nil
     FIGHT.evade_until[squad.id] = nil
+    FIGHT.monster_rally[squad.id], FIGHT.monster_told[squad.id] = nil, nil
     if FIGHT.depart_auto_chk then FIGHT.depart_auto_chk[squad.id] = nil end
   end
 end
@@ -22798,6 +23297,10 @@ function FIGHT.actor_on_hit(obj, amount, local_direction, who, bone_index)
   local tg = time_global()
   if FIGHT.alert_enabled then
     alert_about_shooter(victim, who, tg)
+    local hires = axr_companions and axr_companions.non_task_companions
+    if FIGHT.reveal_on_hit and hires and next(hires) then
+      gw_companion_alert.report(victim, who, tg, true, FIGHT)
+    end
   end
 end
 
@@ -22807,6 +23310,7 @@ function on_game_start()
   end
   FIGHT.evade_until = {}
   FIGHT.monster_hits = {}
+  FIGHT.monster_help, FIGHT.monster_rally, FIGHT.monster_told = {}, {}, {}
   FIGHT.rpg_backup = {}
   FIGHT.sweep.claims, FIGHT.sweep.next_npc, FIGHT.nav.blocked, FIGHT.nav.dangerous_entries = {}, {}, {}, {}
   FIGHT.nav.doors = {cache = {}, count = 0}
@@ -22855,6 +23359,7 @@ function on_game_start()
     gw_combat_wounds.configure(WOUND_CHANCE, WOUNDED_HP, DEBUG)
   end
   RegisterScriptCallback("npc_on_update", npc_on_update)
+  if FIGHT.monster_help_on then RegisterScriptCallback("monster_on_update", FIGHT.monster_on_update) end
   dbg("readiness rules: heard hostile sector and alerted posts, south-camp-alert-20261115")
   dbg("state rules: observed targets, safe help and assault lifecycle, state-stability-20261116")
   dbg("navigation rules: storey guard, free stair flights, native cover lifetime and squad aid, navigation-engagement-20261116")

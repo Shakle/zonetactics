@@ -406,10 +406,15 @@ function evaluator_dont_shoot:check_in_los(friend, be, be_pos, shooter_pos, be_d
   end
 
   -- Конус перекрёстного огня за целью (прострел насквозь или разброс)
-  if along > math.min(math.max(aim_len + 25, 45), 95) or math.abs(friend_pos.y - be_pos.y) >= 2.5 then
+  -- 2026-12-28: мутант мечется между своими, и широкий конус за ним держал отряд без огня до 40% боя. Против мутанта
+  -- промах за целью - это его рывок вбок на метр: по далёкой цели пули уходят почти по линии, по близкой - широко.
+  local vs_monster = be ~= nil and type(IsMonster) == "function" and IsMonster(be)
+  local back_lim = vs_monster and aim_len + 20 or math.min(math.max(aim_len + 25, 45), 95)
+  if along > back_lim or math.abs(friend_pos.y - be_pos.y) >= 2.5 then
     return false
   end
-  local back_r = turning and (1.35 + along * 0.09) or math.min(1.0 + along * 0.045, 2.5)
+  local back_r = vs_monster and math.min(along / math.max(aim_len, 3) * 0.95 + along * 0.015, 3.5) or
+    turning and (1.35 + along * 0.09) or math.min(1.0 + along * 0.045, 2.5)
   if perp_sqr > back_r * back_r then
     return false
   end
@@ -417,6 +422,10 @@ function evaluator_dont_shoot:check_in_los(friend, be, be_pos, shooter_pos, be_d
     return true
   end
   local clear = has_clear_backstop(be_pos, friend_pos)
+  if clear == false and vs_monster then
+    -- собака ниже бордюра или ступени, а промах над ней летит в товарища
+    clear = has_clear_backstop(shooter_pos, friend_pos)
+  end
   if clear ~= nil then
     return clear
   end
@@ -493,7 +502,9 @@ function evaluator_dont_shoot:check_all_in_los(be, lpos, be_id)
   local gw_active = sid and gw_squad_combat and type(gw_squad_combat.active_role) == "function" and
     gw_squad_combat.active_role(sid) or false
   local sm_st = gw_active and state_mgr and type(state_mgr.get_state) == "function" and state_mgr.get_state(npc) or nil
-  if (not gw_active or sm_st == "idle") and gw_squad_tactics and type(gw_squad_tactics.safe_lane) == "function" and
+  -- против мутанта линию целиком решает check_in_los: у safe_lane за целью широкий сектор для перестрелки отрядов
+  local vs_monster = be ~= nil and type(IsMonster) == "function" and IsMonster(be)
+  if (not gw_active or sm_st == "idle") and not vs_monster and gw_squad_tactics and type(gw_squad_tactics.safe_lane) == "function" and
       not gw_squad_tactics.safe_lane(npc, enemy_pos, tg) then
     return true
   end

@@ -15,6 +15,8 @@ alert_squad_radius       = 120    ; own squad members within this distance of th
 alert_base_radius        = 90     ; garrison members within this distance of the enemy
 alert_friends_radius     = 80     ; friendly NPCs of other squads within this distance of the reporter join (0 = off)
 alert_monster_radius     = 40     ; these radii when the enemy is a mutant
+monster_help             = true   ; 2026-12-28: a mutant fighting one squad member is a target for the whole squad (the engine drops mutants beyond max_ignore_distance = 25 m until they hit this very NPC); other mutants, rats, poltergeists and a cloaked bloodsucker keep the old limit
+monster_help_dist        = 70     ; ...up to this distance (m)
 hit_reveal_radius        = 175    ; reveal_attacker_on_hit only for shooters closer than this
 
 ; --- roles ---
@@ -81,6 +83,10 @@ assault_min_share        = 0.5    ; below this surviving share, regroup for reor
 crush_ratio              = 2      ; friendly power >= enemy power * this, with enough numbers: the main body bounds at once (0 = never)
 crush_cover_share        = 0.34   ; ...while this share of the squad (at least one) keeps covering fire
 move_fire_dist           = 36     ; fighters fire on the move up to this distance (closer to enemy)
+breach_run_fire          = true   ; 2026-12-28: a fighter running to breach a base fires at an enemy he sees ahead (within 45 deg of his way) beyond move_fire_dist too, as on an ordinary bound: up to 55 m after 0.9 s of view, up to the weapon's working range after 0.25 s in a firefight; false - he runs on in silence, as before
+breach_run_reserve       = 0.7    ; ...only while more than this share of the magazine is left, the rest is kept for the entrance: with an empty magazine he stops to reload in the open
+causeway_run_fire        = true   ; 2026-12-28: a fighter running along an open walkway or dam one cell wide (no walls) fires at an enemy ahead (within 45 deg of his way) at the usual distances, as in any other narrow place; false - he runs across in silence until the enemy is within 4-6 m, as before
+far_order_dist           = 200    ; 2026-12-29: a fighter led by his squad gets its orders at once up to this distance from the camera (m); beyond npc_perf_binder_far_dist (100 m on macOS) the engine updates him so rarely that an order took up to 8 s; 0 - as before
 known_enemy_ms           = 15000  ; enemies seen by the group this recently count as known
 assault_line_dist        = 22     ; first the squad bounds up to this distance from the enemy
 bound_dist               = 14     ; length of a bound there
@@ -169,6 +175,10 @@ unseen_ms                = 10000  ; the enemy not seen for this long...
 unseen_hide_factor       = 1      ; ...multiply hide time (1 = do not become passive after losing sight)
 suppress_memory_ms       = 8000   ; defenders and cover men suppress this recently seen place if the line of fire is clear
 suppress_max_dist        = 70
+suppress_auto_dist       = 100    ; 2026-12-29: attackers with a rifle or a machine gun fire at a recently seen place up to here (the garrison and the other weapons keep suppress_max_dist; 0 = off)
+far_answer               = true   ; 2026-12-28: the player shoots from beyond the sight of the NPCs (far_answer_dist): rifles answer with short bursts at his last known place and duck in between, others stay down
+far_answer_dist          = 85, 200
+far_answer_npc           = true   ; the same against an NPC shooter (scoped rifles let NPCs see up to about 170 m); a blind answering burst does not count as an attack, so two squads cannot keep each other firing
 cover_check_ms           = 2000   ; how often the npc checks that his position still covers him
 
 ; --- shared tactical decisions and active firing lines ---

@@ -1675,7 +1675,7 @@ function commit(roles, fighters, targets)
     local r, e = roles[fighters[i]:id()], targets[i]
     if r and e then
       if C.debug and r.target_id ~= e:id() then
-        printf("[gw_squad_combat] %s: assigned sector target %s", fighters[i]:name(), e:name())
+        printf("[gw_squad_combat] %s %s: assigned sector target %s", string.format("%.2f", time_global() / 1000), fighters[i]:name(), e:name())
       end
       r.target_id = e:id()
     end
