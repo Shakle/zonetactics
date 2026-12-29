@@ -53,8 +53,8 @@ end
 
 local roles_tbl = assert(find_upvalue(M.get_role, "roles"))
 local groups_tbl = assert(find_upvalue(M.cancel_sector_watch, "groups"))
-local fighter_squad_tbl = assert(find_upvalue(M.action_squad_combat.execute, "fighter_squad"))
-local hit_at_tbl = assert(find_upvalue(M.action_squad_combat.execute, "hit_at"))
+local fighter_squad_tbl = assert(find_upvalue(M.action_squad_combat.fight, "fighter_squad"))
+local hit_at_tbl = assert(find_upvalue(M.action_squad_combat.fight, "hit_at"))
 local FIGHT = assert(find_upvalue(M.evaluator_squad_combat.evaluate, "FIGHT"))
 local update_squad = assert(find_upvalue(F.callbacks.npc_on_update, "update_squad"))
 local assign_assault = assert(find_upvalue(update_squad, "assign_assault"))

@@ -7741,15 +7741,16 @@ diff --git a/src/xrGame/ai/stalker/ai_stalker.cpp b/src/xrGame/ai/stalker/ai_sta
 index 64597df..f8126b3 100644
 --- a/src/xrGame/ai/stalker/ai_stalker.cpp
 +++ b/src/xrGame/ai/stalker/ai_stalker.cpp
-@@ -491,6 +491,7 @@ void CAI_Stalker::reload(LPCSTR section)
+@@ -491,6 +491,8 @@ void CAI_Stalker::reload(LPCSTR section)
      m_disp_stand_crouch = pSettings->r_float(section, "disp_stand_crouch");
      m_disp_stand_stand_zoom = pSettings->r_float(section, "disp_stand_stand_zoom");
      m_disp_stand_crouch_zoom = pSettings->r_float(section, "disp_stand_crouch_zoom");
 +    m_disp_scope_k = READ_IF_EXISTS(pSettings, r_float, section, "disp_scope_k", 1.f);
++    m_disp_pistol_k = READ_IF_EXISTS(pSettings, r_float, section, "disp_pistol_k", 1.f);
  
      m_can_select_weapon = true;
  
-@@ -679,6 +680,14 @@ void CAI_Stalker::Die(IGameObject* who)
+@@ -679,6 +681,14 @@ void CAI_Stalker::Die(IGameObject* who)
      if (!active_item)
          return;
  
@@ -7764,7 +7765,7 @@ index 64597df..f8126b3 100644
      // CWeapon* weapon = smart_cast<CWeapon*>(active_item);
      // if (!weapon)
      //     return;
-@@ -803,6 +812,21 @@ bool CAI_Stalker::net_Spawn(CSE_Abstract* DC)
+@@ -803,6 +813,21 @@ bool CAI_Stalker::net_Spawn(CSE_Abstract* DC)
      m_fRankDisperison =
          expirienced_rank_dispersion + (novice_rank_dispersion - expirienced_rank_dispersion) * (1 - rank_k);
  
@@ -7786,7 +7787,7 @@ index 64597df..f8126b3 100644
      // Faction-editor immunity overrides per (faction, rank) and leader
      if (pSettingsFE)
      {
-@@ -1211,6 +1235,16 @@ bool CAI_Stalker::TrySkipUpdateCLLod()
+@@ -1211,6 +1236,16 @@ bool CAI_Stalker::TrySkipUpdateCLLod()
      //  - bone particles (their life time counts the frame delta per UpdateCL);
      //  - a busy weapon (see above; not in the combat tier: the weapon runs its own UpdateCL every frame anyway)
      const auto needs_every_frame = [this]() {
@@ -7803,7 +7804,7 @@ index 64597df..f8126b3 100644
          CPHMovementControl* movement_control = character_physics_support()->movement();
          return this == Level().CurrentEntity() || this == Level().CurrentViewEntity() ||
              Device.m_SecondViewport.IsSVPActive() || Device.dwFrame - spawn_time() < UCL_LOD_SPAWN_FRAMES ||
-@@ -1617,7 +1651,12 @@ bool CAI_Stalker::can_kill_pick_lod_reuse() const
+@@ -1617,7 +1652,12 @@ bool CAI_Stalker::can_kill_pick_lod_reuse() const
          return false;
      if (this == Level().CurrentEntity() || this == Level().CurrentViewEntity())
          return false;
@@ -7816,7 +7817,7 @@ index 64597df..f8126b3 100644
      const CActor* actor = Actor();
      if (enemy && actor && enemy->ID() == actor->ID())
          return false;
-@@ -2447,6 +2486,10 @@ void CAI_Stalker::net_RelcaseBatchOwn(const RelcaseBatch& batch)
+@@ -2447,6 +2487,10 @@ void CAI_Stalker::net_RelcaseBatchOwn(const RelcaseBatch& batch)
  // deactivated - ODE): always on the thread of the relcase pass.
  void CAI_Stalker::net_RelcaseBatchShared(const RelcaseBatch& batch)
  {
@@ -7831,12 +7832,14 @@ diff --git a/src/xrGame/ai/stalker/ai_stalker.h b/src/xrGame/ai/stalker/ai_stalk
 index b1cc5c2..aef3f9c 100644
 --- a/src/xrGame/ai/stalker/ai_stalker.h
 +++ b/src/xrGame/ai/stalker/ai_stalker.h
-@@ -116,6 +116,8 @@ private:
+@@ -116,6 +116,10 @@ private:
      float m_disp_stand_crouch;
      float m_disp_stand_stand_zoom;
      float m_disp_stand_crouch_zoom;
 +    // GW 2026-11-15: the shooter's own dispersion is multiplied by this while his weapon carries a scope
 +    float m_disp_scope_k;
++    // GW 2026-12-29: the same while he holds a pistol
++    float m_disp_pistol_k;
  
  private:
      float m_power_fx_factor;
@@ -7931,7 +7934,7 @@ index 064ac8b..3aba442 100644
  #include "Actor.h"
  #include "game_type.h"
  #include "npc_cpp_profile.h"
-@@ -81,6 +83,15 @@ float CAI_Stalker::GetWeaponAccuracy() const
+@@ -81,6 +83,23 @@ float CAI_Stalker::GetWeaponAccuracy() const
      //влияние ранга на меткость
      base *= m_fRankDisperison;
  
@@ -7944,10 +7947,18 @@ index 064ac8b..3aba442 100644
 +            base *= m_disp_scope_k;
 +    }
 +
++    // GW 2026-12-29: a pistol. Novices carry nothing else, and with their spread they hardly ever hurt anybody.
++    if (m_disp_pistol_k != 1.f)
++    {
++        const CWeapon* weapon = smart_cast<const CWeapon*>(inventory().ActiveItem());
++        if (weapon && StalkerSpace::convert_weapon_type(weapon->ef_weapon_type()) == StalkerSpace::WeaponTypes::Pistol)
++            base *= m_disp_pistol_k;
++    }
++
      if (!movement().path_completed())
      {
          if (movement().movement_type() == eMovementTypeWalk)
-@@ -713,39 +724,62 @@ public:
+@@ -713,39 +732,62 @@ public:
  IC bool ray_query_callback(collide::rq_result& result, LPVOID params)
  {
      ray_query_param* param = (ray_query_param*)params;
@@ -8034,7 +8045,7 @@ index 064ac8b..3aba442 100644
      return (false);
  }
  } // namespace detail::stalker::fire
-@@ -784,7 +818,7 @@ IC bool ray_query_callback(collide::rq_result& result, LPVOID params)
+@@ -784,7 +826,7 @@ IC bool ray_query_callback(collide::rq_result& result, LPVOID params)
  //   What changes: a side ray that misses the enemy no longer stops at a friend (or another enemy) far behind it.
  //   The coarse sphere test before the bone shapes is CCF_Skeleton::_RayQuery's own (bv_sphere before BuildState).
  // The tunables, saved (console_commands.cpp, CCC_Integer):
@@ -8043,7 +8054,7 @@ index 064ac8b..3aba442 100644
  int npc_ff_pick_cache_frames = 2; // the most frames in a row served from the cache
  int npc_ff_pick_cache_actor_dist = 4; // m: the actor nearer to the line of fire -> a real pick
  int npc_ff_pick_cut_behind = 5; // m: how far behind the enemy the rays still see objects
-@@ -797,7 +831,7 @@ constexpr float stalker_ff_side_angle = PI_DIV_8 * .125f;
+@@ -797,7 +839,7 @@ constexpr float stalker_ff_side_angle = PI_DIV_8 * .125f;
  // The candidate cone: wider than the side rays, its apex behind the muzzle and its far end past the ray range, so it
  // holds every bounding sphere one of the rays may cross
  constexpr float stalker_ff_cone_angle = stalker_ff_side_angle * 1.5f;
@@ -8052,7 +8063,7 @@ index 064ac8b..3aba442 100644
  constexpr float stalker_ff_far_margin = 1.f;
  // A precise hit may lie a little outside the object's bounding sphere (a bone shape vs the spatial sphere): an object
  // is tested this much before the ray enters its sphere, so its hits are still handed over in distance order
-@@ -807,6 +841,7 @@ struct stalker_ff_candidate
+@@ -807,6 +849,7 @@ struct stalker_ff_candidate
  {
      ICollisionForm* cform;
      Fsphere sphere; // the spatial sphere, the one q_ray tests
@@ -8060,7 +8071,7 @@ index 064ac8b..3aba442 100644
  };
  
  struct stalker_ff_entry
-@@ -900,7 +935,7 @@ void stalker_ff_gather(
+@@ -900,7 +943,7 @@ void stalker_ff_gather(
              continue;
          if (object == actor)
              ctx.actor_index = u32(ctx.candidates.size());
@@ -8069,7 +8080,7 @@ index 064ac8b..3aba442 100644
      }
      ctx.spatial.clear();
  
-@@ -911,7 +946,7 @@ void stalker_ff_gather(
+@@ -911,7 +954,7 @@ void stalker_ff_gather(
          if (cform && cform->Type() == cftObject && (actor->GetSpatialData().type & STYPE_COLLIDEABLE))
          {
              ctx.actor_index = u32(ctx.candidates.size());
@@ -8078,7 +8089,7 @@ index 064ac8b..3aba442 100644
          }
      }
      PERF_ADD(npc_ff_candidates, ctx.candidates.size());
-@@ -1070,7 +1105,7 @@ void CAI_Stalker::can_kill_entity_from(const Fvector& position, Fvector directio
+@@ -1070,7 +1113,7 @@ void CAI_Stalker::can_kill_entity_from(const Fvector& position, Fvector directio
  
  IC float CAI_Stalker::start_pick_distance() const
  {
@@ -8087,7 +8098,7 @@ index 064ac8b..3aba442 100644
      if (!memory().enemy().selected())
          return (result);
  
-@@ -1147,7 +1182,32 @@ void CAI_Stalker::update_can_kill_info()
+@@ -1147,7 +1190,32 @@ void CAI_Stalker::update_can_kill_info()
              cut = position.distance_to(enemy->Position()) + float(npc_ff_pick_cut_behind);
      }
      stalker_ff_gather(this, position, direction, distance, cut);
@@ -8121,7 +8132,7 @@ index 064ac8b..3aba442 100644
      stalker_ff.candidates.clear();
  
      // G2a: the aim this pick was cast for
-@@ -1186,6 +1246,20 @@ bool CAI_Stalker::ff_pick_cache_reuse(const Fvector& position, const Fvector& di
+@@ -1186,6 +1254,20 @@ bool CAI_Stalker::ff_pick_cache_reuse(const Fvector& position, const Fvector& di
          PERF_INC(npc_ff_cache_miss_target);
          return false;
      }
@@ -8142,7 +8153,7 @@ index 064ac8b..3aba442 100644
  
      // The actor's fight and the actor near the line of fire always get a real pick
      if (this == Level().CurrentEntity() || this == Level().CurrentViewEntity())
-@@ -1403,6 +1477,13 @@ void CAI_Stalker::wounded(bool value)
+@@ -1403,6 +1485,13 @@ void CAI_Stalker::wounded(bool value)
      if (!m_wounded)
          return;
  
@@ -8156,7 +8167,7 @@ index 064ac8b..3aba442 100644
      character_physics_support()->RequestDestroyCharacter();
  
      if (!agent_manager().member().registered_in_combat(this))
-@@ -1527,7 +1608,9 @@ void CAI_Stalker::update_throw_params()
+@@ -1527,7 +1616,9 @@ void CAI_Stalker::update_throw_params()
  #else
      m_throw_position = Position();
  

@@ -1209,6 +1209,7 @@ case("R33_7_help_wounded_kneel_cross_squad_wounded_floor_and_telemetry", functio
   local crit_flag = false
   local cw_env = make_env({
     printf = function(fmt, ...) logs[#logs + 1] = string.format(fmt, ...) end,
+    time_global = function() return 1000 end, -- the debug lines carry the time
     xr_wounded = { is_wounded = function() return is_wounded_flag end },
   })
   load_script("gamedata/scripts/gw_combat_wounds.script", cw_env)

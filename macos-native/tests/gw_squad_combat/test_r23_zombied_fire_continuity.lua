@@ -239,7 +239,7 @@ case("R23_5_fire_watch_preserves_idle_ms_on_target_switch_before_first_shot", fu
   local sc = setup_settled(n, f1, "cover", "open", true)
   local w = n:active_item()
   sc.st.fire_watch = { enemy = f1:id(), weapon = w:id(), idle_ms = 1200, retries = 1, last_shot_at = nil, eligible = true, at = tg - 400 }
-  local sample_fn = assert(find_upvalue(sc.act.execute, "sample_fire_watch"))
+  local sample_fn = assert(find_upvalue(sc.act.fight, "sample_fire_watch"))
   local fw = sample_fn(sc.st, n, f2, tg, { shot_at = nil, round_at = nil })
   assert(fw.enemy == f2:id(), "fire_watch must update enemy id")
   assert(fw.idle_ms == 1200 and fw.retries == 1, "fire_watch must preserve idle_ms and retries before first shot")

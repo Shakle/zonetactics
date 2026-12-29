@@ -1539,6 +1539,11 @@ function set_state(npc, state_name, callback, timeout, target, extra)
     return
   end
   if st.state_mgr then
+    -- бойца ведёт бой отряда: позу от другого скрипта (пост, работа точки) не исполняем
+    if st.squad_combat and st.squad_combat.active and gw_squad_combat and type(gw_squad_combat.refuses) == "function" and
+        gw_squad_combat.refuses(npc, state_name) then
+      return
+    end
     st.state_mgr:set_state(state_name, callback, timeout, target, extra)
   end
 end

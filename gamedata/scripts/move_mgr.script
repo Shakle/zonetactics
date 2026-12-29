@@ -66,6 +66,12 @@ function move_mgr:__init(npc)
   self.object = npc
 end
 
+-- 2026-12-29. Пока бойца ведёт бой отряда, пост им не распоряжается: его караульная поза и патрульный путь перебивали
+-- приказы боя. reset запоминает новый путь, а заступает боец, когда схема поста снова станет текущей: она начинает с reset
+function move_mgr:led_by_squad()
+  return gw_squad_combat and type(gw_squad_combat.refuses) == "function" and gw_squad_combat.refuses(self.object, "of the post") or false
+end
+
 function move_mgr:initialize(npc)
   self.object:set_callback(callback.patrol_path_in_point, self.waypoint_callback, self)
 end
@@ -303,7 +309,7 @@ end
 function move_mgr:setup_movement_by_patrol_path()
   --alun_utils.debug_write("move_mgr:setup_movement_by_patrol_path")
 
-  if (self.__disable) then
+  if (self.__disable) or self:led_by_squad() then
     return
   end
 
@@ -355,7 +361,7 @@ function move_mgr:sync_ok()
 end
 
 function move_mgr:check_nav_yield(tg)
-  if self.__disable then return false end
+  if self.__disable or self:led_by_squad() then return false end
   tg = tg or time_global()
   local yield_vid = gw_squad_combat and type(gw_squad_combat.nav_check_yield) == "function" and
     gw_squad_combat.nav_check_yield(self.object, tg) or nil
@@ -385,7 +391,7 @@ end
 
 function move_mgr:update()
   --alun_utils.debug_write("move_mgr_update")
-  if (self.__disable) then
+  if (self.__disable) or self:led_by_squad() then
     return
   end
 
@@ -739,7 +745,7 @@ end
 function move_mgr:waypoint_callback(obj, action_type, index)
   local g_tonumber = tonumber
   --printf("move_mgr:waypoint_callback(): name=%s, index=%d", self.object:name(), index)
-  if (self.__disable) then
+  if (self.__disable) or self:led_by_squad() then
     return
   end
 

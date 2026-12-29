@@ -38,7 +38,7 @@ local function find_upvalue(fn, target_name, seen, depth)
 end
 
 local roles_tbl = assert(find_upvalue(M.get_role, "roles"))
-local hit_at_tbl = assert(find_upvalue(M.action_squad_combat.execute, "hit_at"))
+local hit_at_tbl = assert(find_upvalue(M.action_squad_combat.fight, "hit_at"))
 local FIGHT = assert(find_upvalue(M.evaluator_squad_combat.evaluate, "FIGHT"))
 
 local passed = 0

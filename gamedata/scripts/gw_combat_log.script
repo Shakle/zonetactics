@@ -1,0 +1,288 @@
+-- 2026-12-29, Zone Tactics: подробный лог боя, чтобы по логу игрока было видно, что делал каждый боец.
+-- Модуль только читает состояние и пишет строки: приказов не отдаёт и на бой не влияет. Работает вместе с отладочным
+-- логом отрядного боя (ai_tweaks/gw_squad_combat.ltx, debug). Как читать строки: docs/COMBAT-LOG.md.
+
+local SAMPLE_GAP = 1500    -- мс: между отметками прошло больше - боец был не в бою отряда, это время не считаем
+local FIGHT_END = 40000    -- мс без отметок: бой отряда закончен, пишем итог
+local HIT_MEMORY = 15000   -- мс: более старые попадания в строку о гибели не входят
+local SILENT_MS = 3000     -- мс: видит врага и столько не стреляет - молчит
+local PLAYER_MS, PLAYER_IDLE_MS = 10000, 60000  -- как часто писать, где игрок: пока идёт бой и в тишине
+
+local ON = false
+local men, fights, hits, friendly = {}, {}, {}, {}
+local next_tick, next_player, settings_done = 0, 0, false
+
+local function out(fmt, ...)
+  -- printf игры знает только %s: строку собираем сами
+  printf("[gw_combat_log] %s", string.format("%.2f " .. fmt, time_global() / 1000, ...))
+end
+
+-- Имя короче, но поиск работает: "stalker_035373" находит и "sim_default_stalker_035373"
+local function short(obj)
+  if obj:id() == 0 then return "player" end
+  return (obj:name():gsub("^sim_default_", ""))
+end
+
+local function armed(obj)
+  return obj:id() == 0 or IsStalker(obj)
+end
+
+local function weapon_of(npc)
+  local w = npc:active_item()
+  if not (w and IsWeapon(w)) then return "no weapon" end
+  return w:section(), w:get_ammo_in_magazine(), w:id()
+end
+
+local function camera_m(pos)
+  local dev = type(device) == "function" and device() or nil
+  return dev and dev.cam_pos and string.format("%d", dev.cam_pos:distance_to(pos)) or "?"
+end
+
+local function faction_of(npc)
+  return type(character_community) == "function" and tostring(character_community(npc)) or "?"
+end
+
+-- В скобках - кто владеет точкой: по строкам начала и конца боя видно, взяли её или отстояли
+local function point_name(id)
+  local point = id and alife_object(id)
+  if not point then return "none" end
+  return point.owning_faction and string.format("%s (%s)", point:name(), tostring(point.owning_faction)) or point:name()
+end
+
+local function manager_of(id)
+  local storage = db.storage[id]
+  return storage and storage.state_mgr or nil
+end
+
+local function place_of(st, order)
+  if order == "smartcover" then return "animated" end
+  if st and st.at_cover then return tostring(st.kind) end
+  return st and st.vid and "on_the_way" or "no_place"
+end
+
+local function protected(place)
+  return place == "corner" or place == "window" or place == "animated"
+end
+
+-- Первая отметка бойца в этом бою: кто он и с чем пришёл
+local function enlist(npc, id, tg)
+  local squad = get_object_squad(npc)
+  local key = squad and squad.id or id
+  local f = fights[key]
+  if not f then
+    if not next(fights) then next_player = 0 end
+    f = {name = squad and squad:name() or npc:name(), from = tg, at = tg, list = {}, home = squad and squad.smart_id,
+      goal = squad and squad.assigned_target_id}
+    fights[key] = f
+    out("fight starts: squad %s, %d men, at point %s, order: %s", f.name, squad and squad:npc_count() or 1,
+      point_name(f.home), point_name(f.goal))
+  end
+  local m = {id = id, name = short(npc), key = key, from = tg, at = tg, time = 0, cover = 0, open = 0, moving = 0, stuck = 0,
+    sees = 0, silent = 0, shots = 0, reloads = 0, hits = 0, kills = 0, taken = 0, friendly = 0, seen_shots = 0}
+  men[id] = m
+  f.list[#f.list + 1] = m
+  local pos, wpn, mag = npc:position(), weapon_of(npc)
+  local storage = db.storage[id]
+  out("%s enters the fight of %s: %s, rank %s, suit %s, %s, mag %s, health %d, at %.0f,%.0f,%.0f, vertex %s, camera %s m, post %s",
+    m.name, f.name, faction_of(npc), tostring(npc:character_rank()), tostring(npc:get_visual_name()):match("[^\\/]*$"), wpn,
+    tostring(mag), npc.health * 100, pos.x, pos.y, pos.z, tostring(npc:level_vertex_id()), camera_m(pos),
+    tostring(storage and storage.active_section or "none"))
+  return m
+end
+
+-- Отметка из action_squad_combat:execute: на что ушло время с прошлой отметки
+local function sample_now(npc, st, r, tg)
+  local id = npc:id()
+  local m = men[id] or enlist(npc, id, tg)
+  local dt = tg - m.at
+  if dt < 0 or dt > SAMPLE_GAP then dt = 0 end
+  m.at, fights[m.key].at = tg, tg
+  local sm = manager_of(id)
+  m.role, m.order = r and r.role or "none", sm and sm.target_state or "none"
+  m.place = place_of(st, m.order)
+  m.time = m.time + dt
+  local tmt = npc:target_movement_type()
+  local sd = state_lib.states[m.order]
+  if tmt == move.stand and sd and (sd.movement == move.run or sd.movement == move.walk) then
+    m.stuck = m.stuck + dt
+  elseif tmt ~= move.stand then
+    m.moving = m.moving + dt
+  elseif protected(m.place) then
+    m.cover = m.cover + dt
+  else
+    m.open = m.open + dt
+  end
+  local _, mag, wpn = weapon_of(npc)
+  if wpn and wpn == m.wpn then
+    if mag < m.mag then m.shots, m.shot_at = m.shots + m.mag - mag, tg elseif mag > m.mag then m.reloads = m.reloads + 1 end
+  end
+  m.wpn, m.mag = wpn, mag
+  local enemy = npc:best_enemy()
+  if enemy and npc:see(enemy) then
+    m.sees, m.sees_at = m.sees + dt, m.sees_at or tg
+    if tg - math.max(m.shot_at or 0, m.sees_at) > SILENT_MS then m.silent = m.silent + dt end
+  else
+    m.sees_at = nil
+  end
+end
+
+-- Раз в 10 секунд на отряд, рядом со строкой "shooters in last interval"
+local function squad_now(name, fighters, info, tg)
+  local parts = {}
+  for i = 1, #fighters do
+    local npc = fighters[i]
+    local id = npc:id()
+    local m, sm = men[id], manager_of(id)
+    local _, mag = weapon_of(npc)
+    local shots = m and m.shots - m.seen_shots or 0
+    if m then m.seen_shots = m.shots end
+    parts[i] = string.format("%s %s/%s %s %s>%s enemy %sm%s hp%d mag%s shots%d upd%s cam%s", short(npc),
+      tostring(gw_squad_combat.get_role(id) or "none"), tostring(sm and sm.target_state), m and tostring(m.place) or "-",
+      tostring(npc:movement_type()), tostring(npc:target_movement_type()),
+      info.dist[i] and string.format("%d", info.dist[i]) or "?", info.sees[i] and "+" or "-", npc.health * 100, tostring(mag),
+      shots, sm and sm.__last_planner_update and string.format("%.1f", (tg - sm.__last_planner_update) / 1000) or "?",
+      camera_m(npc:position()))
+  end
+  out("squad %s men: %s", name, table.concat(parts, " | "))
+end
+
+local function percent(part, whole)
+  return whole > 0 and math.floor(part * 100 / whole + 0.5) or 0
+end
+
+-- Время - в процентах от времени в бою
+local function totals(m)
+  return string.format("shots %d, reloads %d, hits %d, kills %d, taken %d, friendly %d, cover %d, open %d, moving %d, stuck %d, " ..
+    "sees %d, silent %d", m.shots, m.reloads, m.hits, m.kills, m.taken, m.friendly, percent(m.cover, m.time),
+    percent(m.open, m.time), percent(m.moving, m.time), percent(m.stuck, m.time), percent(m.sees, m.time), percent(m.silent, m.time))
+end
+
+local SUMMED = {"time", "cover", "open", "moving", "stuck", "sees", "silent", "shots", "reloads", "hits", "kills", "taken", "friendly"}
+
+local function finish(key, f)
+  fights[key] = nil
+  local sum, dead = {}, 0
+  for _, k in ipairs(SUMMED) do sum[k] = 0 end
+  for _, m in ipairs(f.list) do
+    for _, k in ipairs(SUMMED) do sum[k] = sum[k] + m[k] end
+    if m.dead then dead = dead + 1 end
+    if men[m.id] == m then men[m.id] = nil end
+  end
+  out("fight over: squad %s, %d s, at point %s, order: %s, fighters %d, killed %d, %s", f.name, (f.at - f.from) / 1000,
+    point_name(f.home), point_name(f.goal), #f.list, dead, totals(sum))
+  for _, m in ipairs(f.list) do
+    if m.time >= 5000 then out("- %s%s: %d s, %s", m.name, m.dead and " (killed)" or "", m.time / 1000, totals(m)) end
+  end
+end
+
+local function shooter_text(who, pos)
+  if not (who and type(who.id) == "function") then return "unknown" end
+  if not armed(who) then return string.format("%s, %.0f m", short(who), who:position():distance_to(pos)) end
+  return string.format("%s (%s, rank %s, %s, %.0f m)", short(who), faction_of(who), tostring(who:character_rank()), (weapon_of(who)),
+    who:position():distance_to(pos))
+end
+
+local function hit_now(npc, amount, _, who, bone)
+  if bone == "from_death_callback" or not (amount and amount > 0) or not (who and type(who.id) == "function") then return end
+  local id, sid, tg = npc:id(), who:id(), time_global()
+  if id == sid or not (armed(who) or IsMonster(who)) then return end
+  local list = hits[id] or {}
+  hits[id] = list
+  local h = list[sid]
+  if not h or tg - h.at > HIT_MEMORY then h = {name = short(who), n = 0}; list[sid] = h end
+  h.n, h.at = h.n + 1, tg
+  local m, s = men[id], men[sid]
+  if m then m.taken = m.taken + 1 end
+  if armed(who) and id ~= 0 and npc:relation(who) < game_object.enemy then
+    if s then s.friendly = s.friendly + 1 end
+    if tg >= (friendly[sid] or 0) then
+      friendly[sid] = tg + 2000
+      out("friendly fire: %s hit by %s", short(npc), shooter_text(who, npc:position()))
+    end
+  elseif s then
+    s.hits = s.hits + 1
+  end
+end
+
+local function death_now(victim, who)
+  if type(victim.id) ~= "function" or not IsStalker(victim) then return end
+  local id, tg = victim:id(), time_global()
+  local m, by = men[id], {}
+  for _, h in pairs(hits[id] or {}) do
+    if tg - h.at <= HIT_MEMORY then by[#by + 1] = h end
+  end
+  hits[id] = nil
+  table.sort(by, function(a, b) return a.n > b.n end)
+  for i, h in ipairs(by) do by[i] = i <= 6 and h.name .. " x" .. h.n or nil end
+  if m then m.dead = true end
+  local killer = who and type(who.id) == "function" and who:id() ~= id and men[who:id()] or nil
+  if killer then killer.kills = killer.kills + 1 end
+  out("killed: %s (%s, rank %s, %s) by %s; hits in last %d s: %s", short(victim), faction_of(victim),
+    tostring(victim:character_rank()), m and string.format("%s/%s %s, %d s in the fight", m.role, m.order, m.place, (tg - m.from) / 1000)
+      or "not in a squad fight", who and type(who.id) == "function" and who:id() == id and "himself" or
+      shooter_text(who, victim:position()), HIT_MEMORY / 1000, #by > 0 and table.concat(by, ", ") or "none")
+end
+
+local function settings_line()
+  local console = type(get_console) == "function" and get_console() or nil
+  if not console then return end
+  local parts = {}
+  for _, name in ipairs({"npc_perf_binder_far_dist"}) do parts[#parts + 1] = name .. " " .. tostring(console:get_float(name)) end
+  for _, name in ipairs({"npc_perf_binder_far_interval_ms", "npc_perf_binder_far_phases", "npc_perf_motivator_far_interval",
+      "npc_perf_planner_nested_graph_search_max_nodes"}) do
+    parts[#parts + 1] = name .. " " .. tostring(console:get_integer(name))
+  end
+  out("settings: addon %s, %s", tostring(gw_zt_version and gw_zt_version.VERSION), table.concat(parts, ", "))
+end
+
+local function player_line(tg, active)
+  local actor = db.actor
+  if not (actor and actor:alive()) then return end
+  local pos, wpn, mag = actor:position(), weapon_of(actor)
+  out("player: %s, at %.0f,%.0f,%.0f, vertex %s, health %d, %s, mag %s, %s, clock %s, game time %02d:%02d, squads fighting %d",
+    level.name(), pos.x, pos.y, pos.z, tostring(actor:level_vertex_id()), actor.health * 100, wpn, tostring(mag), faction_of(actor),
+    os and os.date and os.date("%H:%M:%S") or "?", level.get_time_hours(), level.get_time_minutes(), active)
+end
+
+local function tick_now()
+  local tg = time_global()
+  if tg < next_tick then return end
+  next_tick = tg + 1000
+  local active = 0
+  for key, f in pairs(fights) do
+    if tg - f.at > FIGHT_END then finish(key, f) else active = active + 1 end
+  end
+  if tg < next_player then return end
+  next_player = tg + (active > 0 and PLAYER_MS or PLAYER_IDLE_MS)
+  if active == 0 then hits, friendly = {}, {} end
+  if not settings_done then settings_done = true; settings_line() end
+  player_line(tg, active)
+end
+
+-- Ошибка в логе не должна мешать бою: пишем её один раз и выключаемся
+local function guarded(fn)
+  return function(...)
+    if not ON then return end
+    local ok, err = pcall(fn, ...)
+    if not ok then
+      ON = false
+      printf("[gw_combat_log] switched off after an error: %s", tostring(err))
+    end
+  end
+end
+
+sample, squad = guarded(sample_now), guarded(squad_now)
+local on_hit, on_death, on_tick = guarded(hit_now), guarded(death_now), guarded(tick_now)
+
+-- Зовёт gw_squad_combat при старте игры и при переключении отладочного лога
+function configure(enabled)
+  men, fights, hits, friendly = {}, {}, {}, {}
+  next_tick, next_player, settings_done = 0, 0, false
+  ON = enabled == true
+  if not ON then return end
+  RegisterScriptCallback("actor_on_update", on_tick)
+  RegisterScriptCallback("npc_on_update", on_tick) -- игрок погиб: его обновлений больше нет, а бой идёт
+  RegisterScriptCallback("npc_on_hit_callback", on_hit)
+  RegisterScriptCallback("actor_on_hit_callback", on_hit)
+  RegisterScriptCallback("npc_on_death_callback", on_death)
+end
