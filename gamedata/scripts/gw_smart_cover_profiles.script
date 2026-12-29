@@ -1,0 +1,94 @@
+-- Отдельные боевые позы для временных укрытий отрядного боя.
+-- Старые описания карт и мирные animpoint не изменяются.
+--
+-- Система координат описания: локальная -X - лицо бойца (enter_direction), локальная -Z - его левая сторона,
+-- +Z - правая. Это проверено по настоящим картам: у ванильных combat_front с одной бойницей stand_front_left
+-- открытый край стены лежит слева (Затон 105 из 111, Юпитер 123 из 124), у stand_front_right - справа.
+
+-- Низкая стена: семейство loophole_2 (в покое сидя за стеной, для огня поднимается над ней, есть
+-- настоящие no_look-клипы для огня вслепую поверх стены).
+local function numbered_pose(number)
+  local tree = number == 4 or number == 5
+  local prefix = "loophole_" .. number .. "_"
+  local low_block = number == 8
+  local function clips(suffix, shoot)
+    local result = {idle = {prefix .. suffix .. "idle_0"}}
+    if shoot then result.shoot = {prefix .. suffix .. "shoot_1"} end
+    return {animations = result}
+  end
+  -- The fixed-foot lookout can leave the eyes behind a rounded trunk. Step out to look without firing.
+  local lookout = tree and "attack_" or "look_"
+  local actions = {idle = clips("", false), lookout = clips(lookout, false), fire = clips("attack_", true),
+    reload = {animations = {idle = {prefix .. "reload_0"}}}}
+  local phases = {{"lookout", lookout}, {"fire", "attack_"}}
+  if number == 2 then
+    phases[#phases + 1] = {"fire_no_lookout", "no_look_"}
+    actions.fire_no_lookout = clips("no_look_", true)
+  end
+  local transitions = {}
+  for _, pair in ipairs(phases) do
+    transitions[#transitions + 1] = {action_from = "idle", action_to = pair[1], weight = 1,
+      animations = {prefix .. pair[2] .. "in_0"}}
+    transitions[#transitions + 1] = {action_from = pair[1], action_to = "idle", weight = 1,
+      animations = {prefix .. pair[2] .. "out_0"}}
+  end
+  -- Families 4/5 start with the back to the trunk and turn toward local -Z during the side step.
+  -- Family 8 also fires along -Z but enters facing the low block.
+  local along_z = low_block or tree
+  local x, z = along_z and 0 or -1, along_z and -1 or 0
+  local loophole = {id = "fire", fov_position = vector():set(0, 0, 0),
+    fov_direction = vector():set(x, 0, z), enter_direction = vector():set(x, 0, tree and 1 or z),
+    danger_fov_direction = vector():set(x, 0, z), fov = along_z and 90 or 92, danger_fov = 120, range = 90,
+    enterable = true, exitable = true, usable = true, transitions = transitions, actions = actions}
+  local function step(animation)
+    return {{precondition_functor = "smart_covers.script_functor_true", precondition_params = "",
+      actions = {{animation = animation, position = vector():set(0, 0, 0),
+        body_state = tree and move.standing or move.crouch, movement_type = move.run}}}}
+  end
+  return {need_weapon = true, loopholes = {loophole}, transitions = {
+    {vertex0 = "", vertex1 = "fire", weight = 1, actions = step(prefix .. "in_front_0")},
+    {vertex0 = "fire", vertex1 = "", weight = 1, actions = step("")}}}
+end
+
+-- Угол: ванильные клипы stand_front_left / stand_front_right из CoP с ванильной геометрией бойницы. Боец стоит
+-- лицом к стене, сектор огня 70° смещён на 35° к открытому краю. Отдельных no_look-клипов у них нет (ванильный
+-- fire_no_lookout просто повторяет высовывание), поэтому огонь вслепую здесь не объявляется.
+local function corner_pose(side)
+  local prefix = "loophole_stand_front_" .. side .. "_"
+  local lateral = side == "left" and -1 or 1
+  local function clips(suffix, shoot)
+    local result = {idle = {prefix .. suffix .. "idle_0"}}
+    if shoot then result.shoot = {prefix .. suffix .. "shoot_1"} end
+    return {animations = result}
+  end
+  local transitions = {}
+  for _, pair in ipairs({{"lookout", "look_"}, {"fire", "attack_"}}) do
+    transitions[#transitions + 1] = {action_from = "idle", action_to = pair[1], weight = 1.2,
+      animations = {prefix .. pair[2] .. "in_0"}}
+    transitions[#transitions + 1] = {action_from = pair[1], action_to = "idle", weight = 1.2,
+      animations = {prefix .. pair[2] .. "out_0"}}
+  end
+  local loophole = {id = "fire", fov_position = vector():set(0, 0, 0),
+    fov_direction = vector():set(-1, 0, 0.7 * lateral), enter_direction = vector():set(-1, 0, 0),
+    danger_fov_direction = vector():set(-1, 0, lateral), fov = 84, danger_fov = 105, range = 90,
+    enterable = true, exitable = true, usable = true, transitions = transitions,
+    actions = {idle = clips("", false), lookout = clips("look_", false), fire = clips("attack_", true),
+      reload = {animations = {idle = {prefix .. "reload_0"}}}}}
+  local function step(animation)
+    return {{precondition_functor = "smart_covers.script_functor_true", precondition_params = "",
+      actions = {{animation = animation, position = vector():set(0, 0, 0),
+        body_state = move.crouch, movement_type = move.run}}}}
+  end
+  return {need_weapon = true, loopholes = {loophole}, transitions = {
+    {vertex0 = "", vertex1 = "fire", weight = 1, actions = step("loophole_stand_in_front_" .. side .. "_0")},
+    {vertex0 = "fire", vertex1 = "", weight = 1, actions = step("")}}}
+end
+
+-- Сдвиг центра сектора огня относительно лица бойца (atan 0.7), градусы. Нужен контроллеру для геометрии угла.
+corner_fov_offset = 35
+
+function definitions()
+  return {gw_tactical_low = numbered_pose(2), gw_tactical_low_block = numbered_pose(8),
+    gw_tactical_corner = corner_pose("left"), gw_tactical_corner_right = corner_pose("right"),
+    gw_tactical_tree_left = numbered_pose(4), gw_tactical_tree_right = numbered_pose(5)}
+end

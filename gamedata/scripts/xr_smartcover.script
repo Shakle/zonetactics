@@ -274,6 +274,10 @@ function add_to_binder(npc, ini, scheme, section, storage)
 end
 
 function set_scheme(npc, ini, scheme, section, gulag_name)
+  -- Release the temporary combat descriptor before binding the scripted scheme.
+  if gw_smart_cover and gw_smart_cover.owns(npc:id()) then
+    gw_smart_cover.release(npc, time_global(), false, "scripted cover took over")
+  end
   local st = xr_logic.assign_storage_and_bind(npc, ini, scheme, section)
 
   st.logic = xr_logic.cfg_get_switch_conditions(ini, section, npc)
