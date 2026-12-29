@@ -649,7 +649,24 @@ end
 -- ============================================================================
 -- OPTIMIZED UPDATE LOOP
 -- ============================================================================
+-- Online NPCs evaluate conditions against actor_faction from their first Think,
+-- so it has to be known before any early return in the actor callbacks below.
+local function resolve_actor_faction()
+  local sim = alife()
+  local actor = sim and sim:actor()
+  local community = actor and actor:community()
+  if type(community) ~= "string" then
+    return nil
+  end
+  local faction = community:gsub("^actor_", "")
+  if faction == "" or faction == "none" then
+    return nil
+  end
+  return faction
+end
+
 local function actor_on_first_update_optimized()
+  actor_faction = resolve_actor_faction() or actor_faction
   first_update_done = true
   last_actor_update = time_global()
   if sim_offline_control and type(sim_offline_control.rebuild_squads_by_level) == "function" then
@@ -668,15 +685,15 @@ function actor_on_first_update()
 end
 
 local function actor_on_update_optimized()
+  if not actor_faction then
+    actor_faction = resolve_actor_faction()
+  end
+
   if is_precache_active() then
     return
   end
 
   local tg = time_global()
-
-  if not actor_faction then
-    actor_faction = alife():actor():community():sub(7)
-  end
 
   local actor_interval = 10000
   if get_console() then

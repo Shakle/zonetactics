@@ -304,8 +304,15 @@ function is_enemy(obj, enemy, no_memory)
   end
 
   if (obj:has_info("npcx_is_companion") or enemy:has_info("npcx_is_companion")) then
-    -- If companion is in stealth mode then ignore combat greater than 30m unless enemy is in combat with actor
-    if (obj:has_info("npcx_beh_substate_stealth") or enemy:has_info("npcx_beh_substate_stealth")) then
+    if axr_companions and axr_companions.non_task_companions and axr_companions.non_task_companions[id] and
+        obj:has_info("npcx_is_companion") then
+      local contact = st and st.beh and st.beh.escort_contact
+      if contact and contact.id == ene_id and gw_companion_alert.out_of_reach(obj, enemy, contact) then return false end
+      -- A hired escort in stealth ignores distant targets unless they attack the actor.
+      if obj:has_info("npcx_beh_substate_stealth") and obj:position():distance_to_sqr(enemy:position()) > 900 and
+          not xr_conditions.is_enemy_fighting_actor(enemy, obj) then return false end
+    elseif (obj:has_info("npcx_beh_substate_stealth") or enemy:has_info("npcx_beh_substate_stealth")) then
+      -- Preserve quest and opposing NPC behaviour.
       if not (fighting_with_actor_npcs[id] or fighting_with_actor_npcs[ene_id]) then
         if (enemy:position():distance_to_sqr(obj:position()) < 900) then
           return false
@@ -413,11 +420,15 @@ function is_enemy(obj, enemy, no_memory)
       end
       if (dist > 3600) then
         -- limit combat range to 60m during heavy rain, surges or if they are story related
+        -- 2026-12-28: у игрока тоже есть story id ("actor", se_actor.script), и дальше 60 м он не был врагом, даже
+        -- расстреливая бойца. Пока он стреляет по бойцу, его отряду или точке (incoming), story id игрока не считается;
+        -- игрок, который не стреляет, по-прежнему не враг дальше 60 м. Уже начатый бой отряд, как и раньше, ведёт, пока
+        -- видит цель (gw_squad_combat, FIGHT.allowed_target).
         if
           ((xr_conditions.surge_started and xr_conditions.surge_started()) or
             (psi_storm_manager and psi_storm_manager.is_started and psi_storm_manager.is_started()) or
             (not incoming and level.rain_factor() >= 0.5) or get_object_story_id(id) or
-            get_object_story_id(ene_id))
+            (get_object_story_id(ene_id) and not (is_actor and incoming)))
          then
           return false
         end

@@ -368,13 +368,17 @@ function sim_combat_manager:exchange(squad, enemy)
   end
 
   local allies, enemies = self:side_counts(squad)
-  local flank_bonus = allies > enemies and math.min(12, (allies - enemies) * 4) or 0
-  local enemy_flank = enemies > allies and math.min(12, (enemies - allies) * 4) or 0
+  -- Бонус за численность: 4 за лишний отряд, не больше 5 (то же в sim_offline_control.meta_combat_tick). До
+  -- 2026-12-28 потолок был 12: это вся разница между новичком и легендой, полную базу слабых не брали и мастера.
+  -- Бой двух отрядов против одного не изменился: на нём стоит баланс зомбированных (sim_zombied_balance.lua, O7).
+  local flank_bonus = allies > enemies and math.min(5, (allies - enemies) * 4) or 0
+  local enemy_flank = enemies > allies and math.min(5, (enemies - allies) * 4) or 0
 
   local winner, loser = squad, enemy
   if math.random(30, 70) + ((squad_power + flank_bonus) - (enemy_power + enemy_flank)) < 50 then
     -- N-vs-1 fix: having allies nearby should not multiply the initiating side's self-losses per tick.
-    if allies > enemies and math.random() > (enemies / allies) then
+    -- Прощается не больше половины таких потерь (раньше при 5 против 1 - 80%).
+    if allies > enemies and math.random() > math.max(0.5, enemies / allies) then
       return nil
     end
     winner, loser = enemy, squad
