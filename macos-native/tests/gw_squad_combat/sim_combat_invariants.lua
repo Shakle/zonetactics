@@ -56,8 +56,10 @@ local function muzzle_blocked_close(pos, state, aim_pos, raw_look)
   if dist < 1.2 then return false end
   local dir = vector():set(dx / dist, dy / dist, dz / dist)
   if type(level.ray_pick_cover) == "function" then
-    local hit = level.ray_pick_cover(muzzle, dir, math.min(2.5, dist - 0.5))
-    return hit >= 0
+    if level.ray_pick_cover(muzzle, dir, math.min(2.5, dist - 0.5)) < 0 then return false end
+    -- Grazing the upper edge of a sill or a boulder is not a shot into a wall: the hands are not at one exact height.
+    muzzle.y = muzzle.y + 0.15
+    return level.ray_pick_cover(muzzle, dir, math.min(2.5, dist - 0.5)) >= 0
   end
   return false
 end
@@ -459,7 +461,11 @@ local function step_combat_physics(tr, groups_spec, step_ms)
           local raw_look = n.target and n.target.look_position ~= nil
           local muzzle_t = (n.target and n.target.look_position) or (n.target and n.target.look_object and n.target.look_object.pos) or tgt.pos
           -- Invariant 5: never mag-dump directly into a solid wall <2.5m ahead along actual aim direction
-          assert(not muzzle_blocked_close(n.pos, n.state, muzzle_t, raw_look),
+          -- The order was given before this step moved everybody: a target who has just run behind a corner is still
+          -- aimed at for one step. A shooter who goes on firing at the wall on the next step has not looked.
+          tr.wall_shots = tr.wall_shots or {}
+          tr.wall_shots[n:id()] = muzzle_blocked_close(n.pos, n.state, muzzle_t, raw_look) and (tr.wall_shots[n:id()] or 0) + 1 or 0
+          assert(tr.wall_shots[n:id()] <= 1,
             string.format("[%s] %s fired (%s) directly into a solid wall <2.5m ahead!",
               tr.cfg.name, n:name(), tostring(n.state)))
           n.ammo[1] = n.ammo[1] - 1

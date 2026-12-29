@@ -313,7 +313,7 @@ case("3_xr_reach_task_diag_formatting_and_tight_cohesion", function()
   local T = 50000
   local logs = {}
   local u_pos = newproxy(true)
-  local coords = { x = 10.25, y = 2.5, z = 20.75 }
+  local coords = { x = 10.21, y = 2.5, z = 20.79 } -- not halfway: builds of luajit round 10.25 differently
   getmetatable(u_pos).__index = function(_, k)
     if k == "distance_to" then
       return function(_, o)

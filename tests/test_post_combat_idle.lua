@@ -1,5 +1,5 @@
 -- Regression tests for post_combat_idle.script (Bug #1: peaceful ladder/order branches disarm timer to 0, not nil).
-local scripts_dir = arg[1] or "/Volumes/WD 512GB/gw-alt-ai-addon/gamedata/scripts"
+local scripts_dir = arg[1] or "gamedata/scripts"
 
 local function read_file(path)
   local f = assert(io.open(path, "rb"))

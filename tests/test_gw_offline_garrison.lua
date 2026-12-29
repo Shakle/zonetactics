@@ -1,7 +1,7 @@
 -- Comprehensive unit tests for Zone Tactics 1.0.3 offline combat, packed garrison,
 -- named 1-man officer slot exemption, PDA fighter counts, and Clear Sky vanilla cleanup.
 -- Run: luajit tests/test_gw_offline_garrison.lua gamedata/scripts
-local scripts_dir = assert(arg[1], "scripts directory required")
+local scripts_dir = arg[1] or "gamedata/scripts"
 
 local function read_file(path)
   local f = assert(io.open(path, "rb"))

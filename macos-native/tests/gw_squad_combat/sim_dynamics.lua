@@ -73,8 +73,8 @@ end
 local function walkable(ax, az, bx, bz)
   if in_water(bx, bz) then return false end
   for _, w in ipairs(walls) do
-    -- w[6] == "reed": marsh reeds/bushes are passable
-    if w[6] ~= "reed" and seg_t(ax, az, bx, bz, w[1], w[2], w[3], w[4]) then return false end
+    -- w[6] == "reed": marsh reeds/bushes are passable; "hill": the crest of a ridge, walked over but not seen or shot through
+    if w[6] ~= "reed" and w[6] ~= "hill" and seg_t(ax, az, bx, bz, w[1], w[2], w[3], w[4]) then return false end
   end
   return true
 end
