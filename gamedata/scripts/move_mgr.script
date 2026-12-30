@@ -72,6 +72,12 @@ function move_mgr:led_by_squad()
   return gw_squad_combat and type(gw_squad_combat.refuses) == "function" and gw_squad_combat.refuses(self.object, "of the post") or false
 end
 
+-- 2026-12-30. Вылет в 1.0.6: пока бойца ведёт отряд, reset запоминает путь нового поста, а движок остаётся на прежнем и
+-- сообщает номера его точек. На новом пути такой точки может не быть (у патруля их 7-11, у часового одна)
+function move_mgr:engine_on_path()
+  return self.object:patrol() == self.path_walk
+end
+
 function move_mgr:initialize(npc)
   self.object:set_callback(callback.patrol_path_in_point, self.waypoint_callback, self)
 end
@@ -98,7 +104,7 @@ function move_mgr:validate_paths()
 end
 
 function move_mgr:extrapolate_callback(npc)
-  if (self.__disable) then
+  if (self.__disable) or not self:engine_on_path() then
     return
   end
   self.can_use_get_current_point_index = true
@@ -753,6 +759,11 @@ function move_mgr:waypoint_callback(obj, action_type, index)
 
   if index == -1 or index == nil then
     --printf("ERROR: move_mgr: waypoint_callback: index is -1 or nil")
+    return
+  end
+
+  -- action_type есть только у вызова из движка, свои вызовы берут номер с пути поста
+  if action_type ~= nil and not self:engine_on_path() then
     return
   end
 
