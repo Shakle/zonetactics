@@ -1,0 +1,120 @@
+-- Hired escorts only. The native planner still owns combat, sight and fire.
+-- Never allocate a squad role, change relations, or write a permanent movement order.
+local ESCORT_RADIUS_SQR = 35 ^ 2
+local COVER_RADIUS_SQR = 12 ^ 2
+local WATCH_MS = 2400
+
+local function available(npc)
+  return npc and IsStalker(npc) and npc:alive() and npc:has_info("npcx_is_companion") and
+    not npc:has_info("npcx_beh_cannot_dismiss") and not npc:has_info("npcx_beh_patrol_mode") and
+    not IsWounded(npc) and not npc:is_talking() and not npc:in_smart_cover()
+end
+
+local function allowed(npc, enemy)
+  if npc:has_info("npcx_beh_ignore_actor_enemies") then return false end
+  if npc:has_info("npcx_beh_ignore_combat") and not xr_conditions.is_enemy_fighting_actor(enemy, npc) then
+    return false
+  end
+  return npc:relation(enemy) >= game_object.enemy
+end
+
+local function valid_enemy(enemy)
+  return enemy and enemy:id() ~= 0 and IsStalker(enemy) and enemy:alive() and
+    not enemy:has_info("npcx_is_companion") and not IsWounded(enemy)
+end
+
+-- One broadcast per attacker, even when an entire group sees him at once.
+-- A hit on the player always gets its own chance after a visual report.
+function report(source, enemy, tg, hit, fight)
+  local actor = db.actor
+  if not (actor and actor:alive() and valid_enemy(enemy)) then return end
+  local actor_hit = source:id() == 0
+  local est = db.storage[enemy:id()]
+  local key = actor_hit and "__escort_actor_alert" or hit and "__escort_hit_alert" or "__escort_seen_alert"
+  if not est or (est[key] and tg - est[key] < 1500) then return end
+  local center = actor:position()
+  if not actor_hit then
+    if not source:has_info("npcx_is_companion") or source:position():distance_to_sqr(center) > ESCORT_RADIUS_SQR then return end
+    if not hit and not (available(source) and allowed(source, enemy) and source:see(enemy)) then return end
+  end
+  local focus = enemy:position()
+  local limit = hit and fight.hit_reveal_sqr or fight.alert_squad_sqr
+  if source:position():distance_to_sqr(focus) > limit then return end
+  est[key] = tg
+  for id in pairs(axr_companions.non_task_companions) do
+    local st = db.storage[id]
+    local npc = st and st.object
+    if (hit or id ~= source:id()) and available(npc) and not npc:best_enemy() and allowed(npc, enemy) then
+      local pos = npc:position()
+      if pos:distance_to_sqr(center) <= ESCORT_RADIUS_SQR and pos:distance_to_sqr(focus) <= limit and
+          (npc:see(enemy) or fight.fire_from(pos, focus, true)) and xr_combat_ignore.is_enemy(npc, enemy, true) then
+        if st.beh then st.beh.escort_contact = {id = enemy:id(), at = tg} end
+        npc:make_object_visible_somewhen(enemy)
+      end
+    end
+  end
+end
+
+-- Restrict pursuit only for a contact we supplied. Keep ordinary perception,
+-- close self-defence and the wait/point planner independent of the follow radius.
+function out_of_reach(npc, enemy, contact)
+  local age = time_global() - contact.at
+  if age < 0 or age > 60000 or not db.actor or npc:has_info("npcx_beh_wait") or
+      npc:has_info("npcx_beh_patrol_mode") or utils.load_var(npc, "fight_from_point") then return false end
+  local pos = npc:position()
+  return pos:distance_to_sqr(db.actor:position()) > ESCORT_RADIUS_SQR and
+    pos:distance_to_sqr(enemy:position()) > 25 ^ 2 and not npc:see(enemy)
+end
+
+-- An incoming burst supplies a fixed direction, never a visual contact.
+-- The position of a bullet impact alone does not identify the shooter's position.
+function hear(npc, enemy, tg, pos, impact)
+  local st = db.storage[npc:id()]
+  local beh = st and st.active_scheme == "beh" and st.beh
+  if not beh or (beh.escort_watch and tg < beh.escort_watch.until_at) then return end
+  if not (db.actor and db.actor:alive() and available(npc) and not npc:best_enemy() and valid_enemy(enemy)
+      and allowed(npc, enemy) and npc:position():distance_to_sqr(db.actor:position()) <= COVER_RADIUS_SQR) then return end
+  if xr_combat_ignore.ignore_enemy_by_overrides(npc, enemy) then return end
+  beh.escort_watch = {enemy_id = enemy:id(), until_at = tg + WATCH_MS, focus = not impact and vector():set(pos)}
+end
+
+-- Try a single nearby cover vertex, without replacing the follow target or the wait point.
+local function close_cover(npc, focus, center)
+  local pos = npc:position()
+  local cover = npc:best_cover(pos, focus, 5, 1, 175)
+  local vid = cover and cover:level_vertex_id()
+  if not vid or not isValidVertex(vid) or not npc:accessible(vid) or db.used_level_vertex_ids[vid] then return end
+  local p = utils.level_vertex_position(vid)
+  if p and math.abs(p.y - pos.y) < 1.5 and p:distance_to_sqr(pos) <= 25 and
+      p:distance_to_sqr(center) <= COVER_RADIUS_SQR then return vid end
+end
+
+-- Called only by the existing non-combat beh action. Yield immediately to
+-- other orders, a real enemy, or a player moving out of the cover radius.
+function watch(action, waiting)
+  local npc, beh = action.object, action.st
+  local w = beh.escort_watch
+  local est = db.storage[w.enemy_id]
+  local enemy = est and est.object
+  if time_global() >= w.until_at or not axr_companions.non_task_companions[npc:id()] or
+      not available(npc) or npc:best_enemy() or not valid_enemy(enemy) or not allowed(npc, enemy) or
+      not db.actor or not db.actor:alive() or npc:position():distance_to_sqr(db.actor:position()) > COVER_RADIUS_SQR or
+      beh.rally_lvid or (not waiting and utils.load_var(npc, "fight_from_point")) then
+    beh.escort_watch = nil
+    action.keep_state_until = nil
+    return false
+  end
+  local moving = false
+  if not waiting and w.focus then
+    if w.vid == nil then w.vid = close_cover(npc, w.focus, db.actor:position()) or false end
+    if w.vid and npc:accessible(w.vid) and not db.used_level_vertex_ids[w.vid] and
+        utils.level_vertex_position(w.vid):distance_to_sqr(db.actor:position()) <= COVER_RADIUS_SQR then
+      npc:set_path_type(game_object.level_path)
+      npc:set_dest_level_vertex_id(w.vid)
+      moving = npc:level_vertex_id() ~= w.vid
+    end
+  end
+  local target = w.focus and {look_position = w.focus} or nil
+  state_mgr.set_state(npc, moving and "sneak_run" or "hide_na", nil, nil, target, {fast_set = true})
+  return true
+end

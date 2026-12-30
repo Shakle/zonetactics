@@ -47,6 +47,7 @@ function action_walker_activity:activate_scheme(loading, npc)
   self:reset_scheme(loading, npc)
 end
 function action_walker_activity:reset_scheme(loading, npc)
+  self.__alert_hold = nil
   if self.st.path_walk_info == nil then
     self.st.path_walk_info = utils.path_parse_waypoints(self.st.path_walk)
   end
@@ -66,6 +67,32 @@ function action_walker_activity:reset_scheme(loading, npc)
 end
 function action_walker_activity:execute()
   action_base.execute(self)
+
+  local tg = time_global()
+  if self.move_mgr and self.move_mgr.check_nav_yield and self.move_mgr:check_nav_yield(tg) then
+    return
+  end
+  local cur_state = state_mgr.get_state(self.object)
+  local on_lad = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and
+    gw_squad_combat.on_ladder_now(self.object) ~= nil
+  local sector = (not on_lad) and cur_state ~= "sleep" and cur_state ~= "sleep_sit" and
+    gw_squad_combat and type(gw_squad_combat.alert_direction) == "function" and
+    gw_squad_combat.alert_direction(self.object, tg) or nil
+  if sector then
+    if self.in_camp == true and self.camp ~= nil then
+      self.camp:unregister_npc(self.object:id())
+      self.in_camp = nil
+      self.camp = nil
+    end
+    self.__alert_hold = true
+    state_mgr.set_state(self.object, "threat_na", nil, nil, {look_position = sector}, {fast_set = true})
+    return
+  elseif self.__alert_hold then
+    self.__alert_hold = nil
+    if self.move_mgr and self.move_mgr.continue then
+      self.move_mgr:continue()
+    end
+  end
 
   self.move_mgr:update()
 
@@ -118,6 +145,7 @@ function action_walker_activity:update()
 end
 
 function action_walker_activity:finalize()
+  self.__alert_hold = nil
   self.move_mgr:finalize()
 
   if self.in_camp == true and self.camp ~= nil then

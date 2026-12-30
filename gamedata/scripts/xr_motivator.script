@@ -38,7 +38,9 @@ local function is_bucket_due(self, key, object_id, interval)
 end
 
 local function get_update_lane(object, best_enemy)
-  if best_enemy or object:is_talking() then
+  if best_enemy or object:is_talking() or
+      (type(object.wounded) == "function" and object:wounded()) or
+      (gw_squad_combat and gw_squad_combat.combat_active and gw_squad_combat.combat_active(object)) then
     return "near"
   end
 
@@ -96,10 +98,12 @@ local function should_run_switch(self, lane, object_id)
   return is_bucket_due(self, "__npc_switch", object_id, interval)
 end
 
-local function should_run_callback(self, lane, object_id)
+local function should_run_callback(self, lane, object_id, in_combat)
   local interval
   if lane == "near" then
-    interval = perf_int("npc_perf_motivator_callback_near_interval", 800)
+    interval = in_combat and
+      perf_int("npc_perf_motivator_callback_combat_interval", 150) or
+      perf_int("npc_perf_motivator_callback_near_interval", 800)
   elseif lane == "medium" then
     interval = perf_int("npc_perf_motivator_callback_medium_interval", 1500)
   else
@@ -591,11 +595,23 @@ function motivator_binder:update(delta)
   end
 
   local best_enemy = object:best_enemy()
+  local in_combat = best_enemy ~= nil
+  local combat_entered = in_combat and not self.__had_best_enemy
+  self.__had_best_enemy = in_combat
   local lane = get_update_lane(object, best_enemy)
   local run_medium = should_run_medium(self, lane, id)
   local run_slow = should_run_slow(self, lane, id)
   local run_switch = should_run_switch(self, lane, id)
-  local run_callback = should_run_callback(self, lane, id)
+  local run_callback = should_run_callback(self, lane, id, in_combat)
+  if combat_entered then
+    run_callback = true
+    run_switch = true
+  end
+  if self.st._wake_order then
+    self.st._wake_order = nil
+    run_medium, run_slow, run_switch, run_callback = true, true, true, true
+    self.__squad_last_update = nil
+  end
 
   if run_medium and lane ~= "far" then
     local usability_profile = npc_update_profile_begin("motivator/usability")
@@ -621,7 +637,9 @@ function motivator_binder:update(delta)
     -- MEDIUM commanders: cap at 3000ms (run_slow_medium is now 2500ms, so small extra guard).
     -- FAR commanders: cap at 7000ms — idle squads far from player need very rare updates.
     local sq_now = time_global()
-    local sq_min_interval = (lane == "far") and 7000 or (lane == "medium") and 3000 or 0
+    local marching = squad.current_action == 0
+    local sq_min_interval = (lane == "far") and (marching and 2000 or 5000) or
+      (lane == "medium") and (marching and 1500 or 2500) or 0
     if sq_min_interval == 0 or not self.__squad_last_update or (sq_now - self.__squad_last_update) >= sq_min_interval then
       self.__squad_last_update = sq_now
       local squad_profile = npc_update_profile_begin("motivator/squad_update")

@@ -351,7 +351,9 @@ function add_to_binder(npc, ini, scheme, section, storage, temp)
 
   temp.action = action_fight_from_cover(npc, "act_fight_from_cover", storage)
   temp.action:add_precondition(world_property(stalker_ids.property_alive, true))
-  temp.action:add_precondition(world_property(stalker_ids.property_danger, false))
+  -- No property_danger=false precondition: the danger planner needs no enemy and this evaid false, so with an enemy
+  -- and a lingering danger (xr_danger inertion is up to 120 s) no plan existed and the npc froze. A grenade is
+  -- left to the danger schemes by the evaluator.
   temp.action:add_precondition(world_property(stalker_ids.property_anomaly, false))
   temp.action:add_precondition(world_property(evaid, true))
   temp.action:add_effect(world_property(evaid, false))

@@ -136,7 +136,8 @@ function goap_graph(st, npc)
 
   -- EVALUATORS
 
-  st.planner:add_evaluator(properties["end"], state_mgr.eva_state_mgr_end("state_mgr_end", st))
+  st._end_eval = state_mgr.eva_state_mgr_end("state_mgr_end", st)
+  st.planner:add_evaluator(properties["end"], st._end_eval)
   st.planner:add_evaluator(properties["locked"], state_mgr.eva_state_mgr_locked("state_mgr_locked", st))
   st.planner:add_evaluator(
     properties["locked_external"],
@@ -181,7 +182,8 @@ function goap_graph(st, npc)
     state_mgr_weapon.eva_state_mgr_weapon_fire("state_mgr_weapon_fire", st)
   )
 
-  st.planner:add_evaluator(properties["movement"], state_mgr_movement.eva_state_mgr_movement("state_mgr_movement", st))
+  st._movement_eval = state_mgr_movement.eva_state_mgr_movement("state_mgr_movement", st)
+  st.planner:add_evaluator(properties["movement"], st._movement_eval)
   st.planner:add_evaluator(
     properties["movement_walk"],
     state_mgr_movement.eva_state_mgr_movement_walk("state_mgr_movement_walk", st)
@@ -276,7 +278,7 @@ function goap_graph(st, npc)
 
   st.animation = state_mgr_animation.animation(npc, st, "state_mgr_animation_list")
 
-  st.npc:set_callback(callback.script_animation, st.animation.anim_callback, st.animation)
+  st.npc:set_callback(callback.script_animation, st.animation.animation_callback, st.animation)
   st.planner:add_evaluator(
     properties["animation"],
     state_mgr_animation.eva_state_mgr_animation("state_mgr_animation", st)
@@ -455,7 +457,7 @@ function goap_graph(st, npc)
 
   -- RUN_turn
 
-  action = state_mgr_movement.act_state_mgr_movement_run("state_mgr_movement_run_turn", st)
+  action = state_mgr_movement.act_state_mgr_movement_run_turn("state_mgr_movement_run_turn", st)
   action:add_precondition(wp(properties["locked"], false))
   action:add_precondition(wp(properties["animstate_locked"], false))
   action:add_precondition(wp(properties["animation_locked"], false))
@@ -475,7 +477,7 @@ function goap_graph(st, npc)
 
   -- RUN_search
 
-  action = state_mgr_movement.act_state_mgr_movement_run("state_mgr_movement_run_search", st)
+  action = state_mgr_movement.act_state_mgr_movement_run_search("state_mgr_movement_run_search", st)
   action:add_precondition(wp(properties["locked"], false))
   action:add_precondition(wp(properties["animstate_locked"], false))
   action:add_precondition(wp(properties["animation_locked"], false))

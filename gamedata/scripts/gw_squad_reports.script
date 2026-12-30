@@ -1,0 +1,359 @@
+-- Доклады своих рядовых отрядов. Здесь только сообщения и учёт событий, без изменения приказов и тактики.
+local operations, member_squads, outbox = {}, {}, {}
+local next_news, next_tick = 0, 0
+local NEWS_GAP, WAIT_GAP, STABLE_MS = 5000, 25000, 2500
+
+local function eligible(squad)
+  if not squad or squad.__gw_released or not IsSquad(squad) or IsUniqSquad(squad) or squad:npc_count() <= 0 then return false end
+  local faction = squad:get_squad_community()
+  return db.actor and faction and faction ~= "" and faction == sim_brain.actor_faction and faction ~= "monster" and faction ~= "zombied" and
+    squad:section_name():find(faction .. "_sim_squad_", 1, true) == 1 and gw_squad_roster.count(squad) > 0
+end
+
+local function fresh(op)
+  local squad = alife_object(op.id)
+  if op.faction == sim_brain.actor_faction and eligible(squad) and squad:name() == op.identity then return squad end
+end
+
+local function text(key, ...)
+  return string.format(GetString("st_gw_report_" .. key), ...)
+end
+
+local function same_level(a, b)
+  local graph = game_graph()
+  return a.m_game_vertex_id and b.m_game_vertex_id and graph:valid_vertex_id(a.m_game_vertex_id) and
+    graph:valid_vertex_id(b.m_game_vertex_id) and
+    graph:vertex(a.m_game_vertex_id):level_id() == graph:vertex(b.m_game_vertex_id):level_id()
+end
+
+local function point_name(target)
+  return GetString(target:name())
+end
+
+local function forget(id)
+  local op = operations[id]
+  if op then
+    for member in pairs(op.members) do
+      if member_squads[member] and member_squads[member].squad == id then member_squads[member] = nil end
+    end
+  end
+  operations[id] = nil
+end
+
+local function loss(op, id, name)
+  if op.members[id] ~= name or op.phase == "captured" or op.phase == "withdraw" then return end
+  local key = tostring(id) .. ":" .. name
+  if not op.dead[key] then op.dead[key], op.losses = true, op.losses + 1 end
+end
+
+local function members(op, squad)
+  -- Пропавший/переведённый NPC не объявляется погибшим; пополнение также не уменьшает потери.
+  for id, name in pairs(op.members) do
+    local se = alife_object(id)
+    if se and se:name() == name and type(se.alive) == "function" then
+      if not se:alive() then loss(op, id, name)
+      elseif se.group_id ~= squad.id then
+        op.members[id] = nil
+        if member_squads[id] and member_squads[id].squad == squad.id then member_squads[id] = nil end
+      end
+    end
+  end
+  for member in squad:squad_members() do
+    local se = alife_object(member.id)
+    if se and se.group_id == squad.id and type(se.alive) == "function" and se:alive() then
+      local name = se:name()
+      op.members[member.id] = name
+      member_squads[member.id] = {squad = squad.id, name = name}
+    end
+  end
+end
+
+local function begin(squad, target, partial)
+  if not eligible(squad) or not IsSmart(target) then return nil end
+  local op = operations[squad.id]
+  if op and (op.identity ~= squad:name() or op.target ~= target.id or op.phase == "withdraw") then
+    forget(squad.id); op = nil
+  end
+  if not op then
+    if not squad.online then return nil end
+    local leader = alife_object(squad:commander_id())
+    local name = leader and type(leader.character_name) == "function" and leader:character_name()
+    op = {id = squad.id, identity = squad:name(), faction = squad:get_squad_community(), target = target.id,
+      caption = name and text("sender", name) or GetString("st_gw_report_sender_unknown"),
+      members = {}, dead = {}, losses = 0, partial = partial or false, wait_updates = 0, updated = time_global()}
+    operations[squad.id] = op
+    members(op, squad)
+  end
+  return op
+end
+
+local function queue(op, kind, key, message)
+  local tg = time_global()
+  op.status, op.updated, op.status_at = message, tg, tg
+  if op.last_key == key then op.pending = nil; return end
+  if kind == "captured" or kind == "withdraw" then
+    op.pending = nil
+    for _, event in ipairs(outbox) do
+      if event.id == op.id and event.identity == op.identity and event.target == op.target and event.key == key then return end
+    end
+    if #outbox >= 64 then table.remove(outbox, 1) end
+    outbox[#outbox + 1] = {id = op.id, identity = op.identity, faction = op.faction, caption = op.caption,
+      target = op.target, destination = op.destination, kind = kind, key = key, message = message, at = tg}
+    return
+  end
+  if kind == "gather" and op.phase ~= "gather" then return end
+  if op.pending and op.pending.key == key then op.pending.message = message; return end
+  op.pending = {kind = kind, key = key, message = message, at = tg}
+end
+
+local function gather_place(squad, target, pos)
+  local nearest, distance = nil, 75 ^ 2
+  for _, board in pairs(SIMBOARD and SIMBOARD.smarts or {}) do
+    local smart = board.smrt
+    if smart and smart.id ~= target.id and smart.position and same_level(smart, target) then
+      local d = smart.position:distance_to_sqr(pos)
+      if d < distance then nearest, distance = smart, d end
+    end
+  end
+  return nearest and point_name(nearest)
+end
+
+function gather(squad, target, pos, missing, reason)
+  local op = begin(squad, target)
+  if not op or op.phase == "captured" then return end
+  op.phase = "gather"
+  if not op.place_checked then op.place, op.place_checked = gather_place(squad, target, pos), true end
+  local message = op.place and text("gather_at", op.place, point_name(target)) or text("gather", point_name(target))
+  if missing > 0 then message = message .. " " .. text("missing", missing) end
+  if reason == "hold" then message = message .. " " .. GetString("st_gw_report_hold_order")
+  elseif missing == 0 then
+    message = message .. " " .. GetString(reason == "reinforcements" and "st_gw_report_reinforcements" or "st_gw_report_allies")
+  end
+  queue(op, "gather", "gather:" .. reason .. ":" .. missing, message)
+end
+
+function attack(squad, target, partial)
+  local op = begin(squad, target, partial)
+  if not op or op.phase == "captured" then return end
+  op.phase = "attack"
+  queue(op, "attack", "attack", text(partial and "engaged" or "attack", point_name(target)))
+end
+
+local function moving_away(squad, op, target)
+  local previous = alife_object(op.target)
+  if not IsSmart(previous) then return false end
+  local dx, dz = squad.position.x - previous.position.x, squad.position.z - previous.position.z
+  return dx * dx + dz * dz < 100 or
+    dx * (target.position.x - squad.position.x) + dz * (target.position.z - squad.position.z) > 0
+end
+
+function order(squad, target)
+  local op = squad and operations[squad.id]
+  if not op or not target or target.id == (op.destination or op.target) then return end
+  -- 2026-11-15: выход на уцелевший вражеский отряд у точки (gw_squad_hunt) - часть той же атаки, а не новый приказ
+  if gw_squad_hunt and gw_squad_hunt.active(squad.id) then return end
+  if op.phase == "attack" and IsSmart(target) and target.owning_faction == op.faction and
+    gw_squad_combat.recent_contact(squad.id) and eligible(squad) and moving_away(squad, op, target) then
+    op.phase, op.destination, op.capture_candidate = "withdraw", target.id, nil
+    queue(op, "withdraw", "withdraw:" .. target.id, text("withdraw", point_name(target)))
+  else
+    forget(squad.id)
+  end
+end
+
+local function enemies_at(target, faction)
+  local board = SIMBOARD and SIMBOARD.smarts and SIMBOARD.smarts[target.id]
+  for id in pairs(board and board.squads or {}) do
+    local other = alife_object(id)
+    if IsSquad(other) and gw_squad_roster.count(other) > 0 and other.position and same_level(other, target) and
+      other.position:distance_to_sqr(target.position) < 60 ^ 2 and
+      game_relations.is_factions_enemies(other:get_squad_community(), faction) then return true end
+  end
+  return false
+end
+
+-- Вызывается при реальной смене владельца. Доклад ждёт окончания зачистки, а не просто смены цвета флага.
+function captured(target, previous_owner)
+  if not db.actor or target.owning_faction ~= sim_brain.actor_faction or previous_owner == target.owning_faction then
+    return false
+  end
+  local reported = false
+  for _, op in pairs(operations) do
+    if op.target == target.id and op.phase == "attack" then
+      local squad = fresh(op)
+      if squad and same_level(squad, target) and squad.position:distance_to_sqr(target.position) <= 80 ^ 2 then
+        op.capture_candidate, op.updated, reported = true, time_global(), true
+      end
+    end
+  end
+  return reported
+end
+
+function status(squad)
+  local op = squad and operations[squad.id]
+  if op and op.identity == squad:name() and eligible(squad) and
+    squad.assigned_target_id == (op.destination or op.target) and time_global() - (op.status_at or op.updated) < (op.phase == "captured" and 60000 or 10000) then return op.status end
+end
+
+local function squad_update(squad)
+  if not squad or squad.__gw_released then return end
+  local op = operations[squad.id]
+  if not op then
+    -- Уже идущий бой после установки/загрузки: прошлые потери неизвестны и не выдаются за нулевые.
+    if squad.online and squad.current_action == 0 and gw_squad_combat.recent_contact(squad.id) and eligible(squad) then
+      local target = squad.assigned_target_id and alife_object(squad.assigned_target_id)
+      if IsSmart(target) and target.owning_faction ~= squad:get_squad_community() and same_level(squad, target) and
+        squad.position:distance_to_sqr(target.position) < 100 ^ 2 then attack(squad, target, true) end
+    end
+    return
+  end
+  if not fresh(op) then forget(op.id); return end
+  local target_id = squad.assigned_target_id
+  if target_id ~= (op.destination or op.target) then
+    local target = target_id and alife_object(target_id)
+    if target then order(squad, target) else forget(op.id) end
+    return
+  end
+  if time_global() < (op.next_check or 0) then return end
+  op.next_check = time_global() + 1000
+  if op.phase ~= "captured" and op.phase ~= "withdraw" then
+    members(op, squad)
+    op.updated = time_global()
+  end
+end
+
+local function death(squad, se)
+  local op = squad and operations[squad.id]
+  if op and se and type(se.name) == "function" then loss(op, se.id, se:name()) end
+end
+
+local function client_death(npc)
+  if not npc then return end
+  local owner = member_squads[npc:id()]
+  local op = owner and operations[owner.squad]
+  if op and owner.name == npc:name() then
+    local current = get_object_squad(npc)
+    if not IsSquad(current) or current.id == owner.squad then loss(op, npc:id(), npc:name()) end
+  end
+end
+
+local function add_member(squad, se)
+  local op = squad and operations[squad.id]
+  if op and se and op.phase ~= "captured" and op.phase ~= "withdraw" then
+    op.dead[tostring(se.id) .. ":" .. se:name()] = nil
+    op.members[se.id] = se:name(); member_squads[se.id] = {squad = squad.id, name = se:name()}
+  end
+end
+
+local function update()
+  local tg = time_global()
+  if tg < next_tick or not db.actor then return end
+  next_tick = tg + 500
+  local selected
+  for id, op in pairs(operations) do
+    local squad = fresh(op)
+    if not squad or tg - op.updated > 600000 then
+      forget(id)
+    else
+      local current = squad.assigned_target_id
+      if current ~= (op.destination or op.target) then
+        local target = current and alife_object(current)
+        if target then order(squad, target) else forget(id) end
+      end
+      if operations[id] == op and op.capture_candidate then
+        local target = alife_object(op.target)
+        if not IsSmart(target) or target.owning_faction ~= op.faction then
+          op.capture_candidate = nil
+        elseif not enemies_at(target, op.faction) then
+          members(op, squad)
+          op.phase, op.capture_candidate = "captured", nil
+          queue(op, "captured", "captured", text(op.partial and "captured_partial" or "captured", point_name(target), op.losses))
+        end
+      end
+      local pending = operations[id] == op and op.pending
+      if pending and (tg - pending.at > 60000 or pending.kind ~= op.phase) then op.pending = nil; pending = nil end
+      if pending and (pending.kind ~= "gather" or
+        (tg - pending.at >= STABLE_MS and tg >= (op.next_wait or 0) and op.wait_updates < 3)) then
+        local priority = pending.kind == "captured" and 3 or (pending.kind == "gather" and 1 or 2)
+        if not selected or priority > selected.priority or
+          (priority == selected.priority and pending.at < selected.event.at) then selected = {op = op, event = pending, priority = priority} end
+      end
+    end
+  end
+  -- Итоговый доклад не теряется, если отряд уже получил следующую задачу до освобождения радиоэфира.
+  for i = #outbox, 1, -1 do
+    local event = outbox[i]
+    local squad, target = fresh(event), alife_object(event.kind == "withdraw" and event.destination or event.target)
+    local valid = squad and tg - event.at <= 60000 and IsSmart(target) and target.owning_faction == event.faction
+    if event.kind == "withdraw" and squad and squad.assigned_target_id ~= event.destination then valid = false end
+    if not valid then
+      table.remove(outbox, i)
+    elseif event.kind ~= "captured" or not enemies_at(target, event.faction) then
+      local priority = event.kind == "captured" and 3 or 2
+      if not selected or priority > selected.priority or (priority == selected.priority and event.at < selected.event.at) then
+        selected = {event = event, terminal = true, priority = priority}
+      end
+    end
+  end
+  if not selected or tg < next_news then return end
+  local op, pending = selected.op, selected.event
+  local author = op or pending
+  -- Общая настройка SMS сохраняет действие; при выключении старые доклады не копятся до включения.
+  if axr_main.config:r_value("mm_options", "enable_enable_sms", 1, true) then
+    utils.news_params(author.caption, pending.message, getSenderSmsIcon(author.faction), 0, 8000)
+    printf("[squad_report] %s: %s", author.identity, pending.message)
+  end
+  next_news = tg + NEWS_GAP
+  if selected.terminal then
+    for i, event in ipairs(outbox) do if event == pending then table.remove(outbox, i); break end end
+  else
+    op.last_key, op.pending = pending.key, nil
+    if pending.kind == "gather" then op.next_wait, op.wait_updates = tg + WAIT_GAP, op.wait_updates + 1 end
+  end
+end
+
+local function copy(value)
+  if type(value) ~= "table" then return value end
+  local out = {}; for k, v in pairs(value) do out[k] = copy(v) end; return out
+end
+
+local function save(data)
+  data.gw_squad_reports = {version = 1, operations = copy(operations), outbox = copy(outbox)}
+end
+
+local function reset()
+  operations, member_squads, outbox, next_news, next_tick = {}, {}, {}, 0, 0
+end
+
+local function load(data)
+  reset()
+  local saved = data.gw_squad_reports
+  if type(saved) ~= "table" or saved.version ~= 1 or type(saved.operations) ~= "table" then return end
+  local tg = time_global()
+  outbox = type(saved.outbox) == "table" and copy(saved.outbox) or {}
+  for _, event in ipairs(outbox) do event.at = tg end
+  for id, value in pairs(saved.operations) do
+    if type(id) == "number" and type(value) == "table" and value.id == id and type(value.identity) == "string" and
+      type(value.members) == "table" and type(value.dead) == "table" then
+      local op = copy(value)
+      op.updated, op.status_at, op.next_check, op.next_wait = tg, tg, nil, tg + (op.wait_updates > 0 and WAIT_GAP or 0)
+      if op.pending then op.pending.at = tg end
+      operations[id] = op
+      for member, name in pairs(op.members) do member_squads[member] = {squad = id, name = name} end
+    end
+  end
+end
+
+function on_game_start()
+  reset()
+  RegisterScriptCallback("squad_on_update", squad_update)
+  RegisterScriptCallback("squad_on_npc_death", death)
+  RegisterScriptCallback("npc_on_death_callback", client_death)
+  RegisterScriptCallback("squad_on_add_npc", add_member)
+  RegisterScriptCallback("squad_on_remove", function(squad) if squad then forget(squad.id) end end)
+  RegisterScriptCallback("smart_terrain_on_capture_finished", captured)
+  RegisterScriptCallback("actor_on_update_slow", update)
+  RegisterScriptCallback("actor_on_net_destroy", reset)
+  RegisterScriptCallback("save_state", save)
+  RegisterScriptCallback("load_state", load)
+end

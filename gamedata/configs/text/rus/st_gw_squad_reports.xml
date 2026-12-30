@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<string_table>
+    <string id="st_gw_report_sender">
+        <text>Отряд «%s»</text>
+    </string>
+    <string id="st_gw_report_sender_unknown">
+        <text>Командир отряда</text>
+    </string>
+    <string id="st_gw_report_status">
+        <text>Доклад</text>
+    </string>
+    <string id="st_gw_report_gather">
+        <text>Собираемся перед атакой точки «%s».</text>
+    </string>
+    <string id="st_gw_report_gather_at">
+        <text>Собираемся у точки «%s» перед атакой «%s».</text>
+    </string>
+    <string id="st_gw_report_missing">
+        <text>Ждём бойцов своего отряда: %s.</text>
+    </string>
+    <string id="st_gw_report_reinforcements">
+        <text>Ждём подкрепления перед атакой.</text>
+    </string>
+    <string id="st_gw_report_hold_order">
+        <text>Удерживаем позицию и ждём нового приказа.</text>
+    </string>
+    <string id="st_gw_report_allies">
+        <text>Ждём готовности остальных отрядов.</text>
+    </string>
+    <string id="st_gw_report_attack">
+        <text>Пошли в атаку на точку «%s».</text>
+    </string>
+    <string id="st_gw_report_engaged">
+        <text>Вступили в бой за точку «%s».</text>
+    </string>
+    <string id="st_gw_report_withdraw">
+        <text>Прекращаем атаку. Отходим к своей точке «%s».</text>
+    </string>
+    <string id="st_gw_report_captured">
+        <text>Точка «%s» взята. Потери нашего отряда за атаку: %s.</text>
+    </string>
+    <string id="st_gw_report_captured_partial">
+        <text>Точка «%s» взята. Подтверждённые потери нашего отряда: %s.</text>
+    </string>
+</string_table>

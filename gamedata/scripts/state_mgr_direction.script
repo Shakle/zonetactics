@@ -27,6 +27,12 @@ function eva_state_mgr_direction:evaluate()
       look_dir.y = 0
     end
 
+    local dlen2 = (look_dir.x or 0) * (look_dir.x or 0) + (look_dir.y or 0) * (look_dir.y or 0) + (look_dir.z or 0) * (look_dir.z or 0)
+    if dlen2 < 1e-4 then
+      self:callback()
+      return true
+    end
+
     look_dir:normalize()
     if utils.vector_cmp_prec(sight_type.m_vector, look_dir, 0.01) ~= true then
       return false
@@ -66,12 +72,19 @@ function eva_state_mgr_direction:evaluate()
       return false
     end
 
-    local dir = vector():sub(look_position, npc:position())
-    if look_object_type(npc, st) then
-      dir.y = 0
+    local dir = look_position
+    if sight_position_type ~= CSightParams.eSightTypePosition then
+      dir = vector():sub(look_position, npc:position())
+      if look_object_type(npc, st) then dir.y = 0 end
+      local dlen2 = dir.x * dir.x + dir.y * dir.y + dir.z * dir.z
+      if dlen2 < 1e-4 then
+        self:callback()
+        return true
+      end
+      dir:normalize()
     end
-    dir:normalize()
-    if utils.vector_cmp_prec(sight_type.m_vector, dir, 0.01) ~= true then
+    local tol = sight_position_type == CSightParams.eSightTypePosition and 0.05 or 0.01
+    if utils.vector_cmp_prec(sight_type.m_vector, dir, tol) ~= true then
       return false
     end
 
@@ -137,13 +150,26 @@ function act_state_mgr_direction_turn:turn()
 end
 
 function look_at_object(npc, st)
-  local obj = db.storage[st.look_object] and db.storage[st.look_object].object or level.object_by_id(st.look_object)
+  local id = st.look_object
+  if id == nil then
+    return
+  end
+  local obj = (id == 0 and db and db.actor) or
+    (db and db.storage and db.storage[id] and db.storage[id].object) or
+    (level and type(level.object_by_id) == "function" and level.object_by_id(id)) or nil
   if (obj) then
     st.point_obj_dir = look_object_type(npc, st)
     if st.point_obj_dir == true then
       npc:set_sight(obj, true, false, false)
     else
       npc:set_sight(obj, true, true)
+    end
+  else
+    -- Stale/despawned look_object would keep direction_turn (51) active indefinitely.
+    st.look_object = nil
+    st.point_obj_dir = nil
+    if st.look_position or st.look_dir then
+      turn(npc, st, true)
     end
   end
 end
@@ -203,6 +229,12 @@ function look_position_type(npc, st)
     return state_lib.states[st.target_state].direction
   end
 
+  -- Точка огня уже в мировых координатах (корпус/голова). Движок сам вычитает позицию глаз.
+  -- Направление от ног добавляло к высоте цели ещё высоту стрелка.
+  local weapon = state_lib.states[st.target_state].weapon
+  if st.look_position and (weapon == "fire" or weapon == "sniper_fire") then
+    return CSightParams.eSightTypePosition
+  end
   if st.look_position or st.look_dir then
     return look.direction
   end
@@ -222,7 +254,21 @@ function turn(npc, st, check)
     if (look_object_type(npc, st)) then
       st.look_dir.y = 0
     end
-    st.look_dir:normalize()
+    local dlen2 = (st.look_dir.x or 0) * (st.look_dir.x or 0) + (st.look_dir.y or 0) * (st.look_dir.y or 0) + (st.look_dir.z or 0) * (st.look_dir.z or 0)
+    if dlen2 < 1e-4 then
+      local nd = type(npc.direction) == "function" and npc:direction() or nil
+      local dy = look_object_type(npc, st) and 0 or (nd and nd.y or 0)
+      local dx, dz = nd and nd.x or 0, nd and nd.z or 0
+      local nlen2 = dx * dx + dy * dy + dz * dz
+      if nlen2 > 1e-4 then
+        local nl = math.sqrt(nlen2)
+        st.look_dir = vector():set(dx / nl, dy / nl, dz / nl)
+      else
+        st.look_dir = vector():set(1, 0, 0)
+      end
+    else
+      st.look_dir:normalize()
+    end
     npc:set_sight(look.direction, st.look_dir, true)
   elseif (st.look_object) then
     look_at_object(npc, st)
@@ -233,19 +279,30 @@ function turn(npc, st, check)
         return
       end
     end
+    if look_position_type(npc, st) == CSightParams.eSightTypePosition then
+      npc:set_sight(CSightParams.eSightTypePosition, st.look_position, true)
+      return
+    end
     local dir = vector():sub(st.look_position, npc:position())
     if (look_object_type(npc, st)) then
       dir.y = 0
     end
-    dir:normalize()
-    if utils.vector_cmp(dir, vector():set(0, 0, 0)) then
-      st.look_position =
-        vector():set(
-        npc:position().x + npc:direction().x,
-        npc:position().y + npc:direction().y,
-        npc:position().z + npc:direction().z
-      )
-      dir = npc:direction()
+    local dlen2 = dir.x * dir.x + dir.y * dir.y + dir.z * dir.z
+    if dlen2 < 1e-4 then
+      local nd = npc:direction()
+      local np = npc:position()
+      local dy = look_object_type(npc, st) and 0 or (nd and nd.y or 0)
+      local dx, dz = nd and nd.x or 0, nd and nd.z or 0
+      local nlen2 = dx * dx + dy * dy + dz * dz
+      if nlen2 > 1e-4 then
+        local nl = math.sqrt(nlen2)
+        dir = vector():set(dx / nl, dy / nl, dz / nl)
+      else
+        dir = vector():set(1, 0, 0)
+      end
+      st.look_position = vector():set(np.x + dir.x, np.y + dir.y, np.z + dir.z)
+    else
+      dir:normalize()
     end
     npc:set_sight(look.direction, dir, true)
   else

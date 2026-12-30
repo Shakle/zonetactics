@@ -69,7 +69,30 @@ local function lmove_ns(npc, vid, st)
   return vid
 end
 
+local function in_gw_squad_combat(npc)
+  if not (npc and gw_squad_combat) then
+    return false
+  end
+  local nid = type(npc.id) == "function" and npc:id() or nil
+  if nid and type(gw_squad_combat.active_role) == "function" then
+    local ar = gw_squad_combat.active_role(nid)
+    if ar ~= nil and ar ~= false then
+      return true
+    end
+  end
+  if type(gw_squad_combat.combat_active) == "function" and gw_squad_combat.combat_active(npc) == true then
+    return true
+  end
+  if type(gw_squad_combat.squad_fighting) == "function" and gw_squad_combat.squad_fighting(npc) == true then
+    return true
+  end
+  return false
+end
+
 local function can_cause_panic(npc, cls)
+  if in_gw_squad_combat(npc) then
+    return false
+  end
   local rank = ranks.get_obj_rank_name(npc)
   local cause_panic_clsids
   if (rank == "novice") then
@@ -239,6 +262,10 @@ function evaluator_stalker_panic:evaluate()
     return false
   end
 
+  if in_gw_squad_combat(npc) then
+    return false
+  end
+
   local st = db.storage[npc:id()]
   if (st) and (st.active_scheme == "camper" or st.help_wounded and st.help_wounded.selected_id ~= nil) then
     return false
@@ -398,8 +425,12 @@ function action_stalker_panic:execute()
   end
 
   local see = npc:see(enemy)
+  local mem_pos = (not see) and npc:memory_position(enemy) or nil
   local ene_pos =
-    see and alun_utils.safe_bone_pos(enemy, "bip01_spine") or vector():set(npc:memory_position(enemy)) or nil
+    see and alun_utils.safe_bone_pos(enemy, "bip01_spine") or (mem_pos and vector():set(mem_pos)) or nil
+  if not (ene_pos) then
+    return
+  end
   ene_pos.y = ene_pos.y + 0.2
   local dist = ene_pos:distance_to_sqr(npc:position())
 
@@ -537,6 +568,9 @@ function configure_actions(npc, ini, scheme, section, stype, temp)
     xr_actions_id.state_mgr + 2,
     xr_actions_id.alife
   }
+  if (_G.schemes and _G.schemes["squad_combat"] and gw_squad_combat and gw_squad_combat.actid) then
+    p[#p + 1] = gw_squad_combat.actid
+  end
 
   for i = 1, #p do
     action = manager:action(p[i])

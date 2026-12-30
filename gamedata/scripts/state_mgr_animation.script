@@ -46,7 +46,7 @@ function eva_state_mgr_animation_locked:evaluate()
   --	if self.st.fast_set == true then
   --		return false
   --	end
-  return self.st.animation.states.anim_marker ~= nil
+  return self.st.animation.states.anim_marker ~= nil and self.st.animation.states.anim_marker ~= 3
 end
 
 --' Играем входную анимацию
@@ -63,6 +63,23 @@ function act_state_mgr_animation_start:initialize()
 end
 function act_state_mgr_animation_start:execute()
   action_base.execute(self)
+  if self.st and self.st.animation and self.st.animation.states and
+      self.st.animation.states.anim_marker ~= nil and
+      self.object and type(self.object.animation_count) == "function" and
+      self.object:animation_count() == 0 then
+    self.st.animation:set_state(nil, true)
+    self.st.animation.states.current_state = nil
+    self.st.animation.states.target_state = nil
+    self.st.animation.states.anim_marker = nil
+    local target_anim = state_lib and state_lib.states and state_lib.states[self.st.target_state] and
+      state_lib.states[self.st.target_state].animation or nil
+    if target_anim ~= nil then
+      self.st.animation:set_state(target_anim)
+    end
+    if type(self.st.animation.set_control) == "function" then
+      self.st.animation:set_control()
+    end
+  end
 end
 function act_state_mgr_animation_start:finalize()
   action_base.finalize(self)
@@ -82,6 +99,18 @@ function act_state_mgr_animation_stop:initialize()
 end
 function act_state_mgr_animation_stop:execute()
   action_base.execute(self)
+  if self.st and self.st.animation and self.st.animation.states and
+      self.st.animation.states.anim_marker ~= nil and
+      self.object and type(self.object.animation_count) == "function" and
+      self.object:animation_count() == 0 then
+    self.st.animation:set_state(nil, true)
+    self.st.animation.states.current_state = nil
+    self.st.animation.states.target_state = nil
+    self.st.animation.states.anim_marker = nil
+    if type(self.st.animation.set_control) == "function" then
+      self.st.animation:set_control()
+    end
+  end
 end
 function act_state_mgr_animation_stop:finalize()
   action_base.finalize(self)
@@ -106,6 +135,7 @@ function animation:__init(npc, mgr, anim_path)
     next_rnd = nil,
     seq_id = 1
   }
+  self.pending_attach = {}
 end
 -- Передача управления данному экземпляру класса.
 function animation:set_control()
@@ -152,16 +182,33 @@ function animation:set_state(new_state, fast_set)
       state = self.anim_path.animations[self.states.current_state]
     end
 
-    if state ~= nil and state.out ~= nil then
+    if state ~= nil then
       local wpn_slot = self:weapon_slot()
-      local anim_for_slot = self:anim_for_slot(wpn_slot, state.out)
+      if state.out ~= nil then
+        local anim_for_slot = self:anim_for_slot(wpn_slot, state.out)
 
-      if anim_for_slot ~= nil then
-        for k, next_anim in pairs(anim_for_slot) do
-          if type(next_anim) == "table" then
-            self:process_special_action(next_anim)
+        if anim_for_slot ~= nil then
+          for k, next_anim in pairs(anim_for_slot) do
+            if type(next_anim) == "table" then
+              self:process_special_action(next_anim)
+            end
           end
         end
+      end
+      if (self.states.anim_marker == MARKER_IN or state.out == nil) and state.into ~= nil then
+        local into_for_slot = self:anim_for_slot(wpn_slot, state.into)
+        if into_for_slot ~= nil then
+          for k, next_anim in pairs(into_for_slot) do
+            if type(next_anim) == "table" and next_anim.a ~= nil then
+              self:detach_item(next_anim.a)
+            end
+          end
+        end
+      end
+    end
+    if self.pending_attach ~= nil then
+      for sec, _ in pairs(self.pending_attach) do
+        self:detach_item(sec)
       end
     end
 
@@ -474,15 +521,156 @@ local removable = {
 	["hand_radio_r"] = true
 }
 --]]
+local function get_se_object(id)
+  if not id then
+    return nil
+  end
+  if type(alife_object) == "function" then
+    return alife_object(id)
+  end
+  local sim = type(alife) == "function" and alife() or nil
+  return sim and type(sim.object) == "function" and sim:object(id) or nil
+end
+
+local function release_se_object(se_itm)
+  if not se_itm then
+    return
+  end
+  if type(alife_release) == "function" then
+    alife_release(se_itm, true)
+  else
+    local sim = type(alife) == "function" and alife() or nil
+    if sim and type(sim.release) == "function" then
+      sim:release(se_itm, true)
+    end
+  end
+end
+
+local function detach_and_release_section(npc, sec)
+  if not (npc and sec) then
+    return
+  end
+  local released = {}
+  local function handle_item(itm)
+    if not itm then
+      return
+    end
+    local iid = type(itm.id) == "function" and itm:id() or nil
+    if iid and released[iid] then
+      return
+    end
+    if type(itm.enable_attachable_item) == "function" then
+      itm:enable_attachable_item(false)
+    end
+    if iid then
+      released[iid] = true
+      local se_itm = get_se_object(iid)
+      if se_itm then
+        release_se_object(se_itm)
+      end
+    end
+  end
+  if type(npc.iterate_inventory) == "function" then
+    npc:iterate_inventory(function(_, item)
+      if item and type(item.section) == "function" and item:section() == sec then
+        handle_item(item)
+      end
+    end, npc)
+  end
+  if type(npc.object) == "function" then
+    for _ = 1, 8 do
+      local itm = npc:object(sec)
+      if not itm then
+        break
+      end
+      local iid = type(itm.id) == "function" and itm:id() or nil
+      if iid and released[iid] then
+        break
+      end
+      handle_item(itm)
+      if not iid then
+        break
+      end
+    end
+  end
+end
+
 -- Auto-attach newly created item for special animation
 -- requires axr_main function CreateTimeEvent
-local function delayed_attach(id)
-  local itm = id and level.object_by_id(id)
+local function delayed_attach(id, npc_id, sec, expected_state, anim_ref)
+  if not id then
+    return true
+  end
+
+  local st = npc_id and db and db.storage and db.storage[npc_id] or nil
+  local sm = st and st.state_mgr or nil
+  local anim = anim_ref
+  if not anim and sm then
+    anim = sm.animation
+  elseif anim and sm and anim.mgr == sm and sm.animation ~= anim and sm.animstate ~= anim then
+    anim = nil
+  end
+
+  local se_itm = get_se_object(id)
+  if not se_itm then
+    local itm = level and type(level.object_by_id) == "function" and level.object_by_id(id) or nil
+    if itm and type(itm.enable_attachable_item) == "function" then
+      itm:enable_attachable_item(false)
+    end
+    if anim and anim.pending_attach and sec and anim.pending_attach[sec] == id then
+      anim.pending_attach[sec] = nil
+    end
+    return true
+  end
+
+  local npc = (st and st.object) or
+    (npc_id and level and type(level.object_by_id) == "function" and level.object_by_id(npc_id) or nil)
+  local alive = npc ~= nil and type(npc.alive) == "function" and npc:alive() == true
+  local state_ok = anim ~= nil and anim.states ~= nil and
+    (expected_state == nil or anim.states.target_state == expected_state)
+  local pending_ok = anim ~= nil and anim.pending_attach ~= nil and sec ~= nil and anim.pending_attach[sec] == id
+
+  if not (alive and state_ok and pending_ok) then
+    local itm = level and type(level.object_by_id) == "function" and level.object_by_id(id) or nil
+    if itm and type(itm.enable_attachable_item) == "function" then
+      itm:enable_attachable_item(false)
+    end
+    if anim and anim.pending_attach and sec and anim.pending_attach[sec] == id then
+      anim.pending_attach[sec] = nil
+    end
+    release_se_object(se_itm)
+    return true
+  end
+
+  local itm = level and type(level.object_by_id) == "function" and level.object_by_id(id) or nil
   if (itm) then
     itm:enable_attachable_item(true)
+    anim.pending_attach[sec] = nil
     return true
   end
   return false
+end
+
+function animation:detach_item(sec)
+  if not sec then
+    return
+  end
+  if self.pending_attach and self.pending_attach[sec] then
+    local pid = self.pending_attach[sec]
+    self.pending_attach[sec] = nil
+    if type(RemoveTimeEvent) == "function" then
+      RemoveTimeEvent(pid, "delayed_attach")
+    end
+    local p_itm = level and type(level.object_by_id) == "function" and level.object_by_id(pid) or nil
+    if p_itm and type(p_itm.enable_attachable_item) == "function" then
+      p_itm:enable_attachable_item(false)
+    end
+    local se_p = get_se_object(pid)
+    if se_p then
+      release_se_object(se_p)
+    end
+  end
+  detach_and_release_section(self.npc, sec)
 end
 
 -- Обработка спецдействий
@@ -491,29 +679,38 @@ function animation:process_special_action(action_table)
   -- Производим действия находящиеся на 1 позиции
   -- Аттач предмета
   if action_table.a ~= nil then
-    local itm = self.npc:object(action_table.a)
+    local sec = action_table.a
+    self.pending_attach = self.pending_attach or {}
+    local old_pid = self.pending_attach[sec]
+    if old_pid then
+      self.pending_attach[sec] = nil
+      if type(RemoveTimeEvent) == "function" then
+        RemoveTimeEvent(old_pid, "delayed_attach")
+      end
+      local old_itm = level and type(level.object_by_id) == "function" and level.object_by_id(old_pid) or nil
+      if old_itm and type(old_itm.enable_attachable_item) == "function" then
+        old_itm:enable_attachable_item(false)
+      end
+      local old_se = get_se_object(old_pid)
+      if old_se then
+        release_se_object(old_se)
+      end
+    end
+    local itm = self.npc:object(sec)
     if (itm) then
       itm:enable_attachable_item(true)
     else
-      local se_itm = alife():create(action_table.a, vector(), 0, 0, self.npc:id())
+      local se_itm = alife():create(sec, vector(), 0, 0, self.npc:id())
       if (se_itm) then
-        CreateTimeEvent(se_itm.id, "delayed_attach", 0, delayed_attach, se_itm.id)
+        self.pending_attach[sec] = se_itm.id
+        local expected_state = self.states.target_state or self.states.current_state
+        CreateTimeEvent(se_itm.id, "delayed_attach", 0, delayed_attach, se_itm.id, self.npc:id(), sec, expected_state, self)
       end
     end
   end
   -- Детач предмета
   if action_table.d ~= nil then
-    local itm = self.npc:object(action_table.d)
-    if itm then
-      itm:enable_attachable_item(false)
-      --if (removable[action_table.d]) then
-      local sim = alife()
-      local se_itm = sim:object(itm:id())
-      if (se_itm) then
-        alife_release(se_itm, true)
-      end
-    --end
-    end
+    self:detach_item(action_table.d)
   end
   -- Отыграть звук
   if action_table.s ~= nil then

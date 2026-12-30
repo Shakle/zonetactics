@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<string_table>
+    <string id="st_gw_report_sender">
+        <text>Squad "%s"</text>
+    </string>
+    <string id="st_gw_report_sender_unknown">
+        <text>Squad commander</text>
+    </string>
+    <string id="st_gw_report_status">
+        <text>Report</text>
+    </string>
+    <string id="st_gw_report_gather">
+        <text>Rallying before the attack on "%s".</text>
+    </string>
+    <string id="st_gw_report_gather_at">
+        <text>Rallying at "%s" before attacking "%s".</text>
+    </string>
+    <string id="st_gw_report_missing">
+        <text>Waiting for squad members: %s.</text>
+    </string>
+    <string id="st_gw_report_reinforcements">
+        <text>Waiting for reinforcements before attacking.</text>
+    </string>
+    <string id="st_gw_report_hold_order">
+        <text>Holding position and awaiting new orders.</text>
+    </string>
+    <string id="st_gw_report_allies">
+        <text>Waiting for the other squads to get ready.</text>
+    </string>
+    <string id="st_gw_report_attack">
+        <text>Moving to attack "%s".</text>
+    </string>
+    <string id="st_gw_report_engaged">
+        <text>Engaged in the fight for "%s".</text>
+    </string>
+    <string id="st_gw_report_withdraw">
+        <text>Breaking off the attack. Falling back to our point "%s".</text>
+    </string>
+    <string id="st_gw_report_captured">
+        <text>Point "%s" secured. Our squad lost %s during the attack.</text>
+    </string>
+    <string id="st_gw_report_captured_partial">
+        <text>Point "%s" secured. Confirmed losses in our squad: %s.</text>
+    </string>
+</string_table>

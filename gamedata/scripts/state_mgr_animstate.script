@@ -67,6 +67,23 @@ function act_state_mgr_animstate_start:initialize()
 end
 function act_state_mgr_animstate_start:execute()
   action_base.execute(self)
+  if self.st and self.st.animstate and self.st.animstate.states and
+      self.st.animstate.states.anim_marker ~= nil and
+      self.object and type(self.object.animation_count) == "function" and
+      self.object:animation_count() == 0 then
+    self.st.animstate:set_state(nil, true)
+    self.st.animstate.states.current_state = nil
+    self.st.animstate.states.target_state = nil
+    self.st.animstate.states.anim_marker = nil
+    local target_animstate = state_lib and state_lib.states and state_lib.states[self.st.target_state] and
+      state_lib.states[self.st.target_state].animstate or nil
+    if target_animstate ~= nil then
+      self.st.animstate:set_state(target_animstate)
+    end
+    if type(self.st.animstate.set_control) == "function" then
+      self.st.animstate:set_control()
+    end
+  end
 end
 function act_state_mgr_animstate_start:finalize()
   action_base.finalize(self)
@@ -86,6 +103,18 @@ function act_state_mgr_animstate_stop:initialize()
 end
 function act_state_mgr_animstate_stop:execute()
   action_base.execute(self)
+  if self.st and self.st.animstate and self.st.animstate.states and
+      self.st.animstate.states.anim_marker ~= nil and
+      self.object and type(self.object.animation_count) == "function" and
+      self.object:animation_count() == 0 then
+    self.st.animstate:set_state(nil, true)
+    self.st.animstate.states.current_state = nil
+    self.st.animstate.states.target_state = nil
+    self.st.animstate.states.anim_marker = nil
+    if type(self.st.animstate.set_control) == "function" then
+      self.st.animstate:set_control()
+    end
+  end
 end
 function act_state_mgr_animstate_stop:finalize()
   action_base.finalize(self)
