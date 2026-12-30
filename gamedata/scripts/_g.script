@@ -1,3 +1,9 @@
+if package and package.config and package.config:sub(1, 1) == "/" then
+  -- macOS: the engine glues its module path to the default one without ";", so require() finds no script of the game.
+  -- require() does not see addon folders either: addon_zt is the link to the addon that its launchers make.
+  package.path = package.path .. ";./addon_zt/gamedata/?.script;./gamedata/?.script;./gamedata/?.lua"
+end
+
 --  Pankzey
 --[[  General Scripting TIPS
 
