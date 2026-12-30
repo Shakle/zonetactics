@@ -46,6 +46,6 @@
         <text>Zone Tactics %s</text>
     </string>
     <string id="st_gw_addon_menu_badge_patch">
-        <text>Zone Tactics %s (Patch %s)</text>
+        <text>Zone Tactics %s - Patch %s</text>
     </string>
 </string_table>

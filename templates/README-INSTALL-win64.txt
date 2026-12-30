@@ -1,14 +1,14 @@
-Global War — Тактика Зоны (Zone Tactics) 1.0.6 (Windows x64)
+Global War — Тактика Зоны (Zone Tactics) 1.0.6 - Патч 1 (Windows x64)
 ============================================================
 
 RU — Установка (офлайн, без перезаписи ванильных файлов)
 -------------------------------------------------------
 Предварительно скачайте:
 1. Чистый Global War 0.5.5 (с установленными патчами 0.5.5-patch1..5).
-2. Архив аддона GW-ZT-1.0.6-win64.zip.
+2. Архив аддона GW-ZT-1.0.6-patch1-win64.zip.
 
 Установка (2 шага — полностью изолированная папка, 0 файлов в корне):
-1. Откройте GW-ZT-1.0.6-win64.zip и перетащите папку addons в папку Global War 0.5.5
+1. Откройте GW-ZT-1.0.6-patch1-win64.zip и перетащите папку addons в папку Global War 0.5.5
    (рядом с fsgame.ltx). В корне НЕ появится ни одного лишнего файла —
    всё содержимое аддона ляжет в одну папку addons\zonetactics\.
    (Если распаковать архив целиком, рядом добавится только эта инструкция README-INSTALL.txt.)
@@ -19,7 +19,7 @@ RU — Установка (офлайн, без перезаписи ванил�
    пишутся всегда автоматически даже в обычном Start-ZT.exe.
    Пускач сам найдёт fsgame.ltx в корне Global War и подключит все файлы
    игры (database, gamedata, appdata с сейвами).
-   В главном меню над версией игры появится янтарная строка «Тактика Зоны 1.0.6».
+   В главном меню над версией игры появится янтарная строка «Тактика Зоны 1.0.6 - Патч 1».
    Для игры в чистый Global War запускайте официальный Global War Launcher.
    Запуск через Steam (статус «в игре», оверлей и скриншоты Steam): оригинальный Зов Припяти
    должен быть установлен в Steam, его файлы менять не нужно. В свойствах игры в Steam
@@ -59,10 +59,10 @@ EN — Quick Install (Offline, Non-Destructive Overlay)
 -----------------------------------------------------
 Pre-download:
 1. Clean Global War 0.5.5 (with patches 0.5.5-patch1..5).
-2. The Windows x64 addon archive GW-ZT-1.0.6-win64.zip.
+2. The Windows x64 addon archive GW-ZT-1.0.6-patch1-win64.zip.
 
 Install (2 steps — fully isolated folder, zero root files):
-1. Open GW-ZT-1.0.6-win64.zip and drag the addons folder into your Global War 0.5.5 root
+1. Open GW-ZT-1.0.6-patch1-win64.zip and drag the addons folder into your Global War 0.5.5 root
    (next to fsgame.ltx). Zero extra files are added to the game root; everything lives
    inside addons\zonetactics\. (Extracting the whole archive also works and only adds
    README-INSTALL.txt.)

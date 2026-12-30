@@ -4,6 +4,14 @@ All notable changes to **Global War — Тактика Зоны (Zone Tactics) f
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.0.6-patch1] - 2026-12-30
+
+Only scripts and texts have changed, the engine and the launcher are the ones of 1.0.6. Saves of 1.0.5 and 1.0.6 can be used. In the menu: `Тактика Зоны 1.0.6 - Патч 1` / `Zone Tactics 1.0.6 - Patch 1`.
+
+### Fixed
+- **Crash in or right after a big fight (`move_mgr.script`):** a fighter who got another post while his squad was leading him kept getting route points of the old post from the engine. If the new route had no point with that number, the game closed with a `CPatrolPoint` error. Points of another route are now ignored. The error came with 1.0.6, on Windows and macOS.
+- **Arena mode: every level fights its own war (`sim_smart.script`):** with "Arena mode" on, bases produced squads only on the level of the player, so elsewhere points stayed neutral and some bases lost their owner. Now bases of all levels produce defenders and attackers, whose limits and targets are counted on their own level. Squads still do not cross between levels, as in the original mod, and only bases on the level of the player send squads that hunt him. Away from the player, a base on the "Defense" tactic that has no other point to help refills its own garrison up to the limit, because in this mode the enemy squads of the level never leave it and all attack that base.
+
 ## [1.0.6] - 2026-12-29
 
 Storms with more fire, no more fighters frozen at posts, on stairs and at ladders, squads that fight mutants together. Includes **rebuilt engine binaries** (`xr_3da`, SHA-256 `311f513a08026c618956b11b4928e1b916b179f897a32ae8886946d9aec4ee7e`) and a rebuilt `GWD Launcher Mac.app`. Saves of 1.0.5 can be used.
