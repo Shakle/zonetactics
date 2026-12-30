@@ -167,8 +167,35 @@
     <string id="st_sim_smart_attack_squad_timer">
         <text>Assault squad ready in:</text>
     </string>
+    <string id="st_gw_attack_no_targets">
+        <text>No assault squad: no targets</text>
+    </string>
     <string id="st_sim_smart_def_squad_timer">
         <text>Defense squad ready in:</text>
+    </string>
+    <string id="st_gw_defense_full">
+        <text>No defense squad needed: the garrison is there (above two squads - only squads sent here)</text>
+    </string>
+    <string id="st_gw_defense_limit">
+        <text>No defense squad needed: squad limit of the point reached</text>
+    </string>
+    <string id="st_gw_defense_cap">
+        <text>Defense squad postponed: faction garrison limit</text>
+    </string>
+    <string id="st_gw_defense_wait">
+        <text>Defense squad is delayed</text>
+    </string>
+    <string id="st_gw_defense_wait_actor">
+        <text>Defense squad delayed: you are too close</text>
+    </string>
+    <string id="st_gw_attack_wait_actor">
+        <text>Assault squad delayed: you are too close</text>
+    </string>
+    <string id="st_gw_attack_full">
+        <text>Assault squad waiting: targets are full</text>
+    </string>
+    <string id="st_gw_attack_wait">
+        <text>Assault squad is delayed</text>
     </string>
     <string id="st_sim_smart_mutant_squad_timer">
         <text>Mutants arriving in:</text>
@@ -278,6 +305,9 @@
     <string id="st_sim_squad_in">
         <text>In squad</text>
     </string>
+    <string id="st_sim_squad_wounded">
+        <text>Wounded</text>
+    </string>
     <string id="st_sim_squad_power">
         <text>Squad Power</text>
     </string>
@@ -345,5 +375,20 @@
     </string>
     <string id="st_sim_control_lair">
         <text>lair</text>
+    </string>
+    <string id="st_sim_squad_near_commander">
+        <text>Near the commander (50 m)</text>
+    </string>
+    <string id="st_sim_squad_refill_timer">
+        <text>Reinforcements in %d:%02d</text>
+    </string>
+    <string id="st_sim_squad_refill_combat">
+        <text>Reinforcements after combat</text>
+    </string>
+    <string id="st_sim_squad_refill_nearby">
+        <text>Reinforcements wait: troops do not appear within 40 m of the player</text>
+    </string>
+    <string id="st_sim_squad_refill_waiting">
+        <text>Ready for reinforcements, waiting for troops</text>
     </string>
 </string_table>

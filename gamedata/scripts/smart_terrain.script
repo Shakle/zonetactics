@@ -6,12 +6,95 @@ nearest_to_actor_smart = {id = nil, dist = math.huge}
 
 local smart_sect = "smart_terrain"
 
+-- A squad at its enemy-owned objective must not settle into ordinary jobs.
+-- Arrival is geographic and can precede the capture of the smart.
+local service_sections = {"_mechanic", "_medic", "_medik", "_trader", "_barmen", "_unik", "_leader"}
+local function assault_blocks_jobs(npc_info, smart)
+  local obj = npc_info and npc_info.se_obj
+  if not (obj and npc_info.stype == 0 and SIMBOARD and SIMBOARD.squads and obj.group_id) then
+    return false
+  end
+  if get_object_story_id and get_object_story_id(obj.id) then
+    return false
+  end
+  local storage = db.storage[obj.id]
+  local client = storage and storage.object
+  if client and client.has_info and client:has_info("npcx_is_companion") then
+    return false
+  end
+  local squad = SIMBOARD.squads[obj.group_id]
+  if not (squad and squad.get_squad_community and
+    (squad.current_target_id == smart.id or squad.assigned_target_id == smart.id or squad.smart_id == smart.id)) then
+    return false
+  end
+  -- Match the service/story exceptions used by xr_logic.initialize_obj.
+  local section = (obj.section_name and obj:section_name()) or ""
+  for _, suffix in ipairs(service_sections) do
+    if string.find(section, suffix, 1, true) then return false end
+  end
+  local faction = squad:get_squad_community()
+  local owner = smart.owning_faction
+  if not faction or faction == "none" then return false end
+  if sim_squad and sim_squad.assault_active then
+    if sim_squad.restore_player_order then sim_squad.restore_player_order(squad) end
+    -- A new explicit attack on a neutral point can begin while enemies are present.
+    -- Already posted defenders are not reclassified by that inference.
+    local new_order = squad.current_action == 0 and squad.gw_order_target == smart.id and not npc_info.job
+    return sim_squad.assault_active(squad, smart, new_order)
+  end
+  return owner ~= nil and owner ~= "none" and game_relations.is_factions_enemies(owner, faction)
+end
+
+local function is_assault_blocked_job(job)
+  if not job then
+    return false
+  end
+  if not job.exclusive then
+    return true
+  end
+  if job.has_suitable == true then
+    return false
+  end
+  local is_camp_anim = job.scheme == "animpoint" or job.scheme == "campfire_point" or
+    job.job_type == "smartcover_job"
+  if not is_camp_anim and type(job.section) == "string" then
+    local sec = job.section
+    if string.find(sec, "_camp_work_", 1, true) ~= nil or
+        string.find(sec, "animpoint", 1, true) ~= nil or
+        string.find(sec, "campfire", 1, true) ~= nil then
+      is_camp_anim = true
+    end
+  end
+  if not is_camp_anim and job.ltx and type(job.ltx.r_string_ex) == "function" and job.section then
+    local act = job.ltx:r_string_ex(job.section, "active")
+    if type(act) == "string" and (string.find(act, "^animpoint@") ~= nil or string.find(act, "^campfire_point@") ~= nil) then
+      is_camp_anim = true
+    end
+  end
+  if not is_camp_anim then
+    return false
+  end
+  if job.has_suitable == false then
+    return true
+  end
+  if job.ltx and type(job.ltx.line_exist) == "function" and job.section and
+      job.ltx:line_exist(job.section, "suitable") then
+    return false
+  end
+  local precond = gulag_general and type(gulag_general.get_job_precondition) == "function" and
+    gulag_general.get_job_precondition(job) or job.precondition_function
+  return precond == nil
+end
+
 local function job_avail_to_npc(npc_info, job, smart)
   --[[
   if (smart.dead_time[job.section]) then
     return false
   end
   --]]
+  if is_assault_blocked_job(job) and assault_blocks_jobs(npc_info, smart) then
+    return false
+  end
   local precond = gulag_general.get_job_precondition(job)
   if (precond) then
     return precond(npc_info.se_obj, smart, job, npc_info)
@@ -27,7 +110,31 @@ function arrived_to_smart(se_obj, smart)
     if (squad.current_action == 1 and squad.assigned_target_id == smart.id) then
       return true
     end
-    return smart:am_i_reached(squad)
+    if not smart:am_i_reached(squad) then
+      return false
+    end
+    if smart.is_on_actor_level and squad.current_action ~= 1 and squad.always_arrived ~= true and smart.position then
+      local arrive_r = tonumber(smart.arrive_dist) or 26
+      local st = db and db.storage and se_obj.id and db.storage[se_obj.id]
+      local client = st and st.object
+      local pos = (client and (type(client.alive) ~= "function" or client:alive()) and
+        type(client.position) == "function" and client:position()) or se_obj.position
+      if pos then
+        local d2
+        if type(pos.distance_to_sqr) == "function" then
+          d2 = pos:distance_to_sqr(smart.position)
+        else
+          local dx = (pos.x or 0) - (smart.position.x or 0)
+          local dy = (pos.y or 0) - (smart.position.y or 0)
+          local dz = (pos.z or 0) - (smart.position.z or 0)
+          d2 = dx * dx + dy * dy + dz * dz
+        end
+        if d2 > arrive_r * arrive_r then
+          return false
+        end
+      end
+    end
+    return true
   end
 
   local cls = se_obj.clsid and se_obj:clsid()
@@ -39,13 +146,15 @@ function arrived_to_smart(se_obj, smart)
     return true
   end
 
-  if (se_obj.m_game_vertex_id == smart.m_game_vertex_id) then
-    return true
-  end
-
   local gg = game_graph()
   if (gg:vertex(se_obj.m_game_vertex_id):level_id() ~= gg:vertex(smart.m_game_vertex_id):level_id()) then
     return false
+  end
+
+  local on_actor_level = smart.is_on_actor_level or
+    (level.present() and alife() and gg:vertex(smart.m_game_vertex_id):level_id() == alife():level_id())
+  if (se_obj.m_game_vertex_id == smart.m_game_vertex_id and not on_actor_level) then
+    return true
   end
 
   return se_obj.position:distance_to_sqr(smart.position) <= smart.arrive_dist ^ 2
@@ -588,6 +697,7 @@ function se_smart_terrain:clear_job(id, rem)
       self.npc_info[id] = nil
     else
       self.npc_info[id].job = nil
+      self.npc_info[id].gw_saved_job_section = nil
       self.npc_info[id].begin_job = false
     end
   end
@@ -653,6 +763,20 @@ function se_smart_terrain:select_npc_job(npc_info, now, surge_started)
 
   if not (npc_info and npc_info.se_obj and npc_info.stype) then
     return printf("%s no npc_info!", self:name())
+  end
+
+  -- A saved or previously assigned job may already have an active online scheme.
+  -- Release the link and deactivate that scheme before looking for exclusive jobs.
+  if npc_info.job and is_assault_blocked_job(npc_info.job) and assault_blocks_jobs(npc_info, self) then
+    local id = npc_info.se_obj.id
+    local old_job = npc_info.job
+    self:clear_job(id)
+    npc_info.current_index = 1
+    printf("[smart_jobs] %s: released job %s from assault NPC %s", self:name(), old_job.section, id)
+    local st = self.online and db.storage[id]
+    if st and st.object then
+      xr_logic.switch_to_section(st.object, old_job.ltx or self.ltx, "nil")
+    end
   end
 
   -- reference job table according to race
@@ -819,6 +943,7 @@ function se_smart_terrain:select_npc_job(npc_info, now, surge_started)
 
     -- link up NPC info and references
     npc_info.job = new_job
+    npc_info.gw_saved_job_section = nil
     npc_info.begin_job = false
 
     -- grab storage and ensure object is online.
@@ -1001,7 +1126,7 @@ function se_smart_terrain:STATE_Write(packet)
   alun_utils.w_stpk(packet, "u16", n, "npc_info count")
   for id, info in g_pairs(self.npc_info) do
     alun_utils.w_stpk(packet, "u16", id, "npc_info id")
-    alun_utils.w_stpk(packet, "stringZ", info.job and info.job.section or "nil", "npc_info.job_section")
+    alun_utils.w_stpk(packet, "stringZ", info.job and info.job.section or info.gw_saved_job_section or "nil", "npc_info.job_section")
     alun_utils.w_stpk(packet, "bool", info.begin_job, "npc_info.begin_job")
     alun_utils.w_stpk(packet, "stringZ", tostring(info.need_job), "npc_info.need_job")
   end
@@ -1142,6 +1267,12 @@ function se_smart_terrain:init_npc_after_load()
     if (cls) and (IsStalker(nil, cls) or IsMonster(nil, cls) or IsHelicopter(nil, cls)) then
       local new_info = self:fill_npc_info(sobj)
       new_info.job = self:find_job_by_section(info.job_section)
+      -- Job tables are unavailable off-level, but a saved section still proves
+      -- that this NPC held a post. Preserve it across consecutive saves.
+      if not self.is_on_actor_level and not new_info.job and info.job_section and
+          info.job_section ~= "nil" and info.job_section ~= "" then
+        new_info.gw_saved_job_section = info.job_section
+      end
 
       if (new_info.job) then
         self.npc_by_job_section[new_info.job.section] = id
@@ -1545,21 +1676,38 @@ function setup_gulag_and_logic_on_spawn(obj, st, se_obj, stype, loaded)
   if (smart and smart:clsid() == clsid.smart_terrain) then
     local npc_info = smart.npc_info[se_obj.id]
     if (npc_info) then
+      -- Do not re-enable an invalid saved job during online spawn before update_jobs.
+      local job_set_up
+      if npc_info.job and is_assault_blocked_job(npc_info.job) and assault_blocks_jobs(npc_info, smart) then
+        job_set_up = smart:select_npc_job(npc_info, true)
+      end
+      local preserve_spawn = gw_zombied and type(gw_zombied.is_rising_pending) == "function" and
+        gw_zombied.is_rising_pending(se_obj.id) == true
       if not (npc_info.job) then
         smart:select_npc_job(smart.npc_info[se_obj.id], true)
         local smart_task = smart.npc_info[se_obj.id].job and smart.npc_info[se_obj.id].job.alife_task
-        if (smart_task) then
+        if (smart_task and not preserve_spawn) then
           db.spawned_vertex_by_id[se_obj.id] = smart_task:level_vertex_id()
         end
-      elseif (npc_info.job) then
+      elseif (npc_info.job and not job_set_up) then
         -- if already job begin then don't spawn at job
         local smart_task = npc_info.begin_job ~= true and npc_info.job and npc_info.job.alife_task or nil
-        if (smart_task) then
+        if (smart_task and not preserve_spawn) then
           db.spawned_vertex_by_id[se_obj.id] = smart_task:level_vertex_id()
         end
         npc_info.begin_job = true
         empty_table(db.offline_objects[se_obj.id])
         smart:setup_logic(obj)
+      end
+      -- Configure generic schemes on first spawn, without restoring saved job logic.
+      -- 2026-11-16: for every NPC left without a job, not only for attackers at a hostile point. With all jobs of
+      -- the point taken (several squads on a small point) the NPC came online with no logic at all - no generic
+      -- schemes (meet, wounded, combat_ignore, danger) until a job got free (state-audit-20261116).
+      if not (npc_info.job and npc_info.begin_job == true) then
+        if db.offline_objects[se_obj.id] then
+          empty_table(db.offline_objects[se_obj.id])
+        end
+        xr_logic.initialize_obj(obj, st, false, db.actor, stype)
       end
       return
     end
@@ -1592,21 +1740,34 @@ function se_smart_terrain:get_location()
 end
 
 function se_smart_terrain:am_i_reached(squad)
-  if (squad.m_game_vertex_id == self.m_game_vertex_id) then
-    return true
-  end
-
   local gg = game_graph()
   if (gg:vertex(squad.m_game_vertex_id):level_id() ~= gg:vertex(self.m_game_vertex_id):level_id()) then
     return false
   end
 
-  -- TODO: Maybe consider to return true if squad:get_script_target() is true
-  if (is_squad_monster[squad.player_id] and squad:get_script_target() == nil) then
-    return squad.position:distance_to_sqr(self.position) <= 625
+  local on_actor_level = self.is_on_actor_level or
+    (level.present() and alife() and gg:vertex(self.m_game_vertex_id):level_id() == alife():level_id())
+  if (squad.m_game_vertex_id == self.m_game_vertex_id and not on_actor_level) then
+    return true
   end
 
-  return squad.always_arrived == true or squad.position:distance_to_sqr(self.position) <= self.arrive_dist ^ 2
+  local cmd_pos
+  if squad.online and type(squad.commander_id) == "function" then
+    local cid = squad:commander_id()
+    local cmd = cid and db and db.storage and db.storage[cid] and db.storage[cid].object
+    if cmd and (type(cmd.alive) ~= "function" or cmd:alive()) and type(cmd.position) == "function" then
+      cmd_pos = cmd:position()
+    end
+  end
+  -- TODO: Maybe consider to return true if squad:get_script_target() is true
+  if (is_squad_monster[squad.player_id] and squad:get_script_target() == nil) then
+    return squad.position:distance_to_sqr(self.position) <= 625 or
+      (cmd_pos ~= nil and cmd_pos:distance_to_sqr(self.position) <= 625)
+  end
+
+  local arrive_sqr = self.arrive_dist ^ 2
+  return squad.always_arrived == true or squad.position:distance_to_sqr(self.position) <= arrive_sqr or
+    (cmd_pos ~= nil and cmd_pos:distance_to_sqr(self.position) <= arrive_sqr)
 end
 
 function se_smart_terrain:on_after_reach(squad)
@@ -1634,6 +1795,9 @@ end
 
 -- CALifeSmartTerrainTask
 function se_smart_terrain:get_alife_task()
+  if not self.smart_alife_task and self.m_game_vertex_id ~= nil and self.m_level_vertex_id ~= nil then
+    self.smart_alife_task = CALifeSmartTerrainTask(self.m_game_vertex_id, self.m_level_vertex_id)
+  end
   return self.smart_alife_task
 end
 
@@ -1715,6 +1879,13 @@ function se_smart_terrain:target_precondition(squad, ignore_population, skip_pro
       if (self.props.resource > 0 and sim_board.general_resource_precondition(squad, self)) then
         return true
       end
+
+      -- Any already-assigned/ordered/owned smart stays valid in generic_update.
+      if ignore_population and (squad.gw_order_target == self.id or squad.assigned_target_id == self.id or
+          squad.current_target_id == self.id or squad.smart_id == self.id or
+          self.owning_faction == squad:get_squad_community()) then
+        return true
+      end
     else
       if (skip_props) and (self.props.lair > 0 or self.props.territory > 0) then
         return true
@@ -1792,10 +1963,17 @@ function se_smart_terrain:try_respawn()
       self.faction = self.default_faction
     end
 
+    local function is_eliminated_faction(fac)
+      return fac and gm_faction_leaders_events_after_dead and
+        type(gm_faction_leaders_events_after_dead.is_faction_eliminated) == "function" and
+        gm_faction_leaders_events_after_dead.is_faction_eliminated(fac)
+    end
+
     local max_respawn_count
     for k, v in pairs(self.respawn_params) do
       if (v.num and self.already_spawned[k] and self.already_spawned[k].num) then
-        if (self.faction_controlled == nil) or (self.faction ~= nil and v.faction == self.faction) then
+        if (not is_eliminated_faction(v.faction)) and
+            ((self.faction_controlled == nil) or (self.faction ~= nil and v.faction == self.faction)) then
           max_respawn_count = tonumber(xr_logic.pick_section_from_condlist(db.actor, self, v.num) or 0)
 
           if max_respawn_count > self.already_spawned[k].num then
@@ -1821,6 +1999,8 @@ function se_smart_terrain:try_respawn()
 
       if (sect_to_spawn_params.squads) then
         local squad
+        local sect_choice = sect_to_spawn_params.squads[math_random(1, #sect_to_spawn_params.squads)]
+        local sect_fac = type(sect_choice) == "string" and string.match(sect_choice, "^(.-)_sim_squad_") or nil
         if (IsSurvivalMode() and math_random(1, 100) < 90) then
           local t = {
             "simulation_zombie",
@@ -1828,17 +2008,21 @@ function se_smart_terrain:try_respawn()
             "simulation_zombie",
             "simulation_zombie",
             "simulation_zombie",
-            "zombied_sim_squad_novice",
-            "zombied_sim_squad_advanced",
-            "zombied_sim_squad_veteran",
             "simulation_fracture",
             "simulation_snork"
           }
+          if not is_eliminated_faction("zombied") then
+            t[#t + 1] = "zombied_sim_squad_novice"
+            t[#t + 1] = "zombied_sim_squad_advanced"
+            t[#t + 1] = "zombied_sim_squad_veteran"
+          end
           squad = SIMBOARD:create_squad(self, t[math_random(#t)])
+        elseif is_eliminated_faction(sect_fac) and not has_alife_info("actor_made_wish_for_control") then
+          return
         else
           squad =
             has_alife_info("actor_made_wish_for_control") and SIMBOARD:create_squad(self, "simulation_controller_psy") or
-            SIMBOARD:create_squad(self, sect_to_spawn_params.squads[math_random(1, #sect_to_spawn_params.squads)])
+            SIMBOARD:create_squad(self, sect_choice)
         end
 
         if (squad) then

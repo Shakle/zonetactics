@@ -147,4 +147,25 @@
     <string id="ui_st_debug_flagger_remove_squads">
         <text>Remove all squads</text>
     </string>
+    <string id="ui_st_debug_flagger_spawn_full"><text>Spawn to capacity</text></string>
+    <string id="ui_st_debug_flagger_capacity"><text>Fighters</text></string>
+    <string id="ui_st_debug_flagger_squads"><text>Squads</text></string>
+    <string id="ui_st_debug_flagger_combat"><text>Combat squads</text></string>
+    <string id="ui_st_debug_flagger_free"><text>Free</text></string>
+    <string id="ui_st_debug_flagger_service"><text>Service squads</text></string>
+    <string id="ui_st_debug_flagger_on_way"><text>on the way</text></string>
+    <string id="ui_st_debug_flagger_spawn_title"><text>Squad spawn</text></string>
+    <string id="ui_st_debug_flagger_spawn_result"><text>Squads created</text></string>
+    <string id="ui_st_debug_flagger_reason_ok"><text>Done</text></string>
+    <string id="ui_st_debug_flagger_reason_full"><text>No free slots</text></string>
+    <string id="ui_st_debug_flagger_reason_no_faction"><text>Player faction is unknown</text></string>
+    <string id="ui_st_debug_flagger_reason_no_board"><text>Point is unavailable in simulation</text></string>
+    <string id="ui_st_debug_flagger_reason_id_limit"><text>Not enough free object IDs</text></string>
+    <string id="ui_st_debug_flagger_reason_invalid_section"><text>No suitable regular squad</text></string>
+    <string id="ui_st_debug_flagger_reason_error"><text>Creation error; see log</text></string>
+    <string id="ui_st_debug_flagger_reason_refused"><text>Simulation refused creation</text></string>
+    <string id="ui_st_debug_flagger_reason_empty"><text>Created squad is empty</text></string>
+    <string id="ui_st_debug_flagger_restore"><text>Restore squads</text></string>
+    <string id="ui_st_debug_flagger_restore_result"><text>Squads restored</text></string>
+    <string id="ui_st_debug_flagger_restore_added"><text>Members added</text></string>
 </string_table>

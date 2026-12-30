@@ -7,23 +7,3 @@ prior = 45
 cover_name = jup_factory_enter_ap1
 use_camp = true
 turn_on_campfire = false
-
-[logic@jup_factory_enter_minigunner_work_1]
-active = animpoint@jup_factory_enter_minigunner_work_1
-prior = 1000
-
-[animpoint@jup_factory_enter_minigunner_work_1]
-cover_name = jup_factory_enter_minigunner_ap1
-avail_animations = give_orders
-meet = meet
-
-[meet]
-close_snd_hello = nil
-close_snd_bye   = nil
-close_anim 	= nil
-close_victim 	= nil
-far_anim 	= nil
-far_victim 	= nil
-close_distance  = 0
-far_distance 	= 0
-use = {=actor_enemy} false, true ;true

@@ -15,6 +15,15 @@ local unique_squad_spots = {
   "ui_pda2_leader_location"
 }
 
+local function roster_count(sq, detailed)
+  if gw_squad_roster and type(gw_squad_roster.count) == "function" then
+    return gw_squad_roster.count(sq, detailed)
+  end
+  local n = sq and type(sq.npc_count) == "function" and sq:npc_count() or 0
+  if detailed then return n, 0, n end
+  return n
+end
+
 local function safe_squad_section_name(squad)
   if not squad then
     return nil
@@ -179,12 +188,314 @@ local function get_fresh_squad(squad)
   return fresh
 end
 
+-- Player-order timers use time_global, whose epoch changes on load. Keep elapsed
+-- time instead of a raw timestamp, and wait for a squad's target to be restored.
+local ORDER_MAX_MS = 600000
+local ORDER_HOLD_MS = 120000
+local pending_player_orders = {}
+local pending_assaults = {}
+local tracked_orders_and_assaults = {}
+local threat_cache = {}
+local assault_load_ready = true
+local assault_load_subscription
+local next_order_tick = 0
+local order_tick_cursor = 0
+local assault_tick_cursor = 0
+local function assault_load_finished() assault_load_ready = true end
+local function track_squad(squad)
+  tracked_orders_and_assaults[squad.id] = squad:name()
+end
+
+local OFFLINE_WAKE_MAX = 128
+local OFFLINE_WAKE_PER_TICK = 8
+local pending_offline_wake = {}
+local pending_offline_wake_count = 0
+
+local function clear_offline_wake(id)
+  if id and pending_offline_wake[id] ~= nil then
+    pending_offline_wake[id] = nil
+    if pending_offline_wake_count > 0 then
+      pending_offline_wake_count = pending_offline_wake_count - 1
+    end
+  end
+end
+
+local function needs_offline_wake(squad)
+  if not squad or squad.online or squad.__gw_released then
+    return false
+  end
+  if squad.current_action == 0 then
+    return true
+  end
+  return squad.sim_combat_manager ~= nil and not squad.sim_combat_manager.disbanded
+end
+
+function queue_offline_wake(squad)
+  if not needs_offline_wake(squad) then
+    if squad and squad.id then clear_offline_wake(squad.id) end
+    return
+  end
+  local id = squad.id
+  if type(id) ~= "number" then return end
+  local tg = type(time_global) == "function" and time_global() or 0
+  local name = type(squad.name) == "function" and squad:name() or nil
+  local existing = pending_offline_wake[id]
+  if existing then
+    existing.at = tg
+    existing.name = name
+    return
+  end
+  if pending_offline_wake_count >= OFFLINE_WAKE_MAX then
+    local oldest_id, oldest_at
+    for wid, entry in pairs(pending_offline_wake) do
+      if not oldest_at or entry.at < oldest_at or (entry.at == oldest_at and wid < oldest_id) then
+        oldest_id, oldest_at = wid, entry.at
+      end
+    end
+    if oldest_id then
+      clear_offline_wake(oldest_id)
+    end
+  end
+  pending_offline_wake[id] = {at = tg, name = name}
+  pending_offline_wake_count = pending_offline_wake_count + 1
+end
+
+-- This uses simulation presence for job allocation only; it reveals no target to AI.
+local function hostile_at_point(smart, faction, full_registry)
+  if not (sim_smart and sim_smart.hostile_squad_at_point) then return nil end
+  local now = time_global()
+  local by_faction = threat_cache[smart.id]
+  if not by_faction then by_faction = {}; threat_cache[smart.id] = by_faction end
+  local cached = by_faction[faction]
+  if cached and rawequal(cached.smart, smart) and now >= cached.at and now - cached.at < 1000 and
+      (not full_registry or cached.full_registry or cached.value) then return cached.value end
+  local value = sim_smart.hostile_squad_at_point(smart, faction, 150 * 150)
+  if full_registry and not value then
+    -- squads_by_level is filled on each squad's first update, which can occur
+    -- well after actor first update. At that point native ALife has registered
+    -- all saved server objects: scan the board plus the persisted squad IDs.
+    local board = SIMBOARD and SIMBOARD.squads
+    local registered = sim_tables and sim_tables.registered_squads
+    if type(board) ~= "table" or type(registered) ~= "table" or not gw_squad_roster then return nil end
+    local graph = game_graph()
+    if not graph:valid_vertex_id(smart.m_game_vertex_id) then return nil end
+    local level_id = graph:vertex(smart.m_game_vertex_id):level_id()
+    local seen = {}
+    local function scan(ids)
+      for id in pairs(ids or {}) do
+        if not seen[id] then
+          seen[id] = true
+          local other = alife_object(id)
+          local d2 = IsSquad(other) and not other.__gw_released and other.position and
+            graph:valid_vertex_id(other.m_game_vertex_id) and
+            graph:vertex(other.m_game_vertex_id):level_id() == level_id and
+            other.position:distance_to_sqr(smart.position)
+          if d2 and d2 <= 150 * 150 and not (smart.online and not other.online and d2 > 75 * 75) and
+              game_relations.is_factions_enemies(other:get_squad_community(), faction) and
+              roster_count(other) > 0 then
+            local is_departing = gw_squad_roster and type(gw_squad_roster.departing) == "function" and
+              gw_squad_roster.departing(other, smart)
+            if (other.current_action == 1 and other.smart_id == smart.id and not is_departing) or
+                other.meta_combat_smart_id == smart.id or holds_post(other, smart) then
+              return true
+            elseif d2 <= 45 * 45 then
+              local core_r = math.max(tonumber(smart.arrive_dist) or 26, 26)
+              local other_id = (other.smart_id and other.smart_id ~= smart.id and other.smart_id) or
+                (other.assigned_target_id and other.assigned_target_id ~= smart.id and other.assigned_target_id) or nil
+              local other_smart = other_id and alife_object(other_id)
+              if IsSmart(other_smart) and other_smart.position then
+                local other_dist = other.position:distance_to_sqr(other_smart.position)
+                local is_established = other.current_action == 1 or holds_post(other, other_smart)
+                local neighbor_non_attacker = d2 > core_r * core_r and other.assigned_target_id ~= smart.id
+                if (is_established or neighbor_non_attacker) and other_dist < d2 then
+                  other_smart = true
+                elseif d2 > (is_established and 20 or core_r) ^ 2 and
+                    (is_established or other.assigned_target_id ~= smart.id) and
+                    other_smart.props and ((other_smart.props.base or 0) > 0 or (other_smart.props.combat_settlement or 0) > 0) and
+                    other_dist <= (math.max(tonumber(other_smart.arrive_dist) or 0, 110)) ^ 2 then
+                  other_smart = true
+                else
+                  other_smart = false
+                end
+              else
+                other_smart = false
+              end
+              if not other_smart then
+                return true
+              end
+            end
+          end
+        end
+      end
+      return false
+    end
+    value = scan(board)
+    if not value then
+      for _, ids in pairs(registered) do
+        if type(ids) == "table" and scan(ids) then value = true; break end
+      end
+    end
+  end
+  by_faction[faction] = {smart = smart, at = now, value = value, full_registry = full_registry}
+  return value
+end
+
+function mark_assault(squad, smart)
+  if squad and smart then
+    if squad.gw_assault_smart ~= smart.id then
+      squad.gw_assault_restored, squad.gw_assault_no_api_until = nil, nil
+    end
+    squad.gw_assault_smart = smart.id
+    track_squad(squad)
+  end
+end
+
+local function restore_assault(squad)
+  local saved = pending_assaults[squad.id]
+  if saved then
+    pending_assaults[squad.id] = nil
+    if saved.name == squad:name() then
+      squad.gw_assault_smart = saved.target
+      squad.gw_assault_restored = true
+      track_squad(squad)
+    end
+  end
+end
+
+function assault_active(squad, smart, new_order)
+  if not (squad and smart and squad.get_squad_community) then return false end
+  local section = safe_squad_section_name(squad)
+  if (IsUniqSquad and IsUniqSquad(squad)) or (IsLeaderSquad and IsLeaderSquad(squad)) or
+      (get_object_story_id and get_object_story_id(squad.id)) or
+      (axr_companions and axr_companions.companion_squads and axr_companions.companion_squads[squad.id]) or
+      (section and sim_tables and sim_tables.ignore and sim_tables.ignore[section]) then return false end
+  restore_assault(squad)
+  if squad.current_target_id ~= smart.id and squad.assigned_target_id ~= smart.id and squad.smart_id ~= smart.id then
+    if squad.gw_assault_smart == smart.id then
+      squad.gw_assault_smart, squad.gw_assault_restored = nil, nil
+    end
+    return false
+  end
+  local faction, owner = squad:get_squad_community(), smart.owning_faction
+  if not faction or faction == "none" or faction == "monster" or faction == "zombied" or
+      (is_squad_monster and is_squad_monster[faction]) then return false end
+  -- An established garrison remains a defender even if ownership changes.
+  if squad.current_action == 1 and squad.smart_id == smart.id and squad.gw_assault_smart ~= smart.id then
+    return false
+  end
+  if owner and owner ~= "none" and game_relations.is_factions_enemies(owner, faction) then
+    mark_assault(squad, smart)
+    return true
+  end
+  if squad.gw_assault_smart ~= smart.id then
+    if not new_order then return false end
+    -- Repeated orders to an established post do not turn defenders into attackers.
+    if type(squad.squad_members) == "function" and type(smart.npc_info) == "table" then
+      for member in squad:squad_members() do
+        local info = smart.npc_info[member.id]
+        if info and info.job then return false end
+      end
+    end
+  end
+  -- Lua load_state precedes the native server object load. No negative
+  -- presence result is meaningful until ALife has finished registering saved objects.
+  if squad.gw_assault_restored and not assault_load_ready then return true end
+  local hostile = hostile_at_point(smart, faction, squad.gw_assault_restored)
+  if hostile == nil then
+    if squad.gw_assault_smart ~= smart.id then return false end
+    squad.gw_assault_no_api_until = squad.gw_assault_no_api_until or (time_global() + 10000)
+    if time_global() < squad.gw_assault_no_api_until then return true end
+    squad.gw_assault_smart, squad.gw_assault_no_api_until, squad.gw_assault_restored = nil, nil, nil
+    return false
+  end
+  squad.gw_assault_no_api_until = nil
+  if hostile then
+    mark_assault(squad, smart)
+    return true
+  end
+  squad.gw_assault_smart, squad.gw_assault_restored = nil, nil
+  return false
+end
+local function order_route(squad)
+  local point = gw_squad_hunt and gw_squad_hunt.order_point
+  return (point and point(squad)) or squad.current_target_id or squad.assigned_target_id or squad.latest_target_id
+end
+
+local function clear_player_order(squad)
+  squad.gw_order_target, squad.gw_order_target_name, squad.gw_order_at, squad.gw_order_hold_until = nil, nil, nil, nil
+end
+
+function restore_player_order(squad)
+  local saved = pending_player_orders[squad.id]
+  if not saved then return end
+  if squad:name() ~= saved.name then pending_player_orders[squad.id] = nil; return end
+  local route = order_route(squad)
+  if not route or squad.current_action == nil then return end
+  local target = alife_object(saved.target)
+  if not target and not assault_load_ready then return end
+  pending_player_orders[squad.id] = nil
+  local now = time_global()
+  local elapsed = math.max(0, now - saved.loaded_at)
+  if route == saved.target and target and (not saved.target_name or target:name() == saved.target_name) and
+      (not saved.hold or saved.hold > elapsed) then
+    squad.gw_order_target, squad.gw_order_target_name = saved.target, saved.target_name
+    squad.gw_order_at = now - saved.age - elapsed
+    squad.gw_order_hold_until = saved.hold and (now + saved.hold - elapsed)
+    if not squad.assigned_target_id then
+      squad.assigned_target_id = saved.target
+    end
+    track_squad(squad)
+  end
+end
+
+-- A real arrival can precede the ownership update at an empty point. Start the
+-- hold when the arrived squad's point actually becomes friendly.
+function settle_player_order(squad, point)
+  if not squad.gw_order_hold_until and squad.gw_order_target == point.id and squad.current_action == 1 and
+      squad.smart_id == point.id and squad.current_target_id == point.id then
+    local owner = point.owning_faction
+    if owner and owner ~= "none" and not game_relations.is_factions_enemies(owner, squad:get_squad_community()) then
+      squad.gw_order_hold_until = time_global() + ORDER_HOLD_MS
+      printf("[squad_order] %s holds %s for %s s", squad:name(), point:name(), ORDER_HOLD_MS / 1000)
+    end
+  end
+end
+
+function player_order_protected(squad)
+  restore_player_order(squad)
+  local id = squad.gw_order_target
+  if not id then return false end
+  if squad.gw_order_hold_until and time_global() >= squad.gw_order_hold_until then
+    clear_player_order(squad)
+    return false
+  end
+  local target = alife_object(id)
+  if IsSmart(target) then
+    if (squad.gw_order_target_name and target:name() ~= squad.gw_order_target_name) or
+        order_route(squad) ~= id then return false end
+    settle_player_order(squad, target)
+    return squad.current_action == 0 or squad.current_action == 1
+  elseif IsSquad(target) and not target.__gw_released and target.id ~= squad.id then
+    if (squad.gw_order_target_name and target:name() ~= squad.gw_order_target_name) or
+        order_route(squad) ~= id then return false end
+    local alive_count = (gw_squad_roster and gw_squad_roster.count and gw_squad_roster.count(target)) or
+      (type(target.npc_count) == "function" and target:npc_count()) or 0
+    if alive_count <= 0 then
+      clear_player_order(squad)
+      return false
+    end
+    return squad.current_action == 0 or squad.current_action == 1
+  end
+  return false
+end
+
 function squad_on_update(squad)
   squad = get_fresh_squad(squad)
   if not squad then
     return
   end
 
+  restore_player_order(squad)
   local faction = squad:get_squad_community()
 
   local squad_section = safe_squad_section_name(squad)
@@ -199,7 +510,9 @@ function squad_on_update(squad)
   if (sim_tables.registered_squads[faction] and sim_tables.registered_squads[faction][squad.id]) then
     local state = sim_tables.registered_squads[faction][squad.id].lastState
 
-    if state ~= squad.online then
+    if state == nil then
+      sim_tables.registered_squads[faction][squad.id].lastState = squad.online
+    elseif state ~= squad.online then
       sim_tables.registered_squads[faction][squad.id].lastState = squad.online
 
       if squad.online then
@@ -232,6 +545,14 @@ function squad_on_update(squad)
     return
   end
 
+  -- 2026-11-15: дозачистка точки (до squad_update: тот заменил бы погибшую цель-отряд случайной точкой)
+  if gw_squad_hunt then
+    gw_squad_hunt.update(squad)
+    if squad.__gw_released then
+      return
+    end
+  end
+
   squad_control(squad)
   squad_update(squad)
 end
@@ -242,6 +563,7 @@ function squad_control(squad)
     return
   end
 
+  restore_player_order(squad)
   squad.__lock = true
   squad.scripted_target = ""
 
@@ -266,7 +588,7 @@ function squad_control(squad)
   end
 
   if (squad.sim_combat_manager) then
-    if (squad.online) then
+    if (squad.online) and not (squad.sim_combat_manager.has_valid_offline_pair and squad.sim_combat_manager:has_valid_offline_pair()) then
       squad.sim_combat_manager:disband()
     end
   end
@@ -274,7 +596,7 @@ function squad_control(squad)
   if (power <= 0) or (squad:npc_count() <= 0) then
     if not (squad.sim_combat_manager) then
       utils.debug("### debug: -- squad_control -- id=" .. tostring(squad.id) .. " ###")
-      remove_squad(squad)
+      remove_squad(squad, "squad_control power=" .. tostring(power) .. " count=" .. tostring(squad:npc_count()))
     end
   end
 end
@@ -323,7 +645,7 @@ function get_spawn_section_name(faction)
   return faction .. "_sim_squad_" .. section
 end
 
-function create_squad(smart, faction, target, t, number, param)
+function create_squad(smart, faction, target, t, number, param, player_order_source)
   local bound_spawn_squads = axr_main.alife:r_value("alife", "enable_bound_spawn_squads", 1, true)
   local bound_free_ids_value = axr_main.alife:r_value("alife", "bound_spawn_squads_value", 2, 50)
   local squad
@@ -335,24 +657,16 @@ function create_squad(smart, faction, target, t, number, param)
   if t then
     squad = alun_utils.create_squad(t, smart:name())
 
-    if faction == "monster" then
-      local lvl = game_graph():vertex(squad.m_game_vertex_id):level_id()
-
-      if not sim_offline_control.squads_by_level[lvl] then
-        sim_offline_control.squads_by_level[lvl] = {}
-      end
-
-      sim_offline_control.squads_by_level[lvl][squad.id] = true
-
-      if math.random(100) > 70 then
-        sim_offline_to_online.mutant_spawn_news(squad, smart)
-      end
+    if squad and faction == "monster" and math.random(100) > 70 then
+      sim_offline_to_online.mutant_spawn_news(squad, smart)
     end
   else
     squad = alun_utils.create_squad(get_spawn_section_name(faction), smart:name())
   end
 
-  if (squad) and param == 2 then
+  if not squad then return nil end
+
+  if param == 2 then
     squad.protect = true
   end
 
@@ -366,11 +680,37 @@ function create_squad(smart, faction, target, t, number, param)
     if not (sim_tables.registered_squads[faction][squad.id]) then
       sim_tables.registered_squads[faction][squad.id] = {}
     end
+
+    if sim_offline_control then
+      if type(sim_offline_control.register_fresh_squad) == "function" then
+        pcall(sim_offline_control.register_fresh_squad, squad)
+      else
+        local gg = type(game_graph) == "function" and game_graph() or nil
+        if gg and squad.m_game_vertex_id and
+            (type(gg.valid_vertex_id) ~= "function" or gg:valid_vertex_id(squad.m_game_vertex_id)) then
+          local lvl = gg:vertex(squad.m_game_vertex_id):level_id()
+          if type(sim_offline_control.squads_by_level) == "table" then
+            if not sim_offline_control.squads_by_level[lvl] then
+              sim_offline_control.squads_by_level[lvl] = {}
+            end
+            sim_offline_control.squads_by_level[lvl][squad.id] = true
+          end
+          squad.current_level_id = lvl
+        end
+        if type(sim_offline_control.calculate_squad_power) == "function" then
+          pcall(sim_offline_control.calculate_squad_power, squad)
+        end
+      end
+    end
   end
 
   if squad then
     if target then
-      set_target(squad, target.id)
+      local assigned = set_target(squad, target.id, player_order_source ~= nil, player_order_source)
+      if player_order_source and not assigned then
+        remove_squad(squad, "player dispatch failed")
+        return nil
+      end
 
       if math.random(100) > 80 then
         sim_offline_to_online.target_news(squad, smart, target)
@@ -402,7 +742,7 @@ function create_squad(smart, faction, target, t, number, param)
   end
 end
 
-function remove_squad(squad)
+function remove_squad(squad, trace_reason)
   if not IsSquad(squad) then
     return
   end
@@ -413,6 +753,7 @@ function remove_squad(squad)
     sim_tables.registered_squads[faction][squad.id] = nil
   end
   leader_spawn_smart_by_squad[squad.id] = nil
+  clear_offline_wake(squad.id)
   sim_offline_control.ocs_power_table[squad.id] = nil
   sim_offline_control.specified_power_add[squad.id] = nil
   squad.registered_in_simultaion = false
@@ -433,14 +774,51 @@ local function squad_on_npc_death(squad, npc, killer)
   end
 end
 
+-- 2026-11-15: отряд уже стоит на этой точке - его бойцы числятся на ней (smart.npc_info: туда попадают только
+-- прибывшие, запись сохраняется и восстанавливается при загрузке).
+-- "Прибыл" (current_action == 1) раньше возвращал только командир в arrive_dist (26 м) от центра точки или на её
+-- вершине графа. Но current_action не сохраняется (после загрузки у всех отрядов 0) и сбрасывается приказом "захват"
+-- отряду, который на этой точке уже стоит; бойцы при этом остаются на своих работах, командир с поста в 30-70 м от
+-- центра к центру не идёт - и отряд "в пути" навсегда. Для игры он не гарнизон: точка без владельца ("стоит рядом,
+-- направлен на захват и не захватывает", "точка снова ничейная, а он рядом стоит", журнал 15 ноября - "Дорога возле
+-- холма" после загрузки и "Заправка" после повторного приказа), пополнение, лимиты и оборона его не считают.
+function holds_post(squad, smart)
+  local info = smart and smart.npc_info
+  if type(info) ~= "table" or type(squad.squad_members) ~= "function" then
+    return false
+  end
+  local def_pt = gw_squad_hunt and type(gw_squad_hunt.defense_point) == "function" and
+    gw_squad_hunt.defense_point(squad) or nil
+  if gw_squad_roster and type(gw_squad_roster.departing) == "function" and
+      gw_squad_roster.departing(squad, smart) and
+      not (def_pt and smart and def_pt.id == smart.id) then
+    return false
+  end
+  if smart.is_on_actor_level and squad.position and smart.position then
+    local arrive = math.max(tonumber(smart.arrive_dist) or 95, 95)
+    if squad.position:distance_to_sqr(smart.position) > arrive * arrive then
+      return false
+    end
+  end
+  restore_assault(squad)
+  for k in squad:squad_members() do
+    local entry = info[k.id]
+    local online_npc = db and db.storage and db.storage[k.id] and db.storage[k.id].object
+    -- A marching attacker can be registered, or still have a stale saved job.
+    if entry and (entry.job or ((not smart.is_on_actor_level or not online_npc) and entry.gw_saved_job_section)) and
+        squad.gw_assault_smart ~= smart.id then
+      return true
+    end
+  end
+  return false
+end
+
 function squad_update(squad)
   if squad.current_target_id == nil and squad.assigned_target_id == nil and squad.latest_target_id ~= nil then
     set_target(squad, squad.latest_target_id)
   end
 
   if (squad.current_action) then
-    local se_target =
-      squad.current_target_id and simulation_objects.get_sim_obj_registry().objects[squad.current_target_id]
     local target_squad_id = followers[squad.id]
 
     if target_squad_id then
@@ -452,6 +830,126 @@ function squad_update(squad)
       elseif squad.current_target_id ~= target_squad_id then
         set_target(squad, target_squad_id)
       end
+    end
+
+    local current = squad.current_target_id
+    -- Follow retargeting above may have changed the destination.
+    local se_target = current and simulation_objects.get_sim_obj_registry().objects[current]
+    local target = current and (alife_object(current) or se_target)
+    local lost_squad = IsSquad(target) and (target.__gw_released or (assault_load_ready and
+      ((gw_squad_roster and gw_squad_roster.count and gw_squad_roster.count(target)) or
+       (type(target.npc_count) == "function" and target:npc_count())) == 0))
+    local lost_order = current and squad.gw_order_target == current and
+      ((not target and assault_load_ready) or
+       (target and squad.gw_order_target_name and target:name() ~= squad.gw_order_target_name))
+    if lost_squad or lost_order then
+      local was_order = squad.gw_order_target == current
+      if followers[squad.id] == current then squad:reset_follow_logic() end
+      if was_order then clear_player_order(squad) end
+      squad.current_target_id = nil
+      if squad.assigned_target_id == current then squad.assigned_target_id = nil end
+      if squad.latest_target_id == current then squad.latest_target_id = nil end
+      local faction_squads = sim_tables.registered_squads[squad:get_squad_community()]
+      local registered = faction_squads and faction_squads[squad.id]
+      if registered and registered.target == current then registered.target = nil end
+      local assist_target = nil
+      if lost_squad and squad.online and squad.position and SIMBOARD and SIMBOARD.squads then
+        local gg = type(game_graph) == "function" and game_graph()
+        local function level_id_of(obj)
+          if obj and obj.current_level_id ~= nil then return obj.current_level_id end
+          local gv = obj and obj.m_game_vertex_id
+          if gg and gv and gg:valid_vertex_id(gv) then return gg:vertex(gv):level_id() end
+          return nil
+        end
+        local function is_alive_foe(foe, own_comm, sq_lvl)
+          if not (foe and IsSquad(foe) and foe.id ~= current and not foe.__gw_released and foe.position) then return false end
+          local flvl = level_id_of(foe)
+          if sq_lvl ~= nil and flvl ~= nil and flvl ~= sq_lvl then return false end
+          local cnt = (gw_squad_roster and gw_squad_roster.count and gw_squad_roster.count(foe)) or
+            (type(foe.npc_count) == "function" and foe:npc_count()) or 0
+          return cnt > 0 and game_relations.is_factions_enemies(own_comm, foe:get_squad_community())
+        end
+        local own_comm, sq_lvl = squad:get_squad_community(), level_id_of(squad)
+        local best_d2 = 130 * 130
+        local allied_smarts = {}
+        for ally_id in pairs(SIMBOARD.squads) do
+          local ally = ally_id ~= squad.id and alife_object(ally_id)
+          local alvl = ally and level_id_of(ally)
+          if ally and IsSquad(ally) and ally.online and not ally.__gw_released and
+              (sq_lvl == nil or alvl == nil or alvl == sq_lvl) and
+              ally.position and ally.position:distance_to_sqr(squad.position) <= 110 * 110 then
+            local ally_comm = ally:get_squad_community()
+            if ally_comm == own_comm or (game_relations.is_factions_friends and game_relations.is_factions_friends(own_comm, ally_comm)) then
+              local tid = ally.assigned_target_id or ally.current_target_id
+              local tgt_obj = tid and tid ~= ally.id and alife_object(tid)
+              if ally.current_action == 0 and is_alive_foe(tgt_obj, own_comm, sq_lvl) then
+                local d2 = tgt_obj.position:distance_to_sqr(squad.position)
+                if d2 <= best_d2 then
+                  best_d2, assist_target = d2, tgt_obj
+                end
+              elseif IsSmart(tgt_obj) and tgt_obj.position then
+                allied_smarts[tgt_obj.id] = tgt_obj.position
+              end
+            end
+          end
+        end
+        if not assist_target then
+          local near_d2 = 100 * 100
+          for foe_id in pairs(SIMBOARD.squads) do
+            local foe = foe_id ~= squad.id and alife_object(foe_id)
+            if is_alive_foe(foe, own_comm, sq_lvl) then
+              local d2 = foe.position:distance_to_sqr(squad.position)
+              local near_battle = d2 <= near_d2
+              if not near_battle then
+                for _, spos in pairs(allied_smarts) do
+                  if foe.position:distance_to_sqr(spos) <= near_d2 then
+                    near_battle = true
+                    break
+                  end
+                end
+              end
+              if near_battle and d2 <= best_d2 then
+                best_d2, assist_target = d2, foe
+              end
+            end
+          end
+        end
+      end
+      if assist_target then
+        set_target(squad, assist_target.id)
+        squad.rush_to_target = true
+        if was_order then
+          squad.gw_order_target = assist_target.id
+          squad.gw_order_target_name = type(assist_target.name) == "function" and assist_target:name() or nil
+          squad.gw_order_at = time_global()
+        end
+        if gw_squad_combat and gw_squad_combat.cancel_sector_watch then
+          gw_squad_combat.cancel_sector_watch(squad)
+        end
+        return
+      end
+      local ret_id = lost_squad and squad.gw_hunt_return_smart
+      squad.gw_hunt_return_smart = nil
+      if ret_id then
+        local ret_smart = alife_object(ret_id)
+        if IsSmart(ret_smart) then
+          local gg = type(game_graph) == "function" and game_graph()
+          local sq_gv, rt_gv = squad.m_game_vertex_id, ret_smart.m_game_vertex_id
+          local sq_lvl = squad.current_level_id ~= nil and squad.current_level_id or
+            (gg and sq_gv and (type(gg.valid_vertex_id) ~= "function" or gg:valid_vertex_id(sq_gv)) and
+              gg:vertex(sq_gv):level_id()) or nil
+          local rt_lvl = ret_smart.level_id ~= nil and ret_smart.level_id or
+            (gg and rt_gv and (type(gg.valid_vertex_id) ~= "function" or gg:valid_vertex_id(rt_gv)) and
+              gg:vertex(rt_gv):level_id()) or nil
+          if sq_lvl == nil or rt_lvl == nil or sq_lvl == rt_lvl then
+            if set_target(squad, ret_id) then
+              return
+            end
+          end
+        end
+      end
+      if type(squad.setRandomTarget) == "function" then squad:setRandomTarget() end
+      return
     end
 
     if not IsSmart(se_target) then
@@ -466,8 +964,9 @@ function squad_update(squad)
       if (IsSmart(se_target)) then
         local smartOwner = se_target.owning_faction or "none"
 
-        if not (game_relations.is_factions_enemies(smartOwner, squad:get_squad_community())) then
-          if (se_target:am_i_reached(squad)) then
+        if not assault_active(squad, se_target, squad.gw_order_target == se_target.id) and
+            not game_relations.is_factions_enemies(smartOwner, squad:get_squad_community()) then
+          if (se_target:am_i_reached(squad) or holds_post(squad, se_target)) then
             se_target:on_after_reach(squad)
             squad.current_action = 1
             squad.arrive_time = game.get_game_time()
@@ -482,6 +981,9 @@ function squad_update(squad)
           squad.wait_time = math.random(10, 60)
         end
       end
+    end
+    if squad.gw_order_target == se_target.id then
+      settle_player_order(squad, se_target)
     end
   end
 end
@@ -563,6 +1065,9 @@ function sim_squad_scripted.sim_squad_scripted.show(self)
           level.map_add_object_spot(self.id, spot, get_simulation_info(self))
           level.map_change_spot_color(self.id, spot, GetARGB(255, colorR, colorG, colorB))
           self.simulation_spot = spot
+          if level.map_set_spot_hint_provider then
+            level.map_set_spot_hint_provider(self.id, spot, "sim_squad.map_hint")
+          end
         end
       end
     else
@@ -570,7 +1075,9 @@ function sim_squad_scripted.sim_squad_scripted.show(self)
         level.map_remove_object_spot(self.id, self.simulation_spot)
         self.simulation_spot = nil
       else
-        level.map_change_spot_hint(self.id, self.simulation_spot, get_simulation_info(self))
+        if not level.map_set_spot_hint_provider then
+          level.map_change_spot_hint(self.id, self.simulation_spot, get_simulation_info(self))
+        end
         level.map_change_spot_color(self.id, self.simulation_spot, GetARGB(255, colorR, colorG, colorB))
       end
     end
@@ -579,6 +1086,10 @@ end
 
 function sim_squad_scripted.sim_squad_scripted.hide(self)
   if self.show_disabled or (is_squad_monster[self.player_id] and not config_enemyshow.enemy) then
+    return
+  end
+
+  if not self.simulation_spot then
     return
   end
 
@@ -624,6 +1135,13 @@ function get_squad_relation(squad_id)
   return "%c[255,255,0,0]" .. gs("st_sim_smart_relation_ffff") .. "%c[default]"
 end
 
+-- Подсказка запрашивает свежий состав при наведении, в том числе когда симуляция стоит в ПДА.
+function map_hint(squad_id)
+  local squad = alife_object(squad_id)
+  if not IsSquad(squad) or squad.__gw_released then return GetString("st_sim_squad_no_data") end
+  return get_simulation_info(squad)
+end
+
 function get_simulation_info(squad)
   local string_find = string.find
   local string_format = string.format
@@ -641,11 +1159,25 @@ function get_simulation_info(squad)
   local faction_code_name = squad:get_squad_community()
   local followTargetId = followers[squad.id]
   local followTarget = followTargetId and alife_object(followTargetId)
-  local npc_count = squad:npc_count()
+  local npc_count, wounded, nearby = roster_count(squad, true)
   local power = sim_offline_control.ocs_power_table[squad.id]
   local atarget = squad.current_target_id
   local ase_target = atarget and alife_object(atarget)
-  local smart = squad.smart_id and alife_object(squad.smart_id)
+  local hunt_point_id = gw_squad_hunt and gw_squad_hunt.order_point and gw_squad_hunt.order_point(squad)
+  local hunt_smart = hunt_point_id and alife_object(hunt_point_id)
+  local smart = (squad.smart_id and alife_object(squad.smart_id)) or
+    (hunt_smart and (type(IsSmart) ~= "function" or IsSmart(hunt_smart)) and hunt_smart) or nil
+  local function format_target_label(target_obj, fallback_smart)
+    if type(IsSquad) == "function" and IsSquad(target_obj) then
+      local fac = target_obj.get_squad_community and ui_mm_faction_editor and ui_mm_faction_editor.GetName and
+        ui_mm_faction_editor.GetName(target_obj:get_squad_community())
+      if fallback_smart and (type(IsSmart) ~= "function" or IsSmart(fallback_smart)) then
+        return fac and (gs(fallback_smart:name()) .. " (" .. fac .. ")") or gs(fallback_smart:name())
+      end
+      return fac or gs(target_obj:name())
+    end
+    return gs(target_obj:name())
+  end
   local relation = get_squad_relation(squad.id)
   local faction = ui_mm_faction_editor.GetName(faction_code_name)
   local commanderID = squad:commander_id()
@@ -710,6 +1242,8 @@ function get_simulation_info(squad)
           " " .. commanderName .. " " .. gs("st_sim_squad_npc_count_1_1") .. " " .. faction .. "\\n"
     props = props .. "- " .. gs("st_sim_smart_relation") .. ": " .. relation .. "\\n"
     props = props .. "- " .. gs("st_sim_squad_npc_rank") .. ": " .. typ .. "\\n"
+    props = strformat("%s- %s: 1 \\n", props, gs("st_sim_squad_in"))
+    if wounded > 0 then props = strformat("%s- %s: %s \\n", props, gs("st_sim_squad_wounded"), wounded) end
 
     if power then
       props = props .. "- " .. gs("st_sim_squad_npc_power") .. ": " .. power .. "\\n"
@@ -717,10 +1251,10 @@ function get_simulation_info(squad)
 
     if followTarget then
       local level = GetString(sim:level_name(game_graph():vertex(followTarget.m_game_vertex_id):level_id()))
-      props = props .. gs("st_sim_smart_target") .. ": " .. level .. ", " .. followTarget:name() .. "\\n"
-    elseif ase_target then
+      props = props .. gs("st_sim_smart_target") .. ": " .. level .. ", " .. format_target_label(followTarget, nil) .. "\\n"
+    elseif ase_target and squad.current_action == 0 then
       local level = GetString(sim:level_name(game_graph():vertex(ase_target.m_game_vertex_id):level_id()))
-      local script_to_text_name = gs(ase_target:name())
+      local script_to_text_name = format_target_label(ase_target, hunt_smart)
 
       props = props .. gs("st_sim_smart_target") .. ": " .. level .. ", " .. script_to_text_name .. " \\n"
     elseif gm_actor_hunter.hunters_squads[squad.id] then
@@ -731,7 +1265,7 @@ function get_simulation_info(squad)
 
     props = props .. gs("st_sim_squad_state") .. ":\\n"
 
-    if (squad.sim_combat_manager and not squad.sim_combat_manager.disbanded) then
+    if (squad.sim_combat_manager and not squad.sim_combat_manager.disbanded) or squad.meta_combat_smart_id ~= nil then
       props = props .. "- " .. gs("st_sim_squad_state_combat") .. "\\n"
     else
       if (squad.current_action == 1) then
@@ -744,6 +1278,10 @@ function get_simulation_info(squad)
     props = strformat("%s- %s: %s \\n", props, gs("st_sim_squad_faction"), faction)
     props = strformat("%s- %s: %s \\n", props, gs("st_sim_smart_relation"), relation)
     props = strformat("%s- %s: %s %s \\n", props, gs("st_sim_squad_in"), npc_count, npc_count_final)
+    -- Раненые остаются живыми бойцами, но показываются отдельно.
+    if wounded > 0 then
+      props = strformat("%s- %s: %s \\n", props, gs("st_sim_squad_wounded"), wounded)
+    end
     props = strformat("%s- %s: %s\\n", props, gs("st_sim_squad_npc_rank"), typ)
 
     if power then
@@ -756,13 +1294,13 @@ function get_simulation_info(squad)
 
     if followTarget then
       local level = GetString(sim:level_name(game_graph():vertex(followTarget.m_game_vertex_id):level_id()))
-      props = props .. gs("st_sim_smart_target") .. " " .. level .. ", " .. followTarget:name() .. "\\n"
+      props = props .. gs("st_sim_smart_target") .. " " .. level .. ", " .. format_target_label(followTarget, nil) .. "\\n"
     elseif (ase_target) and squad.current_action == 0 then
       local levelID = ase_target.m_game_vertex_id and game_graph():vertex(ase_target.m_game_vertex_id):level_id()
       local levelName = levelID and sim:level_name(levelID)
       local finalName = levelName and GetString(levelName)
       local level = GetString(sim:level_name(game_graph():vertex(ase_target.m_game_vertex_id):level_id()))
-      local script_to_text_name = gs(ase_target:name())
+      local script_to_text_name = format_target_label(ase_target, hunt_smart)
 
       props = props .. gs("st_sim_smart_target") .. " " .. level .. ", " .. script_to_text_name .. " \\n"
     elseif gm_actor_hunter.hunters_squads[squad.id] then
@@ -773,7 +1311,7 @@ function get_simulation_info(squad)
 
     props = props .. gs("st_sim_squad_state") .. ":\\n"
 
-    if (squad.sim_combat_manager and not squad.sim_combat_manager.disbanded) then
+    if (squad.sim_combat_manager and not squad.sim_combat_manager.disbanded) or squad.meta_combat_smart_id ~= nil then
       props = props .. "- " .. gs("st_sim_squad_state_combat") .. "\\n"
     else
       if (squad.current_action == 1) then
@@ -784,6 +1322,13 @@ function get_simulation_info(squad)
     end
   end
 
+  if squad.online and npc_count > 0 and nearby < npc_count then
+    props = strformat("%s- %s: %s \\n", props, gs("st_sim_squad_near_commander"), nearby)
+  end
+  local report = gw_squad_reports and gw_squad_reports.status and gw_squad_reports.status(squad) or nil
+  if report then props = strformat("%s%s: %s\\n", props, gs("st_gw_report_status"), report) end
+  local refill = gw_squad_refill.status(squad, npc_count)
+  if refill then props = props .. refill .. "\\n" end
   return props
 end
 
@@ -838,68 +1383,200 @@ function set_leader_home_target(squad, targetId)
   end
 end
 
-function set_target(squad, targetId)
-  if not IsSquad(squad) then
-    return
-  end
-  if not targetId then
-    return
-  end
-
-  local target = alife_object(targetId)
-
+local function valid_order_target(squad, targetId, player_order)
+  if not IsSquad(squad) or squad.__gw_released then return nil, "unavailable squad" end
+  local target = targetId and alife_object(targetId)
   local squad_section = safe_squad_section_name(squad)
-  if ((squad_section and sim_tables.ignore[squad_section]) or IsLeaderSquad(squad)) then
-    return
+  if (squad_section and sim_tables.ignore[squad_section]) or IsLeaderSquad(squad) then
+    return nil, "ineligible squad"
+  end
+  if not IsSmart(target) and not (IsSquad(target) and not target.__gw_released and target.id ~= squad.id) then
+    return nil, "unavailable target"
+  end
+  if player_order then
+    if roster_count(squad) == 0 then return nil, "empty squad" end
+    if IsSquad(target) and roster_count(target) == 0 then return nil, "empty target squad" end
+  end
+  return target
+end
+
+function can_accept_player_order(squad, targetId)
+  return valid_order_target(squad, targetId, true) ~= nil
+end
+
+function set_target(squad, targetId, player_order, source)
+  local target, reason = valid_order_target(squad, targetId, player_order)
+  if reason then
+    if player_order and IsSquad(squad) and not squad.__gw_released then
+      printf("[squad_order] %s rejected target %s (%s): %s", squad:name(), tostring(targetId), source or "pda", reason)
+    end
+    return false
   end
 
-  local target_squad_id = followers[squad.id]
-
-  if target_squad_id then
-    squad:reset_follow_logic()
+  local from = squad.current_target_id
+  if not player_order and source ~= "remnants" and player_order_protected(squad) then
+    if targetId ~= squad.gw_order_target then
+      if squad.gw_order_blocked_target ~= targetId then
+        squad.gw_order_blocked_target = targetId
+        printf("[squad_order] %s kept target %s, rejected automatic target %s (%s)",
+          squad:name(), tostring(squad.gw_order_target), tostring(targetId), source or "simulation")
+      end
+      return false
+    end
+    if from == targetId then return true end
   end
 
-  if not IsSmart(target) and not IsSquad(target) then
-    return
+  if player_order and gw_squad_hunt and gw_squad_hunt.cancel_order then
+    gw_squad_hunt.cancel_order(squad)
+  end
+  if followers[squad.id] then squad:reset_follow_logic() end
+
+  local disengaged_cm = false
+  if player_order and squad.sim_combat_manager and not squad.sim_combat_manager.disbanded and
+      squad.assigned_target_id ~= targetId then
+    local mgr = squad.sim_combat_manager
+    local dis_ids = {}
+    if type(mgr.squads) == "table" then
+      for oid in pairs(mgr.squads) do
+        if oid ~= squad.id then
+          dis_ids[oid] = true
+        end
+      end
+    end
+    mgr:unregister(squad)
+    if not mgr:is_valid() then
+      mgr:disband("no enemies left")
+    end
+    disengaged_cm = true
+    if type(time_global) == "function" then
+      -- Scoped grace window prevents immediate re-lock with disengaged opponents without ghosting unrelated enemies.
+      squad.gw_ocs_disengage_ids = next(dis_ids) and dis_ids or nil
+      squad.gw_ocs_disengage_smart_id = nil
+      squad.gw_ocs_disengage_until = time_global() + 10000
+    end
+  end
+  if player_order and squad.meta_combat_smart_id and squad.meta_combat_smart_id ~= targetId then
+    local meta_sid = squad.meta_combat_smart_id
+    squad.meta_combat_smart_id = nil
+    squad.gw_meta_roll_at = nil
+    if type(time_global) == "function" then
+      if not disengaged_cm then
+        squad.gw_ocs_disengage_ids = nil
+      end
+      squad.gw_ocs_disengage_smart_id = meta_sid
+      squad.gw_ocs_disengage_until = time_global() + 10000
+    end
+  elseif player_order and not disengaged_cm and squad.gw_ocs_disengage_until then
+    local cleared_scoped = false
+    if squad.gw_ocs_disengage_smart_id == targetId then
+      squad.gw_ocs_disengage_smart_id = nil
+      cleared_scoped = true
+    end
+    if type(squad.gw_ocs_disengage_ids) == "table" and squad.gw_ocs_disengage_ids[targetId] then
+      squad.gw_ocs_disengage_ids[targetId] = nil
+      if not next(squad.gw_ocs_disengage_ids) then
+        squad.gw_ocs_disengage_ids = nil
+      end
+      cleared_scoped = true
+    end
+    if cleared_scoped and squad.gw_ocs_disengage_ids == nil and squad.gw_ocs_disengage_smart_id == nil then
+      squad.gw_ocs_disengage_until = nil
+    end
   end
 
-  -- отряд уходит с захваченного смарта: снимаем пометку о захвате и ПРОДОЛЖАЕМ
-  -- назначение. Раньше здесь стоял return, из-за чего первый приказ игрока
-  -- (ПДА) съедался. Соседние места делают ту же очистку без выхода:
-  -- sim_squad.squad_on_npc_death, dialogs_axr_companion.
-  if
-    IsSmart(target) and sim_smart.already_captured_smarts and sim_smart.already_captured_smarts[squad.current_target_id] and
-      squad.current_target_id ~= targetId
-   then
-    sim_smart.already_captured_smarts[squad.current_target_id] = nil
+  if IsSmart(target) and sim_smart.already_captured_smarts and from ~= targetId and
+      sim_smart.already_captured_smarts[from] then
+    sim_smart.already_captured_smarts[from] = nil
   end
 
-  squad.current_action = 0
+  if gw_squad_reports and gw_squad_reports.order then gw_squad_reports.order(squad, target) end
+
+  local arrive = IsSmart(target) and math.max(tonumber(target.arrive_dist) or 50, 50) or 50
+  local near_target = IsSmart(target) and (not target.is_on_actor_level or
+    (squad.position and target.position and squad.position:distance_to_sqr(target.position) <= arrive * arrive))
+  local remaining_on_post = player_order and IsSmart(target) and from == targetId and
+    squad.smart_id == targetId and squad.current_action == 1 and near_target
+  if not remaining_on_post then
+    squad.current_action = 0
+    -- 2026-11-24: сразу включаем бег на марше, иначе отряд с поста (или из pda:packed)
+    -- тащится шагом по старому rush_to_target=false до следующего редкого squad_control.
+    squad.rush_to_target = true
+  end
   squad.scripted_target = ""
   squad.current_target_id = targetId
   squad.assigned_target_id = targetId
   squad.latest_target_id = targetId
   squad.registered_in_simultaion = true
+  squad.__check_time = nil
 
-  if not (sim_tables.registered_squads[squad:get_squad_community()][squad.id]) then
-    sim_tables.registered_squads[squad:get_squad_community()][squad.id] = {}
+  local faction = squad:get_squad_community()
+  local registered = sim_tables.registered_squads[faction]
+  if not registered then
+    registered = {}
+    sim_tables.registered_squads[faction] = registered
   end
+  registered[squad.id] = registered[squad.id] or {}
+  registered[squad.id].target = targetId
 
-  sim_tables.registered_squads[squad:get_squad_community()][squad.id]["target"] = targetId
-
-  target:on_reach_target(squad)
-
-  if not (squad.registered_in_simultaion) then
-    squad.registered_in_simultaion = true
-    sim_tables.registered_squads[squad:get_squad_community()][squad.id]["target"] = targetId
-  end
-
-  for k in squad:squad_members() do
-    local se_obj = k.object or k.id and alife_object(k.id)
-    if (se_obj) then
-      SIMBOARD:setup_squad_and_group(se_obj)
+  if player_order then
+    if squad.gw_assault_smart ~= targetId then
+      squad.gw_assault_smart, squad.gw_assault_restored = nil, nil
     end
+    local pending = pending_assaults[squad.id]
+    if pending and pending.target ~= targetId then pending_assaults[squad.id] = nil end
+    pending_player_orders[squad.id] = nil
+    squad.gw_order_target, squad.gw_order_target_name, squad.gw_order_at = targetId, target:name(), time_global()
+    squad.gw_order_hold_until, squad.gw_order_blocked_target = nil, nil
+    track_squad(squad)
+  elseif source ~= "remnants" and squad.gw_order_target ~= targetId then
+    clear_player_order(squad)
   end
+
+  if not remaining_on_post then
+    if source ~= "remnants" then
+      squad.gw_order_dirty = true
+      track_squad(squad)
+      if gw_squad_combat and type(gw_squad_combat.cancel_sector_watch) == "function" then
+        gw_squad_combat.cancel_sector_watch(squad, from)
+      end
+    end
+    target:on_reach_target(squad)
+    for k in squad:squad_members() do
+      local se_obj = k.object or k.id and alife_object(k.id)
+      if se_obj then SIMBOARD:setup_squad_and_group(se_obj) end
+      local mst = squad.online and db and db.storage and db.storage[k.id]
+      if mst then
+        mst._wake_order = true
+        if mst.reach_task then mst.reach_task.timer = nil end
+        if mst.reach_task_location then
+          mst.reach_task_location.timer = nil
+          mst.reach_task_location._diag_t = nil
+          mst.reach_task_location._diag_pos = nil
+        end
+      end
+    end
+    if not squad.online and cse_alife_online_offline_group and
+        type(cse_alife_online_offline_group.update) == "function" and
+        (not IsSmart(target) or (target.b_registred and target.smart_alife_task ~= nil)) then
+      cse_alife_online_offline_group.update(squad)
+    end
+    if not squad.online and squad.current_action == 0 then
+      queue_offline_wake(squad)
+    else
+      clear_offline_wake(squad.id)
+    end
+  else
+    clear_offline_wake(squad.id)
+  end
+
+  if player_order then
+    if remaining_on_post then settle_player_order(squad, target) end
+    printf("[squad_order] %s accepted %s (%s), previous=%s", squad:name(), target:name(), source or "pda", tostring(from))
+  end
+  if not player_order and from and from ~= targetId and squad:get_squad_community() == sim_brain.actor_faction then
+    printf("[squad_order] %s target %s -> %s (%s)", squad:name(), tostring(from), target:name(), source or "simulation")
+  end
+  return true
 end
 
 local function squad_on_switched_to_offline(squad)
@@ -1022,6 +1699,10 @@ local function squad_on_switched_to_online(squad)
   if not squad then
     return
   end
+  clear_offline_wake(squad.id)
+  if squad.assigned_target_id == nil and (squad.current_target_id or squad.latest_target_id) then
+    squad.assigned_target_id = squad.current_target_id or squad.latest_target_id
+  end
 
   if SQUAD_TRACE then
     local cmd = type(squad.commander_id) == "function" and squad:commander_id() or squad.commander_id
@@ -1057,10 +1738,69 @@ local function squad_on_switched_to_online(squad)
 end
 
 local function save_state(m_data)
+  local orders, now = {}, time_global()
+  for id, saved in pairs(pending_player_orders) do
+    local elapsed = math.max(0, now - saved.loaded_at)
+    if not saved.hold or saved.hold > elapsed then
+      orders[id] = {name = saved.name, target = saved.target, target_name = saved.target_name,
+        age = saved.age + elapsed, hold = saved.hold and (saved.hold - elapsed)}
+    end
+  end
+  local candidates = {}
+  for id in pairs(SIMBOARD and SIMBOARD.squads or {}) do candidates[id] = true end
+  for id in pairs(tracked_orders_and_assaults) do candidates[id] = true end
+  for id in pairs(candidates) do
+    local squad = alife_object(id)
+    if IsSquad(squad) and (not tracked_orders_and_assaults[id] or tracked_orders_and_assaults[id] == squad:name()) and
+        squad.gw_order_target and squad.gw_order_at and order_route(squad) == squad.gw_order_target then
+      local age = math.max(0, now - squad.gw_order_at)
+      local hold = squad.gw_order_hold_until and (squad.gw_order_hold_until - now)
+      if (not hold or hold > 0) and (player_order_protected(squad) or (squad.current_action == 0 and age <= ORDER_MAX_MS)) then
+        hold = squad.gw_order_hold_until and (squad.gw_order_hold_until - now)
+        orders[id] = {name = squad:name(), target = squad.gw_order_target, target_name = squad.gw_order_target_name,
+          age = age, hold = hold}
+      end
+    end
+  end
+  m_data.gw_player_orders = orders
+  local assaults = {}
+  for id, saved in pairs(pending_assaults) do assaults[id] = saved end
+  for id in pairs(candidates) do
+    local squad = alife_object(id)
+    if IsSquad(squad) and (not tracked_orders_and_assaults[id] or tracked_orders_and_assaults[id] == squad:name()) and squad.gw_assault_smart then
+      assaults[id] = {name = squad:name(), target = squad.gw_assault_smart}
+    end
+  end
+  m_data.gw_pending_assaults = assaults
   m_data.followers = followers
   m_data.leader_spawn_smart_by_squad = leader_spawn_smart_by_squad
 end
 local function load_state(m_data)
+  pending_player_orders = {}
+  pending_assaults = {}
+  tracked_orders_and_assaults = {}
+  pending_offline_wake = {}
+  pending_offline_wake_count = 0
+  assault_load_ready = false
+  next_order_tick = 0
+  order_tick_cursor = 0
+  assault_tick_cursor = 0
+  for id, saved in pairs(type(m_data.gw_pending_assaults) == "table" and m_data.gw_pending_assaults or {}) do
+    if type(saved) == "table" and type(saved.name) == "string" and type(saved.target) == "number" then
+      pending_assaults[id] = {name = saved.name, target = saved.target}
+    end
+  end
+  m_data.gw_pending_assaults = nil
+  threat_cache = {}
+  for id, saved in pairs(type(m_data.gw_player_orders) == "table" and m_data.gw_player_orders or {}) do
+    if type(saved) == "table" and type(saved.name) == "string" and type(saved.target) == "number" and
+        type(saved.age) == "number" and saved.age >= 0 then
+      local hold = type(saved.hold) == "number" and saved.hold > 0 and math.min(saved.hold, ORDER_HOLD_MS) or nil
+      pending_player_orders[id] = {name = saved.name, target = saved.target, age = saved.age, hold = hold,
+        target_name = type(saved.target_name) == "string" and saved.target_name or nil, loaded_at = time_global()}
+    end
+  end
+  m_data.gw_player_orders = nil
   if m_data.followers ~= nil then
     followers = m_data.followers
     m_data.followers = nil
@@ -1143,14 +1883,186 @@ function initializeSpawnProps()
   end
 end
 
+local function apply_map_spot_smooth_speed()
+  if type(get_console) == "function" then
+    pcall(function()
+      local c = get_console()
+      if c and type(c.execute) == "function" and
+          (type(c.get_string) ~= "function" or c:get_string("map_spot_smooth_speed") ~= nil) then
+        c:execute("map_spot_smooth_speed 1.0")
+      end
+    end)
+  end
+end
+
+local function drain_offline_wakes(tg, updated_set)
+  if pending_offline_wake_count == 0 and next(pending_offline_wake) == nil then
+    return
+  end
+  local wake_ids = {}
+  for id in pairs(pending_offline_wake) do
+    wake_ids[#wake_ids + 1] = id
+  end
+  table.sort(wake_ids, function(a, b)
+    local ea, eb = pending_offline_wake[a], pending_offline_wake[b]
+    if ea.at ~= eb.at then return ea.at < eb.at end
+    return a < b
+  end)
+  local woken = 0
+  local cpp_update = cse_alife_online_offline_group and
+    type(cse_alife_online_offline_group.update) == "function" and
+    cse_alife_online_offline_group.update or nil
+  for i = 1, #wake_ids do
+    if woken >= OFFLINE_WAKE_PER_TICK then break end
+    local id = wake_ids[i]
+    local entry = pending_offline_wake[id]
+    if entry then
+      local sq = alife_object(id)
+      if not IsSquad(sq) or
+          (entry.name and type(sq.name) == "function" and sq:name() ~= entry.name) or
+          not needs_offline_wake(sq) then
+        clear_offline_wake(id)
+      elseif entry.at < tg then
+        clear_offline_wake(id)
+        if cpp_update then
+          pcall(cpp_update, sq)
+          if IsSquad(sq) and not sq.__gw_released and not sq.online and
+              sim_offline_control and type(sim_offline_control.squad_on_update) == "function" then
+            pcall(sim_offline_control.squad_on_update, sq)
+          end
+          woken = woken + 1
+        elseif type(sq.update) == "function" then
+          if not (updated_set and updated_set[id]) then
+            pcall(sq.update, sq)
+            woken = woken + 1
+          end
+        end
+      end
+    end
+  end
+end
+
+local function tick_active_orders()
+  local tg = type(time_global) == "function" and time_global() or 0
+  if tg < next_order_tick then return end
+  next_order_tick = tg + 350
+  local ids = {}
+  for id in pairs(tracked_orders_and_assaults) do ids[#ids + 1] = id end
+  local count = #ids
+  local updated_set
+  if count == 0 then
+    order_tick_cursor = 0
+    assault_tick_cursor = 0
+  else
+    table.sort(ids)
+    local start_idx = 1
+    for i = 1, count do
+      if ids[i] >= order_tick_cursor then
+        start_idx = i
+        break
+      end
+    end
+    local order_updates_per_tick = 6
+    local dirty_q, order_q, other_q = {}, {}, {}
+    local idx = start_idx
+    for _ = 1, count do
+      local id = ids[idx]
+      idx = idx + 1
+      if idx > count then idx = 1 end
+      local expected_name = tracked_orders_and_assaults[id]
+      local squad = alife_object(id)
+      if not IsSquad(squad) or squad.__gw_released or (expected_name and squad:name() ~= expected_name) then
+        tracked_orders_and_assaults[id] = nil
+      elseif not squad.gw_order_target and not squad.gw_assault_smart and
+          not pending_player_orders[id] and not pending_assaults[id] and not squad.gw_order_dirty then
+        tracked_orders_and_assaults[id] = nil
+      elseif squad.gw_order_dirty == true then
+        dirty_q[#dirty_q + 1] = {id = id, squad = squad}
+      elseif squad.current_action == 0 or squad.gw_assault_smart ~= nil or
+          (squad.gw_order_target ~= nil and not squad.gw_order_hold_until) then
+        if squad.gw_order_target ~= nil then
+          order_q[#order_q + 1] = {id = id, squad = squad}
+        else
+          other_q[#other_q + 1] = {id = id, squad = squad}
+        end
+      end
+    end
+    if #other_q > 1 then
+      table.sort(other_q, function(a, b) return a.id < b.id end)
+      local ostart = 1
+      for i = 1, #other_q do
+        if other_q[i].id >= assault_tick_cursor then
+          ostart = i
+          break
+        end
+      end
+      if ostart > 1 then
+        local rotated = {}
+        for i = ostart, #other_q do rotated[#rotated + 1] = other_q[i] end
+        for i = 1, ostart - 1 do rotated[#rotated + 1] = other_q[i] end
+        other_q = rotated
+      end
+    end
+    local updated = 0
+    local dirty_last_id, order_last_id, other_last_id
+    local function process_queue(q, tier, limit)
+      local cap = limit or order_updates_per_tick
+      for i = 1, #q do
+        if updated >= cap then break end
+        local item = q[i]
+        local squad = item.squad
+        squad.__check_time = nil
+        squad.gw_order_dirty = nil
+        if type(squad.update) == "function" then
+          squad:update()
+          updated_set = updated_set or {}
+          updated_set[item.id] = true
+        end
+        updated = updated + 1
+        if tier == 1 then
+          dirty_last_id = item.id
+        elseif tier == 2 then
+          order_last_id = item.id
+        else
+          other_last_id = item.id
+        end
+      end
+    end
+    process_queue(dirty_q, 1, order_updates_per_tick)
+    process_queue(order_q, 2, (#other_q > 0) and (order_updates_per_tick - 1) or order_updates_per_tick)
+    process_queue(other_q, 3, order_updates_per_tick)
+    if order_last_id then
+      order_tick_cursor = order_last_id + 1
+    elseif dirty_last_id then
+      order_tick_cursor = dirty_last_id + 1
+    end
+    if other_last_id then
+      assault_tick_cursor = other_last_id + 1
+    end
+  end
+  drain_offline_wakes(tg, updated_set)
+end
+
 function on_game_start()
+  next_order_tick = 0
+  order_tick_cursor = 0
+  assault_tick_cursor = 0
+  pending_offline_wake = {}
+  pending_offline_wake_count = 0
   RegisterScriptCallback("squad_on_switched_to_online", squad_on_switched_to_online)
   RegisterScriptCallback("squad_on_switched_to_offline", squad_on_switched_to_offline)
   RegisterScriptCallback("npc_on_switched_to_offline", npc_on_switched_to_offline)
   RegisterScriptCallback("squad_on_npc_death", squad_on_npc_death)
   RegisterScriptCallback("save_state", save_state)
   RegisterScriptCallback("load_state", load_state)
+  RegisterScriptCallback("actor_on_update", tick_active_orders)
   RegisterScriptCallback("actor_on_first_update", migrate_leader_home_smarts_if_missing)
+  RegisterScriptCallback("actor_on_first_update", assault_load_finished)
+  RegisterScriptCallback("actor_on_first_update", apply_map_spot_smooth_speed)
+  if event_bus and event_bus.subscribe then
+    if assault_load_subscription and event_bus.unsubscribe then event_bus.unsubscribe(assault_load_subscription) end
+    assault_load_subscription = event_bus.subscribe("alife_on_after_load", assault_load_finished)
+  end
 
   initializeSpawnProps()
 end

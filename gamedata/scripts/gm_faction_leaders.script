@@ -43,8 +43,8 @@ local function normalize_faction_community(community)
   if not community or community == "none" then
     return "none"
   end
-  if string.sub(community, 1, 7) == "actor_" then
-    return string.sub(community, 8)
+  if string.sub(community, 1, 6) == "actor_" then
+    return string.sub(community, 7)
   end
   return community
 end
@@ -72,7 +72,10 @@ local function object_character_community(obj)
     return nil
   end
   if type(obj.character_community) == "function" then
-    return obj:character_community()
+    if type(IsStalker) ~= "function" or IsStalker(obj) or (type(obj.id) == "function" and obj:id() == 0) then
+      return obj:character_community()
+    end
+    return nil
   end
   if type(obj.community) == "function" then
     return obj:community()
@@ -297,7 +300,7 @@ local function npc_on_death(npc, who)
     return
   end
 
-  local IsActorKiller = (type(who.id) == "function" and who:id() or who.id) == 0
+  local IsActorKiller = who and (type(who.id) == "function" and who:id() or who.id) == 0
 
   if IsActorKiller then
     xr_statistic.inc_killed_leaders()
@@ -404,6 +407,30 @@ local function make_offline_leader_stub(faction)
   }
 end
 
+local function make_offline_killer_stub(faction)
+  local kf = normalize_faction_community(faction)
+  if not kf or kf == "none" then
+    return nil
+  end
+  return {
+    id = function()
+      return -1
+    end,
+    name = function()
+      return "offline_packed_killer_" .. kf
+    end,
+    character_community = function()
+      return kf
+    end,
+    community = function()
+      return kf
+    end,
+    character_name = function()
+      return ui_mm_faction_editor and ui_mm_faction_editor.GetName and ui_mm_faction_editor.GetName(kf) or kf
+    end
+  }
+end
+
 function notify_leader_death_offline_combat(victim_se_npc, killer_squad)
   if not victim_se_npc then
     return
@@ -425,6 +452,9 @@ function notify_leader_death_offline_combat(victim_se_npc, killer_squad)
     if cid and cid ~= MAX_COUNT_ID_SIZE then
       killer_se = alife_object(cid)
     end
+    if not killer_se then
+      killer_se = make_offline_killer_stub(killer_squad:get_squad_community())
+    end
   end
 
   SendScriptCallback("npc_on_death_callback", victim_se_npc, killer_se)
@@ -437,7 +467,7 @@ function notify_leader_death_offline_combat(victim_se_npc, killer_squad)
   )
 end
 
-function notify_leader_dead_offline_empty_squad(dead_squad, killer_squad)
+function notify_leader_dead_offline_empty_squad(dead_squad, killer_squad, packed_killer_faction)
   if not dead_squad or not IsSquad(dead_squad) or not IsLeaderSquad(dead_squad) then
     return
   end
@@ -452,6 +482,12 @@ function notify_leader_dead_offline_empty_squad(dead_squad, killer_squad)
     if cid and cid ~= MAX_COUNT_ID_SIZE then
       killer_se = alife_object(cid)
     end
+    if not killer_se then
+      killer_se = make_offline_killer_stub(killer_squad:get_squad_community())
+    end
+  end
+  if not killer_se and packed_killer_faction then
+    killer_se = make_offline_killer_stub(packed_killer_faction)
   end
 
   gm_faction_leaders_events_after_dead.startEvent(make_offline_leader_stub(faction), killer_se)
@@ -464,7 +500,8 @@ function notify_leader_dead_offline_empty_squad(dead_squad, killer_squad)
   leader_intel_clear_for_faction(faction)
 
   local kf =
-    killer_squad and IsSquad(killer_squad) and normalize_faction_community(killer_squad:get_squad_community()) or "none"
+    killer_squad and IsSquad(killer_squad) and normalize_faction_community(killer_squad:get_squad_community()) or
+    normalize_faction_community(packed_killer_faction or "none")
   utils.news(
     gs("st_leader_dead_caption"),
     strformat(

@@ -182,7 +182,7 @@ function CSurgeManager:start(manual)
     return
   end
 
-  if (level_name == "l13_generators" or level_name == "l11_hospital") then
+  if (level_name == "l13_generators" or level_name == "l11_hospital" or level_name == "l12_stancia_2") then
     xr_statistic.inc_counter("surges")
     self.skip_message = false
     self:skip_surge()
@@ -469,7 +469,7 @@ function CSurgeManager:update()
       return
     end
     local level_name = level.name()
-    if (level_name == "l11_hospital" or level_weathers.valid_levels[level_name] ~= true) then
+    if (level_name == "l11_hospital" or level_name == "l12_stancia_2" or level_name == "l13_generators" or level_weathers.valid_levels[level_name] ~= true) then
       if (self.started) then
         self:end_surge()
       else

@@ -24,6 +24,144 @@ end
 local good_acts = {
   [xr_actions_id.animpoint_action + 1] = true
 }
+
+local function is_service_npc(npc)
+  return xr_combat_ignore and type(xr_combat_ignore.is_service_npc) == "function" and
+    xr_combat_ignore.is_service_npc(npc) or false
+end
+
+local function is_surge_threat(npc)
+  if not (xr_conditions and type(xr_conditions.surge_started) == "function" and xr_conditions.surge_started()) then
+    return false
+  end
+  if is_service_npc(npc) then
+    return false
+  end
+  local sm = surge_manager and (surge_manager.SurgeManager or
+    (type(surge_manager.get_surge_manager) == "function" and surge_manager.get_surge_manager())) or nil
+  if sm and type(sm.pos_in_cover) == "function" and npc and type(npc.position) == "function" then
+    if sm:pos_in_cover(npc:position()) == true then
+      return false
+    end
+  end
+  return true
+end
+
+local function is_meet_on_talking_enabled(npc, st)
+  local mot = st and st.meet_on_talking
+  if mot == nil then
+    return true
+  end
+  if type(mot) == "boolean" then
+    return mot
+  end
+  if type(mot) == "string" then
+    return mot ~= "false"
+  end
+  if xr_logic and type(xr_logic.pick_section_from_condlist) == "function" then
+    return tostring(xr_logic.pick_section_from_condlist(db.actor, npc, mot)) ~= "false"
+  end
+  return true
+end
+
+local function is_stationary_talk_posture(npc)
+  if not npc then
+    return false
+  end
+  if xr_wounded and type(xr_wounded.is_wounded) == "function" and xr_wounded.is_wounded(npc) then
+    return true
+  end
+  if type(npc.in_smart_cover) == "function" and npc:in_smart_cover() then
+    return true
+  end
+  local id = type(npc.id) == "function" and npc:id() or nil
+  local st = id and db and db.storage and db.storage[id] or nil
+  local sm = st and st.state_mgr or nil
+  if sm and sm.animstate and sm.animstate.states and sm.animstate.states.current_state == "sleep" then
+    return true
+  end
+  local cur_state = state_mgr and type(state_mgr.get_state) == "function" and state_mgr.get_state(npc) or nil
+  local sd = (type(cur_state) == "string" and state_lib and state_lib.states and state_lib.states[cur_state]) or nil
+  if sd and sd.movement ~= nil and move and move.stand ~= nil and sd.movement ~= move.stand then
+    return false
+  end
+  if cur_state == "idle" then
+    return false
+  end
+  local active_scheme = st and st.active_scheme or nil
+  if type(cur_state) == "string" and cur_state ~= "animpoint_reach" then
+    if cur_state == "prisoner" or cur_state:find("sleep", 1, true) ~= nil or
+        cur_state:find("^sit") ~= nil or cur_state:find("^animpoint_") ~= nil or
+        cur_state == "fold_arms" or cur_state == "jup_b41_novikov_stand" or
+        cur_state == "jup_b15_zulus_sit_idle" or cur_state == "choose" or
+        cur_state == "ward" or cur_state == "wait_trade" or
+        cur_state:find("^barman") ~= nil then
+      return true
+    end
+    if active_scheme == "animpoint" and sd and move and move.stand ~= nil and
+        sd.movement == move.stand and sd.animation ~= nil then
+      return true
+    end
+  end
+  if alun_utils and type(alun_utils.get_current_action_id) == "function" and
+      xr_actions_id and xr_actions_id.animpoint_action and
+      alun_utils.get_current_action_id(npc) == xr_actions_id.animpoint_action + 1 then
+    return true
+  end
+  return false
+end
+
+local function enforce_talk_stop(npc, reset_path)
+  if not npc then
+    return
+  end
+  if type(npc.set_desired_position) == "function" then
+    npc:set_desired_position()
+  end
+  if type(npc.set_desired_direction) == "function" then
+    npc:set_desired_direction()
+  end
+  if move and move.stand ~= nil and type(npc.set_movement_type) == "function" then
+    npc:set_movement_type(move.stand)
+  end
+  if reset_path then
+    if type(npc.inactualize_patrol_path) == "function" then
+      npc:inactualize_patrol_path()
+    end
+    if type(npc.level_vertex_id) == "function" and type(npc.set_dest_level_vertex_id) == "function" then
+      local vid = npc:level_vertex_id()
+      local max_u32 = MAX_U32_TYPE_SIZE or 4294967295
+      if vid and vid < max_u32 and (type(npc.accessible) ~= "function" or npc:accessible(vid)) then
+        npc:set_dest_level_vertex_id(vid)
+      end
+    end
+  end
+end
+
+local function enforce_talk_idle_and_look(npc, victim)
+  local look_target = victim or (db and db.actor) or nil
+  local target_id = look_target and type(look_target.id) == "function" and look_target:id() or nil
+  if state_mgr and type(state_mgr.set_state) == "function" then
+    local cur = type(state_mgr.get_state) == "function" and state_mgr.get_state(npc) or nil
+    local id = type(npc.id) == "function" and npc:id() or nil
+    local sm = id and db and db.storage and db.storage[id] and db.storage[id].state_mgr or nil
+    if cur ~= "idle" or (sm and sm.look_object ~= target_id) then
+      state_mgr.set_state(npc, "idle", nil, nil, look_target and {look_object = look_target} or nil, {fast_set = true})
+    end
+  end
+  if look_target and type(npc.set_sight) == "function" then
+    npc:set_sight(look_target, true, false, false)
+  end
+end
+
+local function release_meet_vertex(a)
+  if a and a.vertex_id then
+    if db and db.used_level_vertex_ids then
+      db.used_level_vertex_ids[a.vertex_id] = nil
+    end
+    a.vertex_id = nil
+  end
+end
 ---------------------------------------------------------------------------------------------------------------------
 --Evaluators
 ----------------------------------------------------------------------------------------------------------------------
@@ -39,7 +177,21 @@ function evaluator_contact:evaluate()
     return false
   end
 
+  local is_talking = self.object:is_talking()
+
   if self.a.meet_set ~= true then
+    if is_talking and db.actor and db.actor:alive() and
+        not xr_wounded.is_wounded(self.object) and
+        self.object:best_enemy() == nil then
+      if is_surge_threat(self.object) then
+        if type(self.object.stop_talk) == "function" then
+          self.object:stop_talk()
+        end
+        return false
+      end
+      self.a.commander_threat = nil
+      return true
+    end
     return false
   end
 
@@ -52,9 +204,11 @@ function evaluator_contact:evaluate()
       return false
     end
 
-    self.a.meet_manager:update()
+    if self.a.meet_manager and type(self.a.meet_manager.update) == "function" then
+      self.a.meet_manager:update()
+    end
 
-    if (db.storage[self.object:id()].victim_surrender == db.actor:id()) then
+    if (db.storage[self.object:id()] and db.storage[self.object:id()].victim_surrender == db.actor:id()) then
       return true
     end
 
@@ -63,6 +217,30 @@ function evaluator_contact:evaluate()
     end
 
     if self.object:best_enemy() ~= nil then
+      return false
+    end
+
+    if is_surge_threat(self.object) then
+      self.a.gtfo = nil
+      self.a.dtimer = nil
+      self.a.commander_threat = nil
+      if type(self.object.disable_talk) == "function" then
+        self.object:disable_talk()
+      end
+      if is_talking and type(self.object.stop_talk) == "function" then
+        self.object:stop_talk()
+      end
+      return false
+    end
+
+    local is_svc = is_service_npc(self.object)
+    if not is_svc and not is_talking and gw_squad_combat ~= nil and (
+        (type(gw_squad_combat.combat_active) == "function" and gw_squad_combat.combat_active(self.object)) or
+        (type(gw_squad_combat.player_order_active) == "function" and gw_squad_combat.player_order_active(self.object)) or
+        (type(gw_squad_combat.assault_march_active) == "function" and gw_squad_combat.assault_march_active(self.object)) or
+        (type(gw_squad_combat.transit_march_active) == "function" and gw_squad_combat.transit_march_active(self.object))) then
+      self.a.gtfo = nil
+      self.a.dtimer = nil
       return false
     end
 
@@ -75,7 +253,7 @@ function evaluator_contact:evaluate()
 
     if
       (self.object:has_info("npcx_is_companion") or not get_object_story_id(self.object:id())) and
-        not (self.object:is_talking())
+        not is_talking
      then
       if
         (db.actor:position():distance_to_sqr(self.object:position()) < 1.5) and
@@ -93,6 +271,7 @@ function evaluator_contact:evaluate()
     local squad = self.object and get_object_squad(self.object)
     local commander = squad and squad:commander_id() ~= self.object:id() and level.object_by_id(squad:commander_id())
     if
+      not is_talking and
       (commander and state_mgr.get_state(commander) == "threat_na" and
         alun_utils.get_current_action_id(commander) == xr_actions_id.stohe_meet_base + 1)
      then
@@ -104,6 +283,12 @@ function evaluator_contact:evaluate()
       self.a.commander_threat = nil
     end
 
+    if self.a.meet_manager.current_distance == "far" and not is_talking then
+      local far_anim = xr_logic.pick_section_from_condlist(db.actor, self.object, self.a.far_anim)
+      if tostring(far_anim) == "nil" then
+        return false
+      end
+    end
     return self.a.meet_manager.current_distance ~= nil
   end
   return false
@@ -122,87 +307,136 @@ function action_meet_wait:__init(npc_name, action_name, storage, char_ini)
 end
 function action_meet_wait:initialize()
   action_base.initialize(self)
-  self.object:set_desired_position()
-  self.object:set_desired_direction()
-  state_mgr.set_state(self.object, "idle")
+  local npc = self.object
+  self.a._preserve_posture = is_stationary_talk_posture(npc)
+  self.a._talk_stop_applied = false
+  if self.a._preserve_posture then
+    if npc:is_talking() and move and move.stand ~= nil and type(npc.set_movement_type) == "function" then
+      npc:set_movement_type(move.stand)
+    end
+  elseif npc:is_talking() then
+    enforce_talk_stop(npc, true)
+    self.a._talk_stop_applied = true
+    enforce_talk_idle_and_look(npc, nil)
+  else
+    npc:set_desired_position()
+    npc:set_desired_direction()
+    state_mgr.set_state(npc, "idle")
+  end
 end
 function action_meet_wait:execute()
   action_base.execute(self)
   local npc = self.object
+  local is_talking = npc:is_talking()
   -- Move npc out of the way if player bumps into him
   if (self.a.gtfo) then
-    if (npc:is_talking() or db.actor:position():distance_to_sqr(npc:position()) > 4) then
-      utils.send_to_nearest_accessible_vertex(npc, npc:level_vertex_id())
+    if (is_talking or (db.actor and db.actor:position():distance_to_sqr(npc:position()) > 4)) then
       self.a.gtfo = nil
-      self.a.vertex_id = nil
+      release_meet_vertex(self.a)
       self.a.stage = 0
-      return
-    end
-    if (self.a.stage == 0) then
-      self.a.vertex_id = alun_utils.try_go_backward(npc, 5, self.a.vertex_id)
-      if (self.a.vertex_id) then
-        npc:set_desired_direction()
-        state_mgr.set_state(npc, "patrol")
-        self.a.stage = 1
-        self.a.dtimer = time_global() + 4000
-      end
-    elseif (self.a.stage == 1) then
-      if (npc:level_vertex_id() == self.a.vertex_id or time_global() > self.a.dtimer) then
-        self.a.gtfo = nil
-        self.a.vertex_id = nil
-        self.a.stage = 0
+      if not is_talking then
+        utils.send_to_nearest_accessible_vertex(npc, npc:level_vertex_id())
         return
       end
-      utils.send_to_nearest_accessible_vertex(npc, self.a.vertex_id)
+    else
+      if (self.a.stage == 0) then
+        self.a.vertex_id = alun_utils.try_go_backward(npc, 5, self.a.vertex_id)
+        if (self.a.vertex_id) then
+          npc:set_desired_direction()
+          state_mgr.set_state(npc, "patrol")
+          self.a.stage = 1
+          self.a.dtimer = time_global() + 4000
+        end
+      elseif (self.a.stage == 1) then
+        if (npc:level_vertex_id() == self.a.vertex_id or time_global() > self.a.dtimer) then
+          self.a.gtfo = nil
+          release_meet_vertex(self.a)
+          self.a.stage = 0
+          return
+        end
+        utils.send_to_nearest_accessible_vertex(npc, self.a.vertex_id)
+      end
+      return
     end
-    return
   elseif (self.a.commander_threat) then
-    if (self.a.stage == 0) then
-      if (alun_utils.squad_in_los(npc, db.actor)) then
+    if is_talking then
+      self.a.commander_threat = nil
+      release_meet_vertex(self.a)
+      self.a.stage = 0
+    else
+      if (self.a.stage == 0) then
+        if (alun_utils.squad_in_los(npc, db.actor)) then
+          npc:set_desired_direction()
+          state_mgr.set_state(npc, "rush")
+          self.a.stage = 1
+          return
+        else
+          utils.send_to_nearest_accessible_vertex(npc, npc:level_vertex_id(), "xr_meet")
+        end
+      elseif (self.a.stage == 1) then
+        state_mgr.set_state(npc, "rush")
+
+        local squad = get_object_squad(npc)
+        local commander = squad and squad:commander_id() and level.object_by_id(squad:commander_id())
+        self.a.vertex_id = (commander and get_vertex(commander)) or npc:level_vertex_id()
+        self.a.vertex_id = utils.send_to_nearest_accessible_vertex(npc, self.a.vertex_id, "xr_meet")
+
+        self.a.dtimer = time_global() + 3000
+        self.a.stage = 2
+        return
+      elseif (self.a.stage == 2) then
         npc:set_desired_direction()
         state_mgr.set_state(npc, "rush")
-        self.a.stage = 1
-        return
-      else
-        utils.send_to_nearest_accessible_vertex(npc, npc:level_vertex_id(), "xr_meet")
-      end
-    elseif (self.a.stage == 1) then
-      state_mgr.set_state(npc, "rush")
-
-      local squad = get_object_squad(npc)
-      local commander = squad and squad:commander_id() and level.object_by_id(squad:commander_id())
-      self.a.vertex_id = (commander and get_vertex(commander)) or npc:level_vertex_id()
-      self.a.vertex_id = utils.send_to_nearest_accessible_vertex(npc, self.a.vertex_id, "xr_meet")
-
-      self.a.dtimer = time_global() + 3000
-      self.a.stage = 2
-      return
-    elseif (self.a.stage == 2) then
-      npc:set_desired_direction()
-      state_mgr.set_state(npc, "rush")
-      if (npc:level_vertex_id() == self.a.vertex_id) then
-        self.a.stage = 0
-      else
-        if (time_global() > self.a.dtimer) then
+        if (npc:level_vertex_id() == self.a.vertex_id) then
           self.a.stage = 0
+        else
+          if (time_global() > self.a.dtimer) then
+            self.a.stage = 0
+          end
         end
+        return
       end
+      npc:set_desired_direction()
+      state_mgr.set_state(self.object, "threat_na", nil, nil, {look_object = db.actor})
       return
     end
-    npc:set_desired_direction()
-    state_mgr.set_state(self.object, "threat_na", nil, nil, {look_object = db.actor})
+  end
+
+  if is_talking then
+    if self.a._preserve_posture then
+      if move and move.stand ~= nil and type(npc.set_movement_type) == "function" then
+        npc:set_movement_type(move.stand)
+      end
+      if self.a.meet_set == true and is_meet_on_talking_enabled(npc, self.a) and self.a.meet_manager then
+        self.a.meet_manager:update_state()
+      end
+    else
+      enforce_talk_stop(npc, not self.a._talk_stop_applied)
+      self.a._talk_stop_applied = true
+      local applied_state = false
+      if self.a.meet_set == true and self.a.meet_manager then
+        applied_state = self.a.meet_manager:update_state() == true
+      end
+      if not applied_state then
+        enforce_talk_idle_and_look(npc, nil)
+      end
+    end
     return
   end
-  self.a.meet_manager:update_state()
+
+  self.a._talk_stop_applied = false
+  if self.a.meet_set == true and self.a.meet_manager then
+    self.a.meet_manager:update_state()
+  end
 end
 function action_meet_wait:finalize()
   action_base.finalize(self)
   self.a.stage = 0
   self.a.gtfo = nil
-  if (self.a.vertex_id) then
-    db.used_level_vertex_ids[self.a.vertex_id] = nil
-    self.a.vertex_id = nil
-  end
+  self.a.commander_threat = nil
+  self.a._preserve_posture = nil
+  self.a._talk_stop_applied = nil
+  release_meet_vertex(self.a)
 end
 
 -- Функционал
@@ -227,10 +461,12 @@ function Cmeet_manager:__init(npc, storage)
 
   self.hello_passed = false -- Говорили ли мы привет
   self.bye_passed = false -- Говорили ли мы пока
+  self._was_talking = false
 end
 function Cmeet_manager:update_state()
   local state = nil
   local victim = nil
+  local applied_state = false
 
   if self.current_distance == "close" then
     -- анимация, пока в близком радиусе
@@ -255,10 +491,18 @@ function Cmeet_manager:update_state()
     victim = nil
   end
   if tostring(state) ~= "nil" then
-    if victim == nil then
+    applied_state = true
+    local look_target = victim
+    if look_target == nil and self.npc:is_talking() and not self.a._preserve_posture then
+      look_target = db.actor
+    end
+    if look_target == nil then
       state_mgr.set_state(self.npc, state, nil, nil, nil)
     else
-      state_mgr.set_state(self.npc, state, nil, nil, {look_object = victim})
+      state_mgr.set_state(self.npc, state, nil, nil, {look_object = look_target})
+      if victim == nil and self.npc:is_talking() and not self.a._preserve_posture and type(self.npc.set_sight) == "function" then
+        self.npc:set_sight(look_target, true, false, false)
+      end
     end
   end
 
@@ -268,6 +512,8 @@ function Cmeet_manager:update_state()
   if tostring(snd) ~= "nil" then
     xr_sound.set_sound_play(self.npc:id(), snd)
   end
+
+  return applied_state
 end
 function Cmeet_manager:set_start_distance()
   if db.actor == nil then
@@ -294,7 +540,7 @@ function Cmeet_manager:set_start_distance()
   local is_object_close =
     (actor_visible and
     distance <= tonumber(xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.close_distance))) or
-    self.npc:is_talking()
+    (self.npc:is_talking() and (is_meet_on_talking_enabled(self.npc, self.a) or not is_stationary_talk_posture(self.npc)))
 
   if is_object_close == true then
     self.hello_passed = true
@@ -317,8 +563,15 @@ function Cmeet_manager:update()
     return
   end
 
+  local talking = self.npc:is_talking()
+  local talk_keep_close = talking and (is_meet_on_talking_enabled(self.npc, self.a) or not is_stationary_talk_posture(self.npc))
+  local talk_changed = self._was_talking ~= talking
+  local talk_needs_close = talk_keep_close and self.current_distance ~= "close"
+  self._was_talking = talking
+
   self.__stimer = not self.__stimer and tg + 500 or self.__stimer
-  if not (tg < self.__stimer) then
+  if talk_changed or talk_needs_close or not (tg < self.__stimer) then
+    self.__stimer = tg + 500
     -- Определение, в каком радиусе находимся
     local distance = self.npc:position():distance_to(db.actor:position())
 
@@ -353,13 +606,15 @@ function Cmeet_manager:update()
       end
     end
 
+    local far_dist = g_tonumber(xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.far_distance)) or 0
+    local close_dist = g_tonumber(xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.close_distance)) or 0
     local is_object_far =
       actor_visible and
-      distance <= g_tonumber(xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.far_distance))
+      distance <= (far_dist + ((far_dist > 0 and self.current_distance == "far") and 1.2 or 0))
     local is_object_close =
       (actor_visible and
-      distance <= g_tonumber(xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.close_distance))) or
-      (self.npc:is_talking() and self.a.meet_on_talking)
+      distance <= (close_dist + ((close_dist > 0 and self.current_distance == "close") and 1.2 or 0))) or
+      talk_keep_close
 
     --printf("!!! %s %s %s", self.npc:name(), tostring(is_object_far), tostring(is_object_close))
     --printf("%s",  xr_logic.pick_section_from_condlist(db.actor, self.npc, self.a.close_distance))
@@ -648,6 +903,9 @@ function configure_actions(npc, ini, scheme, section, stype, temp)
 
   temp.action:add_precondition(wp(xr_evaluators_id.sidor_wounded_base, false))
   temp.action:add_precondition(wp(xr_evaluators_id.abuse_base, false))
+  if _G.schemes and _G.schemes["squad_combat"] and gw_squad_combat and gw_squad_combat.evaid then
+    temp.action:add_precondition(wp(gw_squad_combat.evaid, false))
+  end
 end
 
 function reset_generic_scheme(npc, scheme, section, stype, st)
@@ -883,6 +1141,14 @@ function process_npc_usability(npc)
 
   local meet = db.storage[npc:id()].meet
   if not (meet) then
+    return
+  end
+
+  if is_surge_threat(npc) then
+    npc:disable_talk()
+    if npc:is_talking() then
+      npc:stop_talk()
+    end
     return
   end
 

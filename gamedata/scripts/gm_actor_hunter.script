@@ -180,6 +180,11 @@ function spawn_squads(faction)
   if not wantedTable[faction].level then
     return
   end
+  if gm_faction_leaders_events_after_dead and
+      type(gm_faction_leaders_events_after_dead.is_faction_eliminated) == "function" and
+      gm_faction_leaders_events_after_dead.is_faction_eliminated(faction) then
+    return
+  end
 
   if spawnInterval[faction] and spawnInterval[faction] > game.time() then
     return
