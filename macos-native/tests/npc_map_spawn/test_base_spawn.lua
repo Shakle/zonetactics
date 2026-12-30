@@ -20,7 +20,7 @@ function vec:distance_to_sqr(o) local dx,dy,dz=self.x-o.x,self.y-o.y,self.z-o.z;
 vector=function() return setmetatable({x=0,y=0,z=0},vec) end
 local function pos(x) return vector():set(x,0,0) end
 local objects,board,created={},{},{}
-local arena=false; local priorities=false; local levels={}; local actor_available=true; local actor_vertex=999
+local arena=false; local priorities=false; local levels={}
 SIMBOARD={smarts=board}
 sim_levels={level_information={[1]={smarts={}}}}
 sim_tables={level_offsets={}}
@@ -32,7 +32,7 @@ local now=0
 function time_global() return now*1000 end
 game={get_game_time=function() local t=now;return {diffSec=function(_,o) return t-o.t end,t=t} end,time=function() return 0 end}
 level={get_time_hours=function() return 12 end,get_game_difficulty=function() return 1 end}
-alife=function() return {actor=function() return actor_available and {m_game_vertex_id=actor_vertex,community=function()return 'csky' end} or nil end,level_id=function() return 1 end,has_enough_ids=function() return true end} end
+alife=function() return {actor=function() return {m_game_vertex_id=999,community=function()return 'csky' end} end,level_id=function() return 1 end,has_enough_ids=function() return true end} end
 alife_object=function(id) return objects[id] end
 axr_main={config={r_value=function(_,_,key,_,default) if key=="enable_arena_mode" then return arena elseif key=="enable_priorities" then return priorities end return default end}}
 IsSmart=function(o) return type(o)=='table' and o.is_smart==true end
@@ -71,7 +71,7 @@ local function point(id,kind,x,owner)
 end
 local cases=0
 local function reset()
- objects,created,logs={},{},{};arena=false;priorities=false;levels={};actor_available=true;actor_vertex=999;priorityResetAll();for k in pairs(board) do board[k]=nil end
+ objects,created,logs={},{},{};arena=false;priorities=false;levels={};priorityResetAll();for k in pairs(board) do board[k]=nil end
  sim_levels.level_information[1].smarts={};now=now+20
  for k in pairs(defense_timers) do defense_timers[k]=nil end
  for k in pairs(defense_next_update) do defense_next_update[k]=nil end
@@ -229,6 +229,26 @@ case('under the defense tactic a base never picks itself as the target',function
  assert(seen[3],'it sends reinforcements to its own camp')
  assert(not seen[4],'the defense tactic does not attack')
 end)
+case('arena keeps the targets of every level inside that level, whatever level the actor is on',function()
+ local f=assert(io.open(scripts..'/gm_find_tardets_for_smarts.script'));local src=f:read('*a');f:close()
+ local saved={alife=alife,db=db,game_relations=game_relations,sim_smart=sim_smart,links=sim_tables.level_links,info=sim_levels.level_information}
+ alife=function() return {level_name=function() return 'k00_marsh' end,level_id=function() return 1 end,
+  has_enough_ids=function() return true end} end
+ db={actor_binder={faction_tactics={csky='proffi'}}}
+ game_relations={get_factions_community=function(a,b) return a==b and 5000 or -5000 end}
+ sim_smart=_G;sim_tables.level_links={[1]={[2]=true},[2]={[1]=true}}
+ local env=setmetatable({},{__index=_G});local chunk=assert(loadstring(src));setfenv(chunk,env);chunk()
+ local home=point(2,'base',0);point(3,'camp',120,'renegate');local remote=point(4,'base',300);point(5,'camp',400,'renegate')
+ levels[4],levels[5]=2,2;sim_levels.level_information={[1]={smarts={2,3}},[2]={smarts={4,5}}}
+ get_smart_global_position(home);get_smart_global_position(remote)
+ local function seen(base) local s={};for _,t in ipairs(env.find_targets(base)) do s[t[2]]=true end;return s end
+ arena=true;local a,b=seen(home),seen(remote);arena=false;local c=seen(remote)
+ alife,db,game_relations,sim_smart,sim_tables.level_links=saved.alife,saved.db,saved.game_relations,saved.sim_smart,saved.links
+ sim_levels.level_information=saved.info
+ assert(a[3] and not a[5] and not a[4],'the base next to the actor stays on its level')
+ assert(b[5] and not b[3] and not b[2],'a base on another level has targets there and only there')
+ assert(c[5] and c[3],'without arena mode the neighbour level is a target too')
+end)
 case('arena priority chooses local order without consuming remote order',function()
  arena=true
  local main=point(1,'base',0);point(2,'camp',10,'stalker');point(3,'camp',20,'stalker');levels[2]=2
@@ -299,20 +319,115 @@ case('arena tooltip counts local garrison and reservations only',function()
  local hint=get_simulation_info(p)
  assert(hint:find('ui_st_debug_flagger_combat: 1/4',1,true) and hint:find('ui_st_debug_flagger_free: 3',1,true),hint)
 end)
-case('arena factories ignore remote sources without consuming timers',function()
- arena=true;local remote=point(2,'base',0);levels[2]=2;local target=point(3,'camp',10);levels[3]=2;remote.target_smarts[target.id]=true
- spawn_defense_squad(remote);spawn_attack_squad(remote)
- assert(#created==0 and not defense_timers[2] and not attack_timers[2],'a remote same-level target is still not on the actor map')
+-- Packed garrisons for the points of the other levels
+local function with_packs(fn)
+ local packs={};local oldpack,oldoffline=sim_garrison_pack,sim_offline_control
+ sim_garrison_pack={get_meta_entries=function(id) packs[id]=packs[id] or {};return packs[id] end,
+  insert_meta_entry=function(smart,entry) local list=sim_garrison_pack.get_meta_entries(smart.id);list[#list+1]=entry;return true end}
+ sim_offline_control={estimate_npc_count=function() return 5 end,estimate_squad_power=function() return 25 end}
+ local ok,why=pcall(fn,packs);sim_garrison_pack,sim_offline_control=oldpack,oldoffline;assert(ok,why)
+end
+case('arena factories fight the war of a level without the actor, inside that level',function()
+ arena=true;local remote=point(2,'base',0);levels[2]=2;local near=point(3,'camp',10,'stalker');levels[3]=2
+ local far=point(4,'camp',20,'stalker');levels[4]=3;local home=point(5,'camp',30,'stalker')
+ for _,p in ipairs({near,far,home}) do remote.target_smarts[p.id]=true end
+ with_packs(function(packs)
+  for i=1,5 do
+   now=now+1000000;spawn_defense_squad(remote);spawn_attack_squad(remote)
+   assert(#created==i and created[i].from==remote.id and created[i].target==near.id,'only the target of its own level')
+  end
+  assert(#packs[2]==5 and defense_timers[2] and attack_timers[2],'the garrison grows as packed records, not as live squads')
+ end)
 end)
-case('arena factories wait when actor level is unavailable',function()
- arena=true;actor_available=false;local base=point(1,'base',0);local target=point(2,'camp',10);base.target_smarts[target.id]=true
- spawn_defense_squad(base);spawn_attack_squad(base);assert(#created==0 and not defense_timers[1] and not attack_timers[1])
+case('arena garrison of another level stops at the limit of the point',function()
+ arena=true;local camp=point(2,'camp',0);levels[2]=2;local base=point(3,'base',50);levels[3]=2
+ with_packs(function(packs)
+  for _=1,40 do defend(camp);defend(base) end
+  assert(#packs[2]==4 and #packs[3]==5 and #created==0,'camp '..#packs[2]..', base '..#packs[3])
+ end)
 end)
-case('arena factories wait for valid actor and point vertices',function()
- arena=true;local p=point(1,'base',0);local target=point(2,'camp',10);p.target_smarts[target.id]=true;actor_vertex=-1
- spawn_defense_squad(p);spawn_attack_squad(p);assert(#created==0 and not defense_timers[1] and not attack_timers[1])
- actor_vertex=999;p.m_game_vertex_id=-1;spawn_defense_squad(p);spawn_attack_squad(p)
+case('arena keeps the local garrison full when the faction is far above its cap on all levels',function()
+ arena=true;fi.passive_npc,fi.faction_passive_npc_limit=1530,264
+ local post=point(1,'camp',0);local other=point(2,'base',10);levels[2]=2
+ with_packs(function(packs)
+  for _=1,8 do defend(other);defend(post) end
+  assert(#created==4 and #packs[2]==5,'the point of the actor gets its four squads, got '..#created)
+ end)
+end)
+case('arena attack reinforcement of another level counts the squads of that level',function()
+ arena=true;local base=point(2,'base',0);levels[2]=2;local post=point(3,'territory',10);levels[3]=2;base.target_smarts[post.id]=true
+ for _=1,2 do local s=squad(post,5);s.m_game_vertex_id=2 end
+ spawn_attack_squad(base);assert(#created==0,'two squads of that level fill the territory')
+ reset();arena=true;base=point(2,'base',0);levels[2]=2;post=point(3,'territory',10);levels[3]=2;base.target_smarts[post.id]=true
+ for _=1,2 do local s=squad(post,5);s.m_game_vertex_id=1 end
+ spawn_attack_squad(base);assert(#created==1 and created[1].target==post.id,'squads that are on the level of the actor do not')
+end)
+case('arena hunters of the actor leave only from the level of the actor',function()
+ local hunted=0;gm_actor_hunter={addToHunters=function() hunted=hunted+1 end}
+ for _,hunt in ipairs({hunt_by_actor_infinity,hunt_by_actor_time}) do
+  hunted=0;reset();arena=true;hunt.csky=hunt==hunt_by_actor_time and 1000 or true
+  local remote=point(2,'base',0);levels[2]=2
+  spawn_attack_squad(remote);assert(#created==0 and hunted==0,'nobody leaves another level to hunt the actor')
+  local near=point(3,'camp',10,'stalker');levels[3]=2;remote.target_smarts[near.id]=true;now=now+20
+  spawn_attack_squad(remote);assert(#created==1 and created[1].target==near.id and hunted==0,'it fights its own war instead')
+  local home=point(1,'base',0);spawn_attack_squad(home);assert(#created==2 and hunted==1,'the level of the actor hunts')
+  arena=false;now=now+1000000;spawn_attack_squad(remote);assert(hunted==2,'without arena mode everybody hunts')
+  hunt.csky=nil
+ end
+ gm_actor_hunter=nil
+end)
+case('arena priority of the player sends a base of another level that has no targets of its own',function()
+ arena=true;priorities=true;local base=point(2,'base',0);levels[2]=2;local enemy=point(3,'camp',10,'stalker');levels[3]=2
+ local home=point(1,'base',0);priorityUp(enemy.id)
+ spawn_attack_squad(home);assert(#created==0,'the base of the actor does not cross to that level')
+ spawn_attack_squad(base);assert(#created==1 and created[1].from==base.id and created[1].target==enemy.id,'the base of that level attacks')
+end)
+-- Under the defense tactic the attack timer helps other own points; in arena mode the enemies of the level never leave it
+local function on_defense(fn) local saved=db;db={actor_binder={faction_tactics={csky='defense'}}};local ok,why=pcall(fn);db=saved;assert(ok,why) end
+case('arena base on the defense tactic with nobody to help refills itself up to its limit',function()
+ arena=true;local base=point(2,'base',0);levels[2]=2;local far=point(4,'camp',20);levels[4]=3;base.target_smarts[far.id]=true
+ on_defense(function() with_packs(function(packs)
+  sim_garrison_pack.get_meta_npc_count=function() return 0 end
+  for i=1,5 do now=now+10000;spawn_attack_squad(base);assert(#packs[2]==i and attack_timers[2].t==now,'squad '..i) end
+  for _=1,10 do now=now+10000;spawn_attack_squad(base) end
+  assert(#packs[2]==5 and #created==0,'the limit of the base holds, no live squads: '..#packs[2])
+  assert(get_simulation_info(base):find('st_gw_attack_full',1,true),get_simulation_info(base))
+  packs[2][5]=nil;now=now+11;spawn_attack_squad(base);assert(#packs[2]==5,'a loss is replaced at once: the timer was due')
+  packs[2][5]=nil;now=now+11;spawn_attack_squad(base);assert(#packs[2]==4,'the next one waits for the timer')
+ end) end)
+end)
+case('arena base on the defense tactic helps its other points before itself',function()
+ arena=true;local base=point(2,'base',0);local camp=point(3,'camp',10);levels[2],levels[3]=2,2;base.target_smarts[camp.id]=true
+ on_defense(function() with_packs(function(packs)
+  spawn_attack_squad(base);assert(#created==1 and created[1].target==camp.id and not packs[2],'the camp has room')
+  for _=1,4 do squad(camp,5).m_game_vertex_id=3 end
+  now=now+10000;spawn_attack_squad(base);assert(#created==1 and #packs[2]==1,'the camp is full: the base takes the squad')
+ end) end)
+end)
+case('a base refills itself only in arena mode, on the defense tactic and away from the actor',function()
+ local function idle(why,tactic,on,level)
+  reset();arena=on;local base=point(2,'base',0);levels[2]=level;db={actor_binder={faction_tactics={csky=tactic}}}
+  with_packs(function(packs) spawn_attack_squad(base);assert(not packs[2] and #created==0 and not attack_timers[2],why) end)
+ end
+ local saved=db;local ok,why=pcall(function()
+  idle('the defense timer is enough on the level of the actor','defense',true,1)
+  idle('without arena mode the attackers spread over the neighbour levels','defense',false,2)
+  idle('another tactic attacks','proffi',true,2)
+ end);db=saved;assert(ok,why)
+end)
+case('arena factories wait for a valid point vertex',function()
+ arena=true;local p=point(1,'base',0);local target=point(2,'camp',10);p.target_smarts[target.id]=true
+ p.m_game_vertex_id=-1;spawn_defense_squad(p);spawn_attack_squad(p)
  assert(#created==0 and not defense_timers[1] and not attack_timers[1])
+ p.m_game_vertex_id=1;now=now+20;spawn_defense_squad(p);spawn_attack_squad(p)
+ assert(#created==2 and defense_timers[1] and attack_timers[1],'the timers were not consumed')
+end)
+case('arena tooltip shows the production of a point on another level',function()
+ arena=true;local base=point(2,'base',0);levels[2]=2;local post=point(3,'camp',10,'stalker');levels[3]=2;base.target_smarts[post.id]=true
+ with_packs(function() sim_garrison_pack.get_meta_npc_count=function() return 0 end
+  spawn_defense_squad(base);spawn_attack_squad(base);local hint=get_simulation_info(base)
+  assert(hint:find('st_sim_smart_attack_squad_timer',1,true) and hint:find('st_sim_smart_def_squad_timer',1,true),hint)
+ end)
 end)
 case('arena factories both produce on the actor map',function()
  arena=true;local base=point(1,'base',0);local target=point(2,'territory',10,'stalker');base.target_smarts[target.id]=true

@@ -1389,19 +1389,16 @@ local function has_spawn_id_budget(min_ids)
   return sim:has_enough_ids(math.max(tonumber(reserve) or 50, min_ids or 500))
 end
 
--- Arena production is strictly local to the actor's actual graph level. Do not
--- consume a production timer when the actor or either graph vertex is unavailable.
+-- Arena mode keeps squads on their own level, but every level fights its own war, as in the original mod.
+-- Squads, limits and targets are therefore counted on the level of the point, wherever the actor is.
+-- Do not consume a production timer when that level is unknown.
 local function arena_production_level(smart)
   if not axr_main.config:r_value("mm_options", "enable_arena_mode", 1, false) then return true end
-  local sim, graph = alife(), game_graph()
-  local actor = sim and sim:actor()
-  if not (actor and graph and actor.m_game_vertex_id and smart and smart.m_game_vertex_id and
-      graph:valid_vertex_id(actor.m_game_vertex_id) and graph:valid_vertex_id(smart.m_game_vertex_id)) then
+  local graph = game_graph()
+  if not (graph and smart and smart.m_game_vertex_id and graph:valid_vertex_id(smart.m_game_vertex_id)) then
     return false
   end
-  local actor_level = graph:vertex(actor.m_game_vertex_id):level_id()
-  if graph:vertex(smart.m_game_vertex_id):level_id() ~= actor_level then return false end
-  return true, actor_level
+  return true, graph:vertex(smart.m_game_vertex_id):level_id()
 end
 
 local ACTOR_SPAWN_GUARD_SQR = 70 ^ 2
@@ -1423,6 +1420,16 @@ function actor_too_close_for_spawn(smart, radius_sqr)
     actor_se.position
   if not actor_pos then return false end
   return smart.position:distance_to_sqr(actor_pos) <= radius_sqr
+end
+
+-- On a level without the actor a new squad of the garrison is a packed record, not live objects.
+local function add_packed_squad(smart, faction, section)
+  if not (sim_garrison_pack and sim_garrison_pack.insert_meta_entry) then return nil end
+  return sim_garrison_pack.insert_meta_entry(smart, {
+    section = section, faction = faction,
+    power = sim_offline_control.estimate_squad_power(section, faction),
+    npc_count = sim_offline_control.estimate_npc_count(section)
+  })
 end
 
 function spawn_defense_squad(smart)
@@ -1465,7 +1472,7 @@ function spawn_defense_squad(smart)
   local npc_in_smart = npc_count_passive(smart, faction)
 
   local smart_level = game_graph():vertex(smart.m_game_vertex_id):level_id()
-  local actor_level = arena_level or alife():level_id()
+  local actor_level = alife():level_id()
   local gmf = gm_faction_leaders_events_after_dead
   local gsim = gmf and gmf.sim
   local legend = gsim and gsim.defense_legend_only and gsim.defense_legend_only[faction]
@@ -1474,13 +1481,7 @@ function spawn_defense_squad(smart)
 
   local spawned
   if smart_level ~= actor_level then
-    if sim_garrison_pack and sim_garrison_pack.insert_meta_entry then
-      local npc_est = sim_offline_control.estimate_npc_count(section)
-      spawned = sim_garrison_pack.insert_meta_entry(smart, {
-        section = section, faction = faction,
-        power = sim_offline_control.estimate_squad_power(section, faction), npc_count = npc_est
-      })
-    end
+    spawned = add_packed_squad(smart, faction, section)
   else
     local under_attack = service_point_under_attack(smart, faction)
     local actor_near = actor_too_close_for_spawn(smart, ACTOR_SPAWN_GUARD_SQR)
@@ -1623,11 +1624,34 @@ local function same_level_target(origin, other, arena)
   return graph:vertex(origin.m_game_vertex_id):level_id() == graph:vertex(other.m_game_vertex_id):level_id()
 end
 
+local function on_actor_level(smart)
+  local graph = game_graph()
+  return graph:valid_vertex_id(smart.m_game_vertex_id) and
+    graph:vertex(smart.m_game_vertex_id):level_id() == alife():level_id()
+end
+
+-- Squads that hunt the actor go to the actor's level: in arena mode only the bases of that level send them.
+local function hunts_actor(smart, faction, arena)
+  if not (hunt_by_actor_time[faction] or hunt_by_actor_infinity[faction]) then return false end
+  return not arena or on_actor_level(smart)
+end
+
+-- Under the defense tactic the attack timer helps other own points. In arena mode the enemies of a level cannot leave it
+-- and all go for the few bases there, so away from the actor a base with no own point to help refills itself up to its
+-- limit. In the original mod such a base was its own target.
+local function refills_itself(smart, faction, arena)
+  if not arena or on_actor_level(smart) then return false end
+  local binder = db and db.actor_binder
+  local tactic = binder and binder.faction_tactics and binder.faction_tactics[faction]
+  if tactic == nil then tactic = axr_main.config:r_value("mm_options", "behavior_" .. faction, 0, "proffi") end
+  return tactic == "defense"
+end
+
 local function has_attack_source(smart, faction, arena)
   if not smart or not faction or faction == "none" then
     return false
   end
-  if hunt_by_actor_time[faction] or hunt_by_actor_infinity[faction] then
+  if hunts_actor(smart, faction, arena) then
     return true
   end
   if smart.target_smarts then
@@ -1648,7 +1672,7 @@ local function has_attack_source(smart, faction, arena)
       end
     end
   end
-  return false
+  return refills_itself(smart, faction, arena)
 end
 
 function spawn_attack_squad(smart)
@@ -1799,6 +1823,11 @@ function spawn_attack_squad(smart)
     target = other_target
   end
 
+  if not target and refills_itself(smart, faction, arena) and not own_point_full(smart, faction, arena_level) then
+    if add_packed_squad(smart, faction, sim_squad.get_spawn_section_name(faction)) then commit_attack_timer() end
+    return
+  end
+
   local squad
   local origin
   if target then
@@ -1817,7 +1846,7 @@ function spawn_attack_squad(smart)
     end
   end
 
-  local hunter_active = hunt_by_actor_time[faction] or hunt_by_actor_infinity[faction]
+  local hunter_active = hunts_actor(smart, faction, arena)
 
   if not target and not hunter_active then
     check.kind = "full"
@@ -1857,7 +1886,7 @@ function spawn_attack_squad(smart)
     end
   end
 
-  if hunt_by_actor_infinity[faction] and IsSquad(squad) then
+  if hunter_active and hunt_by_actor_infinity[faction] and IsSquad(squad) then
     gm_actor_hunter.addToHunters(squad)
     return
   end
@@ -1870,7 +1899,7 @@ function spawn_attack_squad(smart)
     game.time(),
     hunt_by_actor_time[faction] and hunt_by_actor_time[faction] > game.time()
   )
-  if hunt_by_actor_time[faction] and hunt_by_actor_time[faction] > game.time() and IsSquad(squad) then
+  if hunter_active and hunt_by_actor_time[faction] and hunt_by_actor_time[faction] > game.time() and IsSquad(squad) then
     gm_actor_hunter.addToHunters(squad)
   end
 end

@@ -4,6 +4,11 @@ All notable changes to **Global War — Тактика Зоны (Zone Tactics)**
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.0.6-patch1] - Unreleased
+
+### Fixed
+- **Arena mode: every level fights its own war (`sim_smart.script`):** with "Arena mode" on, bases produced squads only on the level of the player, so elsewhere points stayed neutral and some bases lost their owner. Now bases of all levels produce defenders and attackers, whose limits and targets are counted on their own level. Squads still do not cross between levels, as in the original mod, and only bases on the level of the player send squads that hunt him. Away from the player, a base on the "Defense" tactic that has no other point to help refills its own garrison up to the limit, because in this mode the enemy squads of the level never leave it and all attack that base.
+
 ## [1.0.6] - 2026-12-29
 
 Storms with more fire, no more fighters frozen at posts, on stairs and at ladders, squads that fight mutants together. Includes **rebuilt engine binaries** on both Windows x64 (`xrEngine.exe`, `xrCore.dll`, `xrEngine.dll`, `xrGame.dll`, `xrSound.dll`, `xrUICore.dll`, `xrRender_R4.dll`, `xrRender_GL.dll`, `Start-ZT.exe`) and macOS ARM64 (`xr_3da`, SHA-256 `311f513a08026c618956b11b4928e1b916b179f897a32ae8886946d9aec4ee7e`). Saves of 1.0.5 can be used.
