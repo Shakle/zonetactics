@@ -42,7 +42,7 @@ if [ -f "$GW_KIT/prebuilt/bin/crashpad_handler" ]; then
     cp "$GW_KIT/prebuilt/bin/crashpad_handler" "$GW_STAGE/prebuilt/bin/crashpad_handler.disabled"
 fi
 cd "$GW_STAGE/launcher-src"
-npm ci --no-audit --no-fund
+npm ci --no-audit --no-fund --allow-git=root
 npm run gen-icons
 npm run check
 VITE_GW_TARGET_OS=macos npm run tauri -- build --target aarch64-apple-darwin \

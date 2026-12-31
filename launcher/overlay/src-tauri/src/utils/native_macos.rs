@@ -19,6 +19,9 @@ const KIT_FILES: [&str; 5] = [
   "prebuilt/bin/xr_3da",
 ];
 const LOCAL_GAME_KEY: &str = "global-war-macos-local";
+const LOCAL_GAME_NAME: &str = "Global War macOS";
+/// The name earlier launchers gave to that game.
+const OLD_LOCAL_GAME_NAME: &str = "Global War macOS (local)";
 /// Path and name of the release in the index. It is the only one with patches, so the markers of patches tell it: then
 /// the launcher offers the next patches and knows the official addons.
 const PATCHED_RELEASE: (&str, &str) = ("Global-War-Dev", "Global War Dev");
@@ -223,6 +226,21 @@ fn kit_engine_state(installed: &Path, bundled: PathBuf) -> Option<EngineDirState
   read_engine_state(&native_kit(installed, bundled).join("prebuilt/bin"))
 }
 
+/// Global War publishes no engine for Mac: a patch is installed without its engine step and the game stays on our
+/// build. `Some` is the version of that build when the patch was made for a newer one ("" — a build without a
+/// version, older than the addon manager).
+pub fn engine_older_than(app: &tauri::AppHandle, installed: &Path, wanted: &str) -> Option<String> {
+  older_engine(engine_state(app, installed).as_ref(), wanted)
+}
+
+fn older_engine(own: Option<&EngineDirState>, wanted: &str) -> Option<String> {
+  let parse = |s: &str| semver::Version::parse(s.trim().trim_start_matches(['v', 'V'])).ok();
+  let wanted = parse(wanted)?;
+  let Some(own) = own else { return Some(String::new()) };
+  // A build named by its commit cannot be compared
+  (parse(&own.version)? < wanted).then(|| own.version.clone())
+}
+
 /// The version of Zone Tactics built into the game, for the Addons page.
 #[tauri::command]
 #[allow(non_snake_case)]
@@ -265,16 +283,44 @@ fn imported_as(dir: &Path, taken: impl Fn(&str) -> bool) -> (String, String) {
   if let Some((key, name)) = release_of(dir).filter(|(key, name)| !taken(key) && !taken(name)) {
     return (key.to_string(), name.to_string());
   }
-  if !taken(LOCAL_GAME_KEY) {
-    return (LOCAL_GAME_KEY.to_string(), "Global War macOS (local)".to_string());
+  let folder = dir.file_name().map(|n| n.to_string_lossy().replace(['-', '_'], " ")).unwrap_or_default();
+  let names = [LOCAL_GAME_NAME.to_string(), folder.trim().to_string()];
+  let numbered = (2..).map(|n| format!("{LOCAL_GAME_NAME} {n}"));
+  let name = names.into_iter().chain(numbered).find(|n| !n.is_empty() && !taken(n)).unwrap();
+  let key = if taken(LOCAL_GAME_KEY) {
+    format!("{LOCAL_GAME_KEY}-{}", cksum(dir.to_string_lossy().as_bytes()))
+  } else {
+    LOCAL_GAME_KEY.to_string()
+  };
+  (key, name)
+}
+
+/// The game imported by an earlier launcher loses "(local)" in its name.
+fn rename_local_game(config: &mut AppConfig) -> bool {
+  let taken = |name: &str| config.installed_versions.iter().any(|(k, v)| k == name || v.name == name);
+  if !taken(OLD_LOCAL_GAME_NAME) || taken(LOCAL_GAME_NAME) {
+    return false;
   }
-  let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-  (format!("{LOCAL_GAME_KEY}-{}", cksum(dir.to_string_lossy().as_bytes())), format!("Global War macOS ({folder})"))
+  for version in config.installed_versions.values_mut().filter(|v| v.name == OLD_LOCAL_GAME_NAME) {
+    version.name = LOCAL_GAME_NAME.to_string();
+  }
+  if config.selected_version.as_deref() == Some(OLD_LOCAL_GAME_NAME) {
+    config.selected_version = Some(LOCAL_GAME_NAME.to_string());
+  }
+  if let Some(stats) = config.version_stats.remove(OLD_LOCAL_GAME_NAME) {
+    config.version_stats.insert(LOCAL_GAME_NAME.to_string(), stats);
+  }
+  true
 }
 
 /// The launcher in the folder of the game (or started with `GW_MACOS_GAME_ROOT`) adds this game by itself.
 pub fn import_game_from_environment(config: &mut AppConfig) {
   config.run_params.render = RenderType::RendererRgl;
+  if rename_local_game(config) {
+    if let Err(e) = config.save() {
+      log::warn!("Cannot save the new name of the local game: {e}");
+    }
+  }
   let discovered = std::env::current_exe()
     .ok()
     .and_then(|exe| exe.ancestors().find(|dir| dir.join("gamedata/configs").is_dir()).map(Path::to_path_buf));
@@ -417,12 +463,41 @@ mod tests {
     std::fs::create_dir_all(dir.join("appdata/patches")).unwrap();
     // A fragment of a patch is no marker: such a game would be offered patches over its own scripts
     write(&dir.join("appdata/patches/0.5.5-patch2.faction_editor_patch.ltx"), "x");
-    assert_eq!(imported_as(&dir, taken(&[])).0, LOCAL_GAME_KEY);
+    assert_eq!(imported_as(&dir, taken(&[])), (LOCAL_GAME_KEY.to_string(), "Global War macOS".to_string()));
     write(&dir.join("appdata/patches/2026.12.31-Dev.111241519.json"), r#"{"name":"2026.12.31-Dev.111241519","provider_id":"github","installed_at":"2026-12-31T15:00:00Z"}"#);
     assert_eq!(imported_as(&dir, taken(&[LOCAL_GAME_KEY])), ("Global-War-Dev".to_string(), "Global War Dev".to_string()));
     let (key, name) = imported_as(&dir, taken(&["Global-War-Dev", LOCAL_GAME_KEY]));
-    assert!(key.starts_with("global-war-macos-local-") && name == "Global War macOS (Global-War-Mac-New)");
+    assert!(key.starts_with("global-war-macos-local-") && name == "Global War macOS");
+    let used = taken(&["Global-War-Dev", LOCAL_GAME_KEY, LOCAL_GAME_NAME]);
+    assert_eq!(imported_as(&dir, used).1, "Global War Mac New");
+    let used = taken(&["Global-War-Dev", LOCAL_GAME_KEY, LOCAL_GAME_NAME, "Global War Mac New"]);
+    assert_eq!(imported_as(&dir, used).1, "Global War macOS 2");
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+  }
+
+  #[test]
+  fn the_local_game_loses_its_brackets_once() {
+    let mut config: AppConfig = serde_json::from_str("{}").unwrap();
+    config.installed_versions.insert(LOCAL_GAME_KEY.into(), Version { name: OLD_LOCAL_GAME_NAME.into(), ..Default::default() });
+    config.selected_version = Some(OLD_LOCAL_GAME_NAME.into());
+    config.stats_mut(OLD_LOCAL_GAME_NAME).installed_at = Some("2026-12-31".into());
+    assert!(rename_local_game(&mut config));
+    assert_eq!(config.installed_versions[LOCAL_GAME_KEY].name, "Global War macOS");
+    assert_eq!(config.selected_version.as_deref(), Some("Global War macOS"));
+    assert_eq!(config.version_stats["Global War macOS"].installed_at.as_deref(), Some("2026-12-31"));
+    assert!(!config.version_stats.contains_key(OLD_LOCAL_GAME_NAME));
+    assert!(!rename_local_game(&mut config));
+  }
+
+  #[test]
+  fn a_patch_for_a_newer_engine_is_told() {
+    let own = |version: &str| EngineDirState { version: version.into(), ..Default::default() };
+    assert_eq!(older_engine(Some(&own("0.2.0")), "0.2.0"), None);
+    assert_eq!(older_engine(Some(&own("0.2.0")), "0.1.9"), None);
+    assert_eq!(older_engine(Some(&own("0.2.0")), "v0.3.0").as_deref(), Some("0.2.0"));
+    assert_eq!(older_engine(None, "0.2.0").as_deref(), Some(""));
+    assert_eq!(older_engine(Some(&own("b4f30e6")), "0.3.0"), None);
+    assert_eq!(older_engine(Some(&own("0.2.0")), "gw-2025.11.1"), None);
   }
 
   #[test]

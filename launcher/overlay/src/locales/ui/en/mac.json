@@ -9,6 +9,11 @@
         "oldEngineTitle": "This version of the game does not load addons",
         "oldEngine": "Its Mac engine was built before the addon manager. You can browse the catalog, but enabled addons only work in the new version of Global War with the new engine.",
         "builtinZt": "Zone Tactics {version} is already built into this game. It does not need the Zone Tactics Extra addon: the addon changes the same files."
+      },
+      "patches": {
+        "install": "Install",
+        "olderEngine": "This patch was made for engine {wanted}, and your Mac engine is {own}. The patch will install, but the game may have errors until our new engine is out. Install it now?",
+        "oldEngine": "This patch was made for engine {wanted}, and this game has an old Mac engine. The game may not start after the patch. Install it anyway?"
       }
     }
   }

@@ -11,6 +11,9 @@ The format follows [Semantic Versioning](https://semver.org/).
 - **One launcher for games with different engines:** a game folder with a complete `macos-native` runs on its own engine, the engine inside the launcher is only for games without one.
 - **Addons stay in the game folder:** `addons` of the runtime is a link to `<game>/addons`.
 - **Moving a game in the launcher** moves its settings and saves along.
+- **Patches of Global War install on macOS without their engine step:** no engine is published for macOS, so the game stays on ours. The launcher asks first when a patch wants a newer engine.
+- **The game added by the launcher is called `Global War macOS`**, without "(local)"; the entry of an earlier launcher is renamed.
+- **The normals fix of models without skinning (`shaders/gl/iostructs/v_model_*.h`)** is applied while the runtime is prepared, so a patch cannot undo it.
 
 ### Removed
 - Installing Zone Tactics from a `.zip` into `addons/zonetactics/` and its on/off switch: addons are installed by the addon manager.

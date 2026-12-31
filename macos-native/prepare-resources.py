@@ -28,6 +28,10 @@ def native_content(key, data):
     elif key == "shaders/gl/models_lfo_light_dot_weapons.ps":
         # `input` is a reserved identifier in GLSL 4.10.
         data = re.sub(rb"\binput\b", b"input_value", data)
+    elif re.fullmatch(r"shaders/gl/iostructs/v_model_\w+\.h", key):
+        # Models without skinning declare the normal with three components, and Apple GLSL checks it.
+        data = re.sub(rb"^#ifdef[ \t]+SKIN_0[ \t]*(?=\r?\n[^\n]*float3\s+v_model_N\b)",
+                      b"#if defined(SKIN_NONE) || defined(SKIN_0)", data, flags=re.M)
     elif key == "scripts/_g.script":
         data = (b"-- Native macOS Lua module search paths.\n"
                 b'package.path = package.path .. ";./gamedata/?.script;./gamedata/?.lua"\n') + data

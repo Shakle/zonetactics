@@ -53,5 +53,16 @@ class ResourceUpdates(unittest.TestCase):
             self.assertEqual((target / "fonts.ltx").read_text().count("[hud_font_menu]"), 1)
 
 
+class ShaderFixes(unittest.TestCase):
+    def test_normal_of_models_without_skinning_is_fixed_once(self):
+        for newline in (b"\r\n", b"\n"):
+            with self.subTest(newline=newline):
+                header = newline.join((b"struct v_model", b"{", b"#ifdef\tSKIN_0", b"\tin float3\tv_model_N;", b"#endif",
+                                       b"#ifdef \tSKIN_0", b"\tin float2\tv_model_tc;", b"#endif", b"};", b""))
+                fixed = module.native_content("shaders/gl/iostructs/v_model_skinned.h", header)
+                self.assertEqual(fixed, header.replace(b"#ifdef\tSKIN_0", b"#if defined(SKIN_NONE) || defined(SKIN_0)"))
+                self.assertEqual(module.native_content("shaders/gl/iostructs/v_model_skinned.h", fixed), fixed)
+
+
 if __name__ == "__main__":
     unittest.main()

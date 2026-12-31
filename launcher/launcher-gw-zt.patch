@@ -146,8 +146,92 @@ index 59bf725..73a4fbf 100644
    let (api, api_source) = inst::engine_api_of(engine_state.as_ref(), version.engine_pin.as_deref(), entry.as_ref());
    let (first_party, first_party_plugins) = first_party_of_install(&version, entry.as_ref());
    // `[addon] game` (plans/addon_game_compat/plan.md §4.2): the release of the entry and the patches on disk
+diff --git a/src-tauri/src/handlers/engine.rs b/src-tauri/src/handlers/engine.rs
+index df395af..54966a0 100644
+--- a/src-tauri/src/handlers/engine.rs
++++ b/src-tauri/src/handlers/engine.rs
+@@ -315,6 +315,10 @@ async fn update_installed(app_config: &Arc<Mutex<AppConfig>>, version_name: &str
+ /// Target engine build of a version: its `engine_pin`, else the pin of the
+ /// installed main manifest. None = the release has no engine pin (legacy).
+ pub(crate) fn engine_target_version(v: &Version) -> Option<String> {
++  if cfg!(feature = "native-macos") {
++    // No engine of Global War for Mac: the one of the Mac build is never downloaded, checked or replaced
++    return None;
++  }
+   v.engine_pin
+     .clone()
+     .or_else(|| v.manifest.as_ref().and_then(|m| m.engine.as_ref()).map(|p| p.version.clone()))
+@@ -1002,6 +1006,7 @@ mod tests {
+   }
+ 
+   #[test]
++  #[cfg(not(feature = "native-macos"))]
+   fn engine_target_version_prefers_the_pin() {
+     let mut v: Version = serde_json::from_str(r#"{"engine_path":null,"fsgame_path":null,"userltx_path":null,"manifest":null}"#).unwrap();
+     assert_eq!(engine_target_version(&v), None);
+diff --git a/src-tauri/src/handlers/patch_install.rs b/src-tauri/src/handlers/patch_install.rs
+index 4e57acf..f67968c 100644
+--- a/src-tauri/src/handlers/patch_install.rs
++++ b/src-tauri/src/handlers/patch_install.rs
+@@ -1037,6 +1037,7 @@ pub async fn start_install_patch(
+   versionName: String,
+   patchName: String,
+   saves_confirmed: Option<bool>,
++  mac_engine_confirmed: Option<bool>,
+ ) -> Result<PatchInstallResult, String> {
+   // Guard: only one install per version at a time.
+   let cancel_key = format!("patch-install:{}", &versionName);
+@@ -1073,12 +1074,13 @@ pub async fn start_install_patch(
+     &versionName,
+     &patchName,
+     saves_confirmed.unwrap_or(false),
++    mac_engine_confirmed.unwrap_or(false),
+     &mut cancel_rx,
+   )
+   .await;
+ 
+   if let Err(e) = &result {
+-    if e.to_string() != "PATCH_SAVE_CONFIRMATION_REQUIRED" {
++    if e.to_string() != "PATCH_SAVE_CONFIRMATION_REQUIRED" && !e.to_string().starts_with("MAC_ENGINE_OLDER|") {
+       log_full_error(e);
+     }
+   }
+@@ -1160,6 +1162,7 @@ async fn start_install_patch_inner(
+   version_name: &str,
+   patch_name: &str,
+   saves_confirmed: bool,
++  mac_engine_confirmed: bool,
+   cancel_rx: &mut broadcast::Receiver<()>,
+ ) -> Result<PatchInstallResult> {
+   // The tag comes from the updates repo and is used below as a path component
+@@ -1275,6 +1278,14 @@ async fn start_install_patch_inner(
+   if (rolling.is_some() || manifest.breaks_saves) && !saves_confirmed {
+     bail!("PATCH_SAVE_CONFIRMATION_REQUIRED");
+   }
++  #[cfg(feature = "native-macos")]
++  if let Some(pin) = manifest.engine.as_ref().map(|p| p.version.as_str()).filter(|_| !mac_engine_confirmed) {
++    if let Some(own) = crate::utils::native_macos::engine_older_than(app, game, pin) {
++      bail!("MAC_ENGINE_OLDER|{pin}|{own}");
++    }
++  }
++  #[cfg(not(feature = "native-macos"))]
++  let _ = mac_engine_confirmed;
+   if manifest.patch_name.as_deref().is_some_and(|s| !s.is_empty() && s != patch_name) {
+     bail!("Patch manifest tag does not match '{}'", patch_name);
+   }
+@@ -1604,8 +1615,9 @@ async fn start_install_patch_inner(
+ 
+   // The patch is fully applied and recorded above; the engine step comes
+   // last and never rolls it back (a failure only shows as "needs update").
++  // On Mac there is none: the game stays on the engine of the Mac build.
+   let mut result = PatchInstallResult::default();
+-  if let Some(pin) = manifest.engine.as_ref().map(|p| p.version.trim()).filter(|v| !v.is_empty()) {
++  if let Some(pin) = manifest.engine.as_ref().map(|p| p.version.trim()).filter(|v| !v.is_empty() && !cfg!(feature = "native-macos")) {
+     result.engine_version = Some(pin.to_string());
+     match update_engine_for_patch(app, service.inner(), app_config.inner(), version_name, pin, cancel_tx).await {
+       Ok(changed) => result.engine_updated = changed,
 diff --git a/src-tauri/src/handlers/process.rs b/src-tauri/src/handlers/process.rs
-index 9ca5585..bd42503 100644
+index 9ca5585..31e91a8 100644
 --- a/src-tauri/src/handlers/process.rs
 +++ b/src-tauri/src/handlers/process.rs
 @@ -134,6 +134,10 @@ fn log_launch_error(e: LaunchError) -> LaunchError {
@@ -186,10 +270,11 @@ index 9ca5585..bd42503 100644
  
    // E5: plugin_sha256 of the official addons in appdata/addons.ltx follow the
    // manifests of the installed release and patches (a patch may have replaced
-@@ -363,12 +378,21 @@ async fn run_game_claimed(
+@@ -363,14 +378,27 @@ async fn run_game_claimed(
      subst_drive.is_some()
    );
  
+-  let child = match Command::new(&launch_exe)
 +  #[cfg(not(feature = "native-macos"))]
 +  let (game_stdout, game_stderr) = (Stdio::null(), Stdio::null());
 +  #[cfg(feature = "native-macos")]
@@ -199,18 +284,26 @@ index 9ca5585..bd42503 100644
 +    .and_then(|out| Ok((Stdio::from(out.try_clone()?), Stdio::from(out))))
 +    .map_err(|e| log_launch_error(LaunchError::SpawnFailed(e.to_string())))?;
 +
-   let child = match Command::new(&launch_exe)
++  let mut command = Command::new(&launch_exe);
++  command
      .args(&run_params)
      .current_dir(&effective_cwd)
      .stdin(Stdio::null())
 -    .stdout(Stdio::null())
 -    .stderr(Stdio::null())
+-    .spawn()
+-  {
 +    .stdout(game_stdout)
-+    .stderr(game_stderr)
-     .spawn()
-   {
++    .stderr(game_stderr);
++  // As in macos-common.sh: full screen switches the display mode. In a Space of its own a resolution below the native
++  // one leaves the picture in a corner of the screen.
++  #[cfg(feature = "native-macos")]
++  command.env("SDL_VIDEO_MAC_FULLSCREEN_SPACES", "0");
++  let child = match command.spawn() {
      Ok(child) => child,
-@@ -384,6 +408,15 @@ async fn run_game_claimed(
+     Err(e) => {
+       #[cfg(target_os = "windows")]
+@@ -384,6 +412,15 @@ async fn run_game_claimed(
    // The spawned process IS the engine (no wrapper in between). Detach it fully:
    // the game must be independent of the launcher lifecycle.
    let pid = child.id();
@@ -226,7 +319,7 @@ index 9ca5585..bd42503 100644
    drop(child);
  
    // Snapshot (start_time, exe) right after spawn — the identity of the tracked
-@@ -437,6 +470,23 @@ async fn run_game_claimed(
+@@ -437,6 +474,23 @@ async fn run_game_claimed(
    let status = tracker.status().await;
    let _ = app.emit("game-status", &status);
  
@@ -250,7 +343,7 @@ index 9ca5585..bd42503 100644
    Ok(status)
  }
  
-@@ -626,6 +676,7 @@ mod tests {
+@@ -626,6 +680,7 @@ mod tests {
    }
  
    #[test]
@@ -258,7 +351,7 @@ index 9ca5585..bd42503 100644
    fn chosen_edition_dir_beats_exe_path() {
      // Flat bundled engine + an edition-dir engine on disk.
      let root = fixture("beats");
-@@ -639,6 +690,7 @@ mod tests {
+@@ -639,6 +694,7 @@ mod tests {
    }
  
    #[test]
@@ -266,7 +359,7 @@ index 9ca5585..bd42503 100644
    fn manual_engine_beats_the_edition_dir() {
      let root = fixture("manual");
      touch(&root.join(EngineTarget::current().dir_rel("debug")).join(game_exe()));
-@@ -652,6 +704,7 @@ mod tests {
+@@ -652,6 +708,7 @@ mod tests {
    }
  
    #[test]
@@ -274,7 +367,7 @@ index 9ca5585..bd42503 100644
    fn edition_defaults_to_release_when_unset() {
      let root = fixture("default");
      let release = root.join(EngineTarget::current().engine_dir_rel("release")).join(game_exe());
-@@ -662,6 +715,7 @@ mod tests {
+@@ -662,6 +719,7 @@ mod tests {
    }
  
    #[test]
@@ -382,6 +475,20 @@ index 7ad8f73..4621e42 100644
    let game_root = crate::handlers::user_ltx::resolve_game_root(&version);
    let fsgame = version
      .fsgame_path
+diff --git a/src-tauri/src/handlers/start_download_version.rs b/src-tauri/src/handlers/start_download_version.rs
+index 953acdf..65a5870 100644
+--- a/src-tauri/src/handlers/start_download_version.rs
++++ b/src-tauri/src/handlers/start_download_version.rs
+@@ -344,7 +344,8 @@ pub async fn start_download_version(
+     .and_then(|m| m.engine.as_ref())
+     .map(|p| p.version.clone())
+     .or_else(|| release.engine.as_ref().map(|e| e.version.clone()))
+-    .filter(|s| !s.is_empty());
++    // The game on Mac runs on the engine of the launcher
++    .filter(|s| !s.is_empty() && !cfg!(feature = "native-macos"));
+   let edition = engine_edition.unwrap_or_else(|| crate::utils::engine::edition_or_default(selected_version.engine_edition.as_deref()));
+   version.engine = cancel.wait_for(plan_engine_install(service.inner(), &versionName, engine_pin, edition, engineSymbols.unwrap_or(false))).await??;
+   log::info!("start_download_version '{}': engine request {:?}", &versionName, &version.engine);
 diff --git a/src-tauri/src/handlers/user_ltx.rs b/src-tauri/src/handlers/user_ltx.rs
 index 3e79ec5..42c54c1 100644
 --- a/src-tauri/src/handlers/user_ltx.rs
@@ -566,6 +673,19 @@ index 3e79ec5..42c54c1 100644
 +    assert_eq!(serde_json::to_value(&p).unwrap(), kept);
 +  }
  }
+diff --git a/src-tauri/src/handlers/verify_install.rs b/src-tauri/src/handlers/verify_install.rs
+index ef1b073..6a51f1e 100644
+--- a/src-tauri/src/handlers/verify_install.rs
++++ b/src-tauri/src/handlers/verify_install.rs
+@@ -97,7 +97,7 @@ fn target(file: &ReleaseManifestFile) -> String {
+ 
+ fn key(path: &str) -> String {
+   let path = path.replace('\\', "/");
+-  if cfg!(windows) { path.to_lowercase() } else { path }
++  if cfg!(any(windows, target_os = "macos")) { path.to_lowercase() } else { path }
+ }
+ 
+ fn label(file: &ReleaseManifestFile) -> String {
 diff --git a/src-tauri/src/handlers/window.rs b/src-tauri/src/handlers/window.rs
 index 3d5174b..01cae25 100644
 --- a/src-tauri/src/handlers/window.rs
@@ -659,6 +779,19 @@ index 9540f19..c5bdbf3 100644
        }
        last_emitted_running = Some(false);
        let _ = app.emit("game-status", GameStatus::idle());
+diff --git a/src-tauri/src/service/install.rs b/src-tauri/src/service/install.rs
+index 849693f..ef10b5d 100644
+--- a/src-tauri/src/service/install.rs
++++ b/src-tauri/src/service/install.rs
+@@ -282,7 +282,7 @@ pub(crate) fn apply_staged(
+     let dest = root.join(&rel);
+     let existed = dest.try_exists()?;
+     ensure!(!existed || dest.is_file(), "expected a file: {:?}", dest);
+-    let key = if cfg!(windows) {
++    let key = if cfg!(any(windows, target_os = "macos")) {
+       rel.to_string_lossy().to_lowercase()
+     } else {
+       rel.to_string_lossy().into_owned()
 diff --git a/src-tauri/src/service/keybind_manager.rs b/src-tauri/src/service/keybind_manager.rs
 index 0b36125..360c356 100644
 --- a/src-tauri/src/service/keybind_manager.rs
@@ -1430,6 +1563,35 @@ index 8106050..d3c768b 100644
    await invoke("open_explorer", { path, createDir: true });
  }
  export function openVersionPage(name: string, anchor?: string) {
+diff --git a/src/lib/patchInstall.ts b/src/lib/patchInstall.ts
+index bbfc24d..aebeb36 100644
+--- a/src/lib/patchInstall.ts
++++ b/src/lib/patchInstall.ts
+@@ -1,5 +1,6 @@
+ import { invoke } from "@tauri-apps/api/core";
+ import { listen } from "@tauri-apps/api/event";
++import { ask } from "@tauri-apps/plugin-dialog";
+ import { derived, get, writable } from "svelte/store";
+ import { _ } from "svelte-i18n";
+ 
+@@ -204,7 +205,16 @@ async function doInstall(name: string, patchName: string, savesConfirmed: boolea
+   patchDownloadInfo.set(null);
+ 
+   try {
+-    const result = await invoke<PatchInstallResult>("start_install_patch", { versionName: name, patchName, savesConfirmed });
++    const args = { versionName: name, patchName, savesConfirmed };
++    const result = await invoke<PatchInstallResult>("start_install_patch", args).catch(async (e) => {
++      const [code, wanted, own] = String(e).split("|");
++      if (!code.includes("MAC_ENGINE_OLDER")) throw e;
++      const message = t(own ? "ui.mac.patches.olderEngine" : "ui.mac.patches.oldEngine", { wanted, own });
++      const options = { title: patchName, kind: "warning" as const, okLabel: t("ui.mac.patches.install"), cancelLabel: t("app.dlg.cancel") };
++      if (!(await ask(message, options))) return null;
++      return invoke<PatchInstallResult>("start_install_patch", { ...args, macEngineConfirmed: true });
++    });
++    if (!result) return;
+     // The patch is installed even when its engine step failed (the engine block offers "Update engine").
+     if (result?.engine_error) {
+       patchInstallErrors.setItem(
 diff --git a/src/lib/versionActions.ts b/src/lib/versionActions.ts
 index dbbda8a..6058c5e 100644
 --- a/src/lib/versionActions.ts
