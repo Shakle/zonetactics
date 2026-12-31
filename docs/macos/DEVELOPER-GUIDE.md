@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | Аддон (данные и релизный упаковщик) | `gw-zt-addon/` (репозиторий аддона) | Чистая дельта `gamedata/` (215 файлов), `macos-overlays/gamedata/` (13 файлов), метаданные `addon.json`, тесты, шаблоны запуска, документация |
 | Движок (C++ форк `ChugunovRoman/xray-16`) | `macos-native/engine-src/` | Overlay VFS, AI/физика/навигация/SmartCover/UI/OpenGL-правки (145 файлов, `+5150 / -778` строк), CI-скрипт сборки ARM64 |
-| Лаунчер (форк `launcher-gw`) | `macos-native/launcher-src/` | Tauri v2 лаунчер `GWD Launcher Mac.app` с установкой `.zip` по SHA-256 и переключателем «Вкл/Выкл» |
+| Лаунчер (форк `launcher-gw`) | `macos-native/launcher-src/` | Tauri v2 лаунчер `GWD Launcher Mac.app` на основе лаунчера Global War 1.0.3: каталог и менеджер аддонов, патчи, новости. Маковская часть включается флагом `native-macos`, описание в `docs/macos/LAUNCHER.md` |
 
 ### Структура готового релизного архива (`GW-ZT-1.0.6-patch1-macos-arm64.zip`)
 
@@ -152,7 +152,7 @@ addons/zonetactics/             # Единственная папка аддон
 - **Осторожно с `VERIFY`:** в релизной сборке он пустой, и код внутри него не выполняется. При `-O0` это могло быть незаметно. Так пропали иконки оружия в инвентаре: размер в клетках читался внутри `VERIFY` (`xrGame/weapon_inv_icon.cpp`), а поиск текстур интерфейса по имени возвращал мусор (`xrUICore/XML/UITextureMaster.cpp`). Исправлено для всех платформ.
 
 ### 3.9. Инфраструктура сборки и запуска (`.github/workflows/`)
-- **`GWD Launcher Mac.app` (`launcher-src`):** нативная установка `.zip` по SHA-256 в `addons/zonetactics/`, переключатель «Вкл / Выкл», проброс `-dbg` для спавнера.
+- **`GWD Launcher Mac.app` (`launcher-src`):** основа — лаунчер Global War 1.0.3; наши изменения и сборка описаны в `docs/macos/LAUNCHER.md`. Установки ZT из `.zip` в `addons/zonetactics/` и переключателя «Вкл / Выкл» в нём больше нет: аддоны ставит менеджер аддонов.
 - **`Start-ZT-Mac.command` / `Start-ZT-Debug-Mac.command`:** резервный CLI-пускач и отдельный пускач со спавнером (`-dbg`).
 - **`.github/workflows/build-zt.yml`** — сборка под macOS ARM64 (`ReleaseMasterGold`).
 

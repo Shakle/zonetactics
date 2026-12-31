@@ -4,6 +4,17 @@ All notable changes to **Global War — Тактика Зоны (Zone Tactics) f
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- **`GWD Launcher Mac.app` is rebuilt on the Global War launcher 1.0.3:** the new interface, the addon manager (catalog, sources, slots, load order, updates, file conflicts), news, patches and the workshop. The Mac parts are kept: the prepared runtime, the OpenGL renderer, the settings changed in the game read back into the launcher, `Global War.app` in the Dock.
+- **One launcher for games with different engines:** a game folder with a complete `macos-native` runs on its own engine, the engine inside the launcher is only for games without one.
+- **Addons stay in the game folder:** `addons` of the runtime is a link to `<game>/addons`.
+- **Moving a game in the launcher** moves its settings and saves along.
+
+### Removed
+- Installing Zone Tactics from a `.zip` into `addons/zonetactics/` and its on/off switch: addons are installed by the addon manager.
+
 ## [1.0.6-patch1] - 2026-12-30
 
 Only scripts and texts have changed, the engine and the launcher are the ones of 1.0.6. Saves of 1.0.5 and 1.0.6 can be used. In the menu: `Тактика Зоны 1.0.6 - Патч 1` / `Zone Tactics 1.0.6 - Patch 1`.

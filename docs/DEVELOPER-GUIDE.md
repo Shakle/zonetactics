@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | Аддон (данные и релизный упаковщик) | `gw-zt-addon/` (репозиторий аддона) | Чистая дельта `gamedata/` (215 файлов), `macos-overlays/gamedata/` (13 файлов), метаданные `addon.json`, тесты, шаблоны запуска, документация |
 | Движок (C++ форк `ChugunovRoman/xray-16`) | `macos-native/engine-src/` | Overlay VFS, AI/физика/навигация/SmartCover/UI/OpenGL-правки (145 файлов, `+5150 / -778` строк), `Start-ZT.cpp/.rc`, CI/локальные скрипты сборки |
-| Лаунчер (только для macOS, форк `launcher-gw`) | `macos-native/launcher-src/` | Tauri v2 лаунчер `GWD Launcher Mac.app` с установкой `.zip` по SHA-256, переключателем «Вкл/Выкл» и проверкой оригинального Call of Pripyat |
+| Лаунчер (только для macOS, форк `launcher-gw`) | `macos-native/launcher-src/` | Tauri v2 лаунчер `GWD Launcher Mac.app` на основе лаунчера Global War 1.0.3: каталог и менеджер аддонов, патчи, новости. Маковская часть включается флагом `native-macos`, описание в `docs/macos/LAUNCHER.md` |
 
 ### Структура готового релизного архива (`.zip`)
 

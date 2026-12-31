@@ -1,26 +1,160 @@
-//! Runtime bridge used by the local macOS app bundle.
+//! GWD Launcher Mac: the game does not run from its own folder. A prepared runtime folder holds the Mac engine, copies
+//! of the configs, scripts, shaders and fonts with the Mac fixes, the settings and the saves; the large resources are
+//! links to the game folder. See `macos-native/macos-common.sh` in the addon repository.
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+
 use tauri::Manager;
 
+use crate::configs::AppConfig::{AppConfig, RenderType, Version, VersionOrigin};
+use crate::utils::engine::{EngineDirState, read_engine_state};
+
+/// The files a game folder needs in `macos-native` to bring its own engine and preparation.
+const KIT_FILES: [&str; 5] = [
+  "macos-common.sh",
+  "prepare-resources.py",
+  "fsgame-macos.ltx",
+  "user-macos.seed.ltx",
+  "prebuilt/bin/xr_3da",
+];
+const LOCAL_GAME_KEY: &str = "global-war-macos-local";
+/// Path and name of the release in the index. It is the only one with patches, so the markers of patches tell it: then
+/// the launcher offers the next patches and knows the official addons.
+const PATCHED_RELEASE: (&str, &str) = ("Global-War-Dev", "Global War Dev");
+
+/// POSIX `cksum`: the runtime folder is named by it (`gw_set_paths` of macos-common.sh).
+fn cksum(data: &[u8]) -> u32 {
+  let mut crc = 0u32;
+  let mut feed = |byte: u8| {
+    crc ^= u32::from(byte) << 24;
+    for _ in 0..8 {
+      crc = if crc & 0x8000_0000 != 0 { (crc << 1) ^ 0x04C1_1DB7 } else { crc << 1 };
+    }
+  };
+  data.iter().copied().for_each(&mut feed);
+  let mut len = data.len();
+  while len > 0 {
+    feed((len & 0xFF) as u8);
+    len >>= 8;
+  }
+  !crc
+}
+
+fn runtime_base() -> Result<PathBuf, String> {
+  static UID: OnceLock<Result<String, String>> = OnceLock::new();
+  let uid = UID
+    .get_or_init(|| {
+      let output = Command::new("/usr/bin/id").arg("-u").output().map_err(|e| e.to_string())?;
+      Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    })
+    .clone()?;
+  Ok(PathBuf::from(format!("/Users/Shared/GlobalWarNative-{uid}")))
+}
+
+/// The runtime folder of a game (it may not exist before the first launch). Fails when the game folder is not reachable
+/// (the disk is not connected).
 pub fn runtime_root(installed: &Path) -> Result<PathBuf, String> {
-  use std::io::Write;
-  use std::process::{Command, Stdio};
-  let installed = installed.canonicalize().map_err(|e| e.to_string())?;
-  let mut child = Command::new("/usr/bin/cksum").stdin(Stdio::piped()).stdout(Stdio::piped())
-    .spawn().map_err(|e| e.to_string())?;
-  child.stdin.take().ok_or("Cannot open cksum input")?.write_all(installed.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
-  let output = child.wait_with_output().map_err(|e| e.to_string())?;
-  if !output.status.success() { return Err("Cannot identify native runtime".into()); }
-  let checksum = String::from_utf8_lossy(&output.stdout).split_whitespace().next().ok_or("Missing runtime checksum")?.to_string();
-  let uid = Command::new("/usr/bin/id").arg("-u").output().map_err(|e| e.to_string())?;
-  let uid = String::from_utf8_lossy(&uid.stdout).trim().to_string();
-  Ok(PathBuf::from(format!("/Users/Shared/GlobalWarNative-{uid}")).join(checksum))
+  let installed = installed.canonicalize().map_err(|e| format!("{}: {e}", installed.display()))?;
+  Ok(runtime_base()?.join(cksum(installed.to_string_lossy().as_bytes()).to_string()))
+}
+
+/// The engine the game of `installed` runs on.
+pub fn engine_exe(runtime: &Path) -> PathBuf {
+  runtime.join("bin/xr_3da")
+}
+
+/// A game folder without a Mac engine is playable too: the engine comes with the launcher or `macos-native`.
+pub fn has_game_resources(dir: &Path) -> bool {
+  dir.join("gamedata/configs").is_dir() && dir.join("fsgame.ltx").is_file()
+}
+
+/// `<runtime>/addons` leads to `<game>/addons`: the official addons of a patch are unpacked there, and the location
+/// packs take gigabytes. The engine and the launcher read the addons of the runtime. Also before the first launch, so an
+/// addon installed then is not left in a folder of its own.
+pub fn link_addons(installed: &Path) -> Result<(), String> {
+  let installed = installed.canonicalize().map_err(|e| format!("{}: {e}", installed.display()))?;
+  let runtime = runtime_root(&installed)?;
+  link_addons_at(&installed, &runtime)
+}
+
+fn link_addons_at(installed: &Path, runtime: &Path) -> Result<(), String> {
+  let io = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+  let target = installed.join("addons");
+  let link = runtime.join("addons");
+  match std::fs::symlink_metadata(&link) {
+    Ok(meta) if meta.file_type().is_symlink() => {
+      if std::fs::read_link(&link).is_ok_and(|to| to == target) && target.is_dir() {
+        return Ok(());
+      }
+    }
+    // A folder with addons of its own keeps working, only an empty one is replaced
+    Ok(meta) if meta.is_dir() && std::fs::read_dir(&link).is_ok_and(|mut d| d.next().is_none()) => {}
+    Ok(_) => {
+      log::warn!("macos: {} is not a link to the game folder, left as is", link.display());
+      return Ok(());
+    }
+    Err(_) => {}
+  }
+  std::fs::create_dir_all(&target).map_err(|e| io(&target, e))?;
+  if let Some(base) = runtime.parent() {
+    std::fs::create_dir_all(base).map_err(|e| io(base, e))?;
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      std::fs::set_permissions(base, std::fs::Permissions::from_mode(0o700)).map_err(|e| io(base, e))?;
+    }
+  }
+  std::fs::create_dir_all(runtime).map_err(|e| io(runtime, e))?;
+  if let Ok(meta) = std::fs::symlink_metadata(&link) {
+    let removed = if meta.is_dir() { std::fs::remove_dir(&link) } else { std::fs::remove_file(&link) };
+    removed.map_err(|e| io(&link, e))?;
+  }
+  #[cfg(unix)]
+  std::os::unix::fs::symlink(&target, &link).map_err(|e| io(&link, e))?;
+  Ok(())
+}
+
+/// The game folder was moved: its runtime (settings, saves, logs) is named by the path of the game, so it moves along.
+/// The links to the old folder go away, the next launch makes them again. A runtime the new folder already has is left
+/// alone, and the old one then stays where it was.
+pub fn move_runtime(old: &Path, old_runtime: &Path, new: &Path) -> Result<(), String> {
+  move_runtime_at(old, old_runtime, &runtime_root(new)?)
+}
+
+fn move_runtime_at(old: &Path, old_runtime: &Path, new_runtime: &Path) -> Result<(), String> {
+  if !old_runtime.is_dir() || old_runtime == new_runtime {
+    return Ok(());
+  }
+  if new_runtime.exists() {
+    return Err(format!("{} already exists, {} is left as is", new_runtime.display(), old_runtime.display()));
+  }
+  std::fs::rename(old_runtime, new_runtime).map_err(|e| format!("{}: {e}", old_runtime.display()))?;
+  for dir in [new_runtime.to_path_buf(), new_runtime.join("gamedata")] {
+    let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+    for link in entries.flatten().map(|e| e.path()).filter(|p| p.is_symlink()) {
+      if std::fs::read_link(&link).is_ok_and(|to| to.starts_with(old)) {
+        std::fs::remove_file(&link).map_err(|e| format!("{}: {e}", link.display()))?;
+      }
+    }
+  }
+  Ok(())
+}
+
+/// The engine and the preparation of the game: its own `macos-native`, else the ones in the launcher. A game made for
+/// another engine keeps running on it.
+fn native_kit(installed: &Path, bundled: PathBuf) -> PathBuf {
+  let own = installed.join("macos-native");
+  if KIT_FILES.iter().all(|f| own.join(f).is_file()) { own } else { bundled }
 }
 
 pub fn prepare_runtime(app: &tauri::AppHandle, installed: &Path) -> Result<PathBuf, String> {
-  let kit = app.path().resolve("native", tauri::path::BaseDirectory::Resource).map_err(|e| e.to_string())?;
-  let output = std::process::Command::new("/bin/bash")
-    .arg(kit.join("prepare-runtime.sh"))
+  let bundled = app.path().resolve("native", tauri::path::BaseDirectory::Resource).map_err(|e| e.to_string())?;
+  let script = bundled.join("prepare-runtime.sh");
+  let kit = native_kit(installed, bundled);
+  log::info!("macos: runtime of {:?} from {:?}", installed, kit);
+  let output = Command::new("/bin/bash")
+    .arg(script)
     .arg(installed)
     .arg(&kit)
     .output()
@@ -31,105 +165,271 @@ pub fn prepare_runtime(app: &tauri::AppHandle, installed: &Path) -> Result<PathB
   if !output.status.success() {
     return Err(format!("Native runtime setup failed ({}):\n{stdout}\n{stderr}", output.status));
   }
-  let runtime = stdout.lines().rev().find_map(|line| line.strip_prefix("GW_NATIVE_RUNTIME="))
-    .map(PathBuf::from).ok_or_else(|| "Runtime setup returned no location".to_string())?;
-  if !runtime.join("bin/xr_3da").is_file() || !runtime.join("fsgame.ltx").is_file() {
+  let runtime = stdout
+    .lines()
+    .rev()
+    .find_map(|line| line.strip_prefix("GW_NATIVE_RUNTIME="))
+    .map(PathBuf::from)
+    .ok_or_else(|| "Runtime setup returned no location".to_string())?;
+  if !engine_exe(&runtime).is_file() || !runtime.join("fsgame.ltx").is_file() {
     return Err(format!("Incomplete native runtime: {}", runtime.display()));
+  }
+  if let Err(e) = link_addons(installed) {
+    log::warn!("macos: the addons folder is not linked: {e}");
   }
   Ok(runtime)
 }
 
-pub fn ensure_addon_link(runtime: &Path, addon_dir: &Path) -> Result<(), String> {
-  use std::os::unix::fs::symlink;
-  let link_path = runtime.join("addon_zt");
-  let target = addon_dir.canonicalize().map_err(|e| format!("Cannot resolve addon directory: {e}"))?;
-  if let Ok(meta) = std::fs::symlink_metadata(&link_path) {
-    if meta.file_type().is_symlink() {
-      if let Ok(existing) = std::fs::read_link(&link_path) {
-        if existing == target {
-          return Ok(());
-        }
-      }
-      std::fs::remove_file(&link_path).map_err(|e| format!("Cannot replace addon symlink: {e}"))?;
-    } else {
-      return Err(format!("Unexpected non-symlink at {}", link_path.display()));
-    }
-  }
-  symlink(&target, &link_path).map_err(|e| format!("Cannot create addon symlink: {e}"))?;
-  Ok(())
-}
-
-pub fn sync_addon_binary(src: &Path, dst: &Path) -> Result<(), String> {
-  use std::os::unix::fs::PermissionsExt;
-  let src_meta = std::fs::metadata(src).map_err(|e| format!("Cannot read addon binary: {e}"))?;
-  let needs_copy = match std::fs::metadata(dst) {
-    Ok(dst_meta) => {
-      dst_meta.len() != src_meta.len()
-        || dst_meta.modified().ok() != src_meta.modified().ok()
-    }
-    Err(_) => true,
-  };
-  if needs_copy {
-    if let Some(parent) = dst.parent() {
-      std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::copy(src, dst).map_err(|e| format!("Cannot copy addon binary: {e}"))?;
-    let mut perms = std::fs::metadata(dst).map_err(|e| e.to_string())?.permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(dst, perms).map_err(|e| e.to_string())?;
-  }
-  Ok(())
-}
-
-pub fn import_game_from_environment(config: &mut crate::configs::AppConfig::AppConfig) {
-  use crate::configs::AppConfig::{RenderType, Version};
-  config.run_params.render = RenderType::RendererRgl;
-  let discovered = std::env::current_exe().ok().and_then(|exe|
-    exe.ancestors().find(|dir| dir.join("gamedata/configs").is_dir()).map(Path::to_path_buf));
-  let Some(path) = std::env::var_os("GW_MACOS_GAME_ROOT").map(PathBuf::from).or(discovered) else { return };
-  if !path.join("gamedata/configs").is_dir() || !path.join("fsgame.ltx").is_file() { return; }
-  let key = "global-war-macos-local".to_string();
-  if config.installed_versions.contains_key(&key) { return; }
-  let game = Version {
-    id: 0, name: "Global War macOS (local)".to_string(), path: key.clone(),
-    installed_path: path.to_string_lossy().into_owned(),
-    engine_path: None, fsgame_path: None, userltx_path: None, exe_path: None,
-    download_path: String::new(), installed_updates: vec![], is_local: true, manifest: None,
-  };
-  config.installed_versions.insert(key, game.clone());
-  config.selected_version = Some(game.name.clone());
-  // Preserve the player's current bindings and avoid an automatic quality preset.
-  config.apply_key_profile = Some(false);
-  config.run_params.apply_preset_on_launch = false;
-  config.run_params.vid_mode = "1280x800 (60Hz)".to_string();
-  config.run_params.windowed_mode = true;
-  config.run_params.show_fps = false;
-  config.run_params.check_spawner = false;
-  let existing_ltx = runtime_root(&path)
-    .ok()
-    .map(|r| r.join("appdata/user.ltx"))
-    .filter(|p| p.is_file())
-    .or_else(|| {
-      let local = path.join("appdata/user.ltx");
-      local.is_file().then_some(local)
-    });
-  if let Some(ltx_path) = existing_ltx {
-    if let Err(e) = crate::handlers::user_ltx::sync_run_params_from_ltx(&ltx_path, &mut config.run_params) {
-      log::warn!("Cannot sync existing user.ltx {:?} during local import: {e}", ltx_path);
-    }
-  }
-  if let Err(e) = config.save() { log::warn!("Cannot save local native game import: {e}"); }
-}
-
+/// The engine inside `Global War.app` of the runtime: the game has its own name and icon in the Dock.
 pub fn game_bundle(app: &tauri::AppHandle, engine: &Path) -> Result<PathBuf, String> {
   let resources = app.path().resource_dir().map_err(|e| e.to_string())?;
-  let output = std::process::Command::new("/usr/bin/python3")
+  let output = Command::new("/usr/bin/python3")
     .arg(resources.join("native/game-bundle.py"))
     .arg(engine)
     .arg(resources.join("icon.icns"))
-    .output().map_err(|e| e.to_string())?;
+    .output()
+    .map_err(|e| e.to_string())?;
   if !output.status.success() {
     return Err(format!("Cannot prepare Global War.app: {}", String::from_utf8_lossy(&output.stderr)));
   }
   Ok(PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
+}
+
+/// `None` — no such line in the script.
+fn script_constant(text: &str, name: &str) -> Option<String> {
+  text.lines().find_map(|line| {
+    let value = line.trim().strip_prefix(name)?.trim_start().strip_prefix('=')?.trim();
+    let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let value = &value[1..];
+    Some(value[..value.find(quote)?].trim().to_string()).filter(|v| !v.is_empty())
+  })
+}
+
+/// The version of Zone Tactics built into the gamedata of the game (not an addon of the manager).
+pub fn builtin_zone_tactics(installed: &Path) -> Option<String> {
+  let text = std::fs::read(installed.join("gamedata/scripts/gw_zt_version.script")).ok()?;
+  let text = String::from_utf8_lossy(&text);
+  script_constant(&text, "VERSION")
+}
+
+/// The state (`.gw_engine.json`) of the engine the next launch of the game runs on; without the file the Addons API is
+/// unknown: such an engine takes no addons.
+pub fn engine_state(app: &tauri::AppHandle, installed: &Path) -> Option<EngineDirState> {
+  let bundled = app.path().resolve("native", tauri::path::BaseDirectory::Resource).ok()?;
+  kit_engine_state(installed, bundled)
+}
+
+fn kit_engine_state(installed: &Path, bundled: PathBuf) -> Option<EngineDirState> {
+  read_engine_state(&native_kit(installed, bundled).join("prebuilt/bin"))
+}
+
+/// The version of Zone Tactics built into the game, for the Addons page.
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn mac_builtin_zone_tactics(
+  app_config: tauri::State<'_, std::sync::Arc<tokio::sync::Mutex<AppConfig>>>,
+  versionName: Option<String>,
+) -> Result<Option<String>, String> {
+  let (version, _, _) = crate::handlers::slots::resolve_version_layout(&app_config, versionName.as_deref()).await?;
+  Ok(builtin_zone_tactics(Path::new(&version.installed_path)))
+}
+
+/// The folder of the settings, saves and logs of the game installed at `path`.
+#[tauri::command]
+pub async fn mac_appdata_dir(path: String) -> Result<String, String> {
+  let appdata = crate::service::addon_slots::app_data_dir(&runtime_root(Path::new(&path))?);
+  Ok(appdata.to_string_lossy().into_owned())
+}
+
+fn release_of(dir: &Path) -> Option<(&'static str, &'static str)> {
+  (!crate::utils::patch_markers::read_installed_patches(dir).is_empty()).then_some(PATCHED_RELEASE)
+}
+
+#[derive(serde::Serialize)]
+pub struct GameFolder {
+  /// The resources of the game are there.
+  playable: bool,
+  /// The name of the release it is an install of.
+  release: Option<&'static str>,
+}
+
+/// What the player picked in the "add a version" dialog.
+#[tauri::command]
+pub async fn mac_inspect_game(path: String) -> GameFolder {
+  let dir = Path::new(&path);
+  GameFolder { playable: has_game_resources(dir), release: release_of(dir).map(|(_, name)| name) }
+}
+
+/// The key (the path of the release in the index) and the name of a game added by [`import_game_from_environment`].
+fn imported_as(dir: &Path, taken: impl Fn(&str) -> bool) -> (String, String) {
+  if let Some((key, name)) = release_of(dir).filter(|(key, name)| !taken(key) && !taken(name)) {
+    return (key.to_string(), name.to_string());
+  }
+  if !taken(LOCAL_GAME_KEY) {
+    return (LOCAL_GAME_KEY.to_string(), "Global War macOS (local)".to_string());
+  }
+  let folder = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+  (format!("{LOCAL_GAME_KEY}-{}", cksum(dir.to_string_lossy().as_bytes())), format!("Global War macOS ({folder})"))
+}
+
+/// The launcher in the folder of the game (or started with `GW_MACOS_GAME_ROOT`) adds this game by itself.
+pub fn import_game_from_environment(config: &mut AppConfig) {
+  config.run_params.render = RenderType::RendererRgl;
+  let discovered = std::env::current_exe()
+    .ok()
+    .and_then(|exe| exe.ancestors().find(|dir| dir.join("gamedata/configs").is_dir()).map(Path::to_path_buf));
+  let Some(path) = std::env::var_os("GW_MACOS_GAME_ROOT").map(PathBuf::from).or(discovered) else { return };
+  if !has_game_resources(&path) || config.installed_versions.values().any(|v| Path::new(&v.installed_path) == path) {
+    return;
+  }
+  let (key, name) = imported_as(&path, |s| config.installed_versions.iter().any(|(k, v)| k == s || v.name == s));
+  let first_game = config.installed_versions.is_empty();
+  let game = Version {
+    name: name.clone(),
+    path: key.clone(),
+    installed_path: path.to_string_lossy().into_owned(),
+    is_local: true,
+    origin: VersionOrigin::Manual,
+    ..Default::default()
+  };
+  config.installed_versions.insert(key, game);
+  config.selected_version = Some(name);
+  if first_game {
+    // Preserve the player's current bindings and avoid an automatic quality preset.
+    config.apply_key_profile = Some(false);
+    config.run_params.apply_preset_on_launch = false;
+    config.run_params.vid_mode = "1280x800 (60Hz)".to_string();
+    config.run_params.windowed_mode = true;
+    config.run_params.show_fps = false;
+    config.run_params.check_spawner = false;
+  }
+  if let Err(e) = config.save() {
+    log::warn!("Cannot save local native game import: {e}");
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn temp(tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("gw-native-macos-{}-{}", std::process::id(), tag));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    root.canonicalize().unwrap()
+  }
+
+  fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+  }
+
+  #[test]
+  fn cksum_is_the_posix_one() {
+    assert_eq!(cksum(b"123456789"), 930766865);
+    assert_eq!(cksum(b""), 4294967295);
+    // The runtime of the installed game: a changed name would lose its saves
+    assert_eq!(cksum("/Volumes/WD 512GB/Global-War-Mac".as_bytes()), 3490178010);
+  }
+
+  #[test]
+  fn addons_of_the_runtime_lead_to_the_game_folder() {
+    let root = temp("addons");
+    let (game, runtime) = (root.join("game"), root.join("base/1"));
+    std::fs::create_dir_all(&game).unwrap();
+    // Before the first launch, then again
+    link_addons_at(&game, &runtime).unwrap();
+    link_addons_at(&game, &runtime).unwrap();
+    write(&runtime.join("addons/mod_a/addon.ltx"), "[addon]\n");
+    assert!(game.join("addons/mod_a/addon.ltx").is_file());
+
+    // A link to another place is put right, an empty folder is replaced
+    std::fs::remove_file(runtime.join("addons")).unwrap();
+    std::os::unix::fs::symlink(root.join("gone"), runtime.join("addons")).unwrap();
+    link_addons_at(&game, &runtime).unwrap();
+    assert!(runtime.join("addons/mod_a/addon.ltx").is_file());
+    std::fs::remove_file(runtime.join("addons")).unwrap();
+    std::fs::create_dir(runtime.join("addons")).unwrap();
+    link_addons_at(&game, &runtime).unwrap();
+    assert!(runtime.join("addons/mod_a/addon.ltx").is_file());
+
+    // A folder with addons is never touched
+    std::fs::remove_file(runtime.join("addons")).unwrap();
+    write(&runtime.join("addons/mod_b/addon.ltx"), "[addon]\n");
+    link_addons_at(&game, &runtime).unwrap();
+    assert!(runtime.join("addons/mod_b/addon.ltx").is_file() && !runtime.join("addons").is_symlink());
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn the_runtime_moves_with_the_game() {
+    let root = temp("move");
+    let (old, from, to) = (root.join("old"), root.join("base/1"), root.join("base/2"));
+    write(&old.join("gamedata/sounds/a.ogg"), "x");
+    write(&from.join("appdata/savedgames/mine.scop"), "save");
+    write(&from.join("gamedata/configs/system.ltx"), "x");
+    link_addons_at(&old, &from).unwrap();
+    std::os::unix::fs::symlink(old.join("gamedata/sounds"), from.join("gamedata/sounds")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), from.join("gamedata/own")).unwrap();
+    move_runtime_at(&old, &from, &to).unwrap();
+    assert!(!from.exists() && to.join("appdata/savedgames/mine.scop").is_file() && to.join("gamedata/configs/system.ltx").is_file());
+    assert!(!to.join("addons").is_symlink() && !to.join("gamedata/sounds").is_symlink());
+    assert!(to.join("gamedata/own").is_symlink(), "a link of the player stays");
+    assert!(old.join("gamedata/sounds/a.ogg").is_file());
+
+    // Never over another runtime; nothing to move is no error
+    write(&from.join("appdata/user.ltx"), "x");
+    assert!(move_runtime_at(&old, &from, &to).is_err());
+    assert!(from.join("appdata/user.ltx").is_file());
+    move_runtime_at(&old, &root.join("base/3"), &root.join("base/4")).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn a_game_with_its_own_kit_keeps_its_engine() {
+    let root = temp("kit");
+    let (game, bundled) = (root.join("game"), root.join("launcher"));
+    let state = |api: &str| format!(r#"{{"version":"b4f30e6","edition":"release","os":"macos","arch":"arm64","api_version":"{api}"}}"#);
+    let api = || kit_engine_state(&game, bundled.clone()).and_then(|s| s.api_version);
+    write(&bundled.join("prebuilt/bin/.gw_engine.json"), &state("0.1.0"));
+    for f in &KIT_FILES[..4] {
+      write(&game.join("macos-native").join(f), "x");
+    }
+    // Without an engine it is no kit
+    assert_eq!(api().as_deref(), Some("0.1.0"));
+    // The engine of the game says nothing of the addons: it takes none, whatever the launcher brings
+    write(&game.join("macos-native/prebuilt/bin/xr_3da"), "engine");
+    assert_eq!(native_kit(&game, bundled.clone()), game.join("macos-native"));
+    assert_eq!(api(), None);
+    write(&game.join("macos-native/prebuilt/bin/.gw_engine.json"), &state("0.2.0"));
+    assert_eq!(api().as_deref(), Some("0.2.0"));
+
+    assert_eq!(builtin_zone_tactics(&game), None);
+    write(&game.join("gamedata/scripts/gw_zt_version.script"), "ADDON_ID = \"gw-zt\"\nVERSION = \"1.0.6-patch1\"\nBASE_VERSION = \"1.0.6\"\n");
+    assert_eq!(builtin_zone_tactics(&game).as_deref(), Some("1.0.6-patch1"));
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn an_imported_game_is_the_release_its_patches_tell() {
+    let dir = temp("import").join("Global-War-Mac-New");
+    let taken = |used: &'static [&'static str]| move |s: &str| used.contains(&s);
+    std::fs::create_dir_all(dir.join("appdata/patches")).unwrap();
+    // A fragment of a patch is no marker: such a game would be offered patches over its own scripts
+    write(&dir.join("appdata/patches/0.5.5-patch2.faction_editor_patch.ltx"), "x");
+    assert_eq!(imported_as(&dir, taken(&[])).0, LOCAL_GAME_KEY);
+    write(&dir.join("appdata/patches/2026.12.31-Dev.111241519.json"), r#"{"name":"2026.12.31-Dev.111241519","provider_id":"github","installed_at":"2026-12-31T15:00:00Z"}"#);
+    assert_eq!(imported_as(&dir, taken(&[LOCAL_GAME_KEY])), ("Global-War-Dev".to_string(), "Global War Dev".to_string()));
+    let (key, name) = imported_as(&dir, taken(&["Global-War-Dev", LOCAL_GAME_KEY]));
+    assert!(key.starts_with("global-war-macos-local-") && name == "Global War macOS (Global-War-Mac-New)");
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+  }
+
+  #[test]
+  fn script_constants() {
+    let text = "NAME = \"Zone Tactics\"\nVERSION='1.0.6'\nLABEL = NAME .. VERSION\nEMPTY = \"\"\n";
+    assert_eq!(script_constant(text, "VERSION").as_deref(), Some("1.0.6"));
+    assert_eq!(script_constant(text, "LABEL"), None);
+    assert_eq!(script_constant(text, "EMPTY"), None);
+  }
 }

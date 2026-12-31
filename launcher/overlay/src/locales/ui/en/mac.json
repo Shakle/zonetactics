@@ -1,0 +1,15 @@
+{
+  "ui": {
+    "mac": {
+      "addVersion": {
+        "hint": "The folder with gamedata and fsgame.ltx. The launcher prepares the Mac engine, the settings and the saves by itself.",
+        "notGame": "No game in this folder: gamedata/configs or fsgame.ltx is missing."
+      },
+      "addons": {
+        "oldEngineTitle": "This version of the game does not load addons",
+        "oldEngine": "Its Mac engine was built before the addon manager. You can browse the catalog, but enabled addons only work in the new version of Global War with the new engine.",
+        "builtinZt": "Zone Tactics {version} is already built into this game. It does not need the Zone Tactics Extra addon: the addon changes the same files."
+      }
+    }
+  }
+}

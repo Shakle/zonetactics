@@ -23,9 +23,8 @@
       "../../macos-common.sh": "native/macos-common.sh",
       "../../fsgame-macos.ltx": "native/fsgame-macos.ltx",
       "../../user-macos.seed.ltx": "native/user-macos.seed.ltx",
-      "../../prebuilt/bin/xr_3da": "native/prebuilt/bin/xr_3da",
-      "../../prebuilt/bin/crashpad_handler": "native/prebuilt/bin/crashpad_handler.disabled",
-      "../../prepare-resources.py": "native/prepare-resources.py"
+      "../../prepare-resources.py": "native/prepare-resources.py",
+      "../../prebuilt/bin": "native/prebuilt/bin"
     }
   }
 }
