@@ -60,6 +60,14 @@ def game_files(source, folder):
     return files
 
 
+def lower_name(path):
+    """A Mac disk ignores the case, so a file copied earlier keeps its capitals, and the engine does not find that font."""
+    for entry in path.parent.iterdir():
+        if entry.name != path.name and entry.name.lower() == path.name and entry.samefile(path):
+            entry.rename(path)
+            return
+
+
 def apply_graphics_profile(game, runtime):
     profile = game / "macos-native/graphics-m2pro-v1.ltx"
     if not profile.is_file():
@@ -153,6 +161,8 @@ def prepare(game, runtime):
                 if current != output:
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     dest.write_bytes(output)
+                if folder == "fonts":
+                    lower_name(dest)
                 next_state[key] = {"source": digest(raw), "output": digest(output)}
                 incoming = runtime / ".native-updates" / key
                 if incoming.exists():
