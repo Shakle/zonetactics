@@ -82,6 +82,9 @@ pub fn link_addons(installed: &Path) -> Result<(), String> {
 }
 
 fn link_addons_at(installed: &Path, runtime: &Path) -> Result<(), String> {
+  // The pages of the launcher ask for it at the same time
+  static LINKING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+  let _one = crate::utils::locks::lock(&LINKING);
   let io = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
   let target = installed.join("addons");
   let link = runtime.join("addons");
@@ -156,6 +159,10 @@ pub fn prepare_runtime(app: &tauri::AppHandle, installed: &Path) -> Result<PathB
   let script = bundled.join("prepare-runtime.sh");
   let kit = native_kit(installed, bundled);
   log::info!("macos: runtime of {:?} from {:?}", installed, kit);
+  // Before the script, which finds the link ready then: a page of the launcher cannot make it in the middle of the script
+  if let Err(e) = link_addons(installed) {
+    log::warn!("macos: the addons folder is not linked: {e}");
+  }
   let output = Command::new("/bin/bash")
     .arg(script)
     .arg(installed)
@@ -176,9 +183,6 @@ pub fn prepare_runtime(app: &tauri::AppHandle, installed: &Path) -> Result<PathB
     .ok_or_else(|| "Runtime setup returned no location".to_string())?;
   if !engine_exe(&runtime).is_file() || !runtime.join("fsgame.ltx").is_file() {
     return Err(format!("Incomplete native runtime: {}", runtime.display()));
-  }
-  if let Err(e) = link_addons(installed) {
-    log::warn!("macos: the addons folder is not linked: {e}");
   }
   Ok(runtime)
 }
@@ -215,22 +219,22 @@ pub fn builtin_zone_tactics(installed: &Path) -> Option<String> {
   script_constant(&text, "VERSION")
 }
 
-/// The state (`.gw_engine.json`) of the engine the next launch of the game runs on; without the file the Addons API is
-/// unknown: such an engine takes no addons.
-pub fn engine_state(app: &tauri::AppHandle, installed: &Path) -> Option<EngineDirState> {
+/// The folder of the engine the next launch of the game runs on, with its `gw_merge` and its state (`.gw_engine.json`;
+/// without that file the Addons API is unknown: such an engine takes no addons).
+pub fn engine_dir(app: &tauri::AppHandle, installed: &Path) -> Option<PathBuf> {
   let bundled = app.path().resolve("native", tauri::path::BaseDirectory::Resource).ok()?;
-  kit_engine_state(installed, bundled)
+  Some(kit_engine_dir(installed, bundled))
 }
 
-fn kit_engine_state(installed: &Path, bundled: PathBuf) -> Option<EngineDirState> {
-  read_engine_state(&native_kit(installed, bundled).join("prebuilt/bin"))
+fn kit_engine_dir(installed: &Path, bundled: PathBuf) -> PathBuf {
+  native_kit(installed, bundled).join("prebuilt/bin")
 }
 
 /// Global War publishes no engine for Mac: a patch is installed without its engine step and the game stays on our
 /// build. `Some` is the version of that build when the patch was made for a newer one ("" — a build without a
 /// version, older than the addon manager).
 pub fn engine_older_than(app: &tauri::AppHandle, installed: &Path, wanted: &str) -> Option<String> {
-  older_engine(engine_state(app, installed).as_ref(), wanted)
+  older_engine(engine_dir(app, installed).and_then(|dir| read_engine_state(&dir)).as_ref(), wanted)
 }
 
 fn older_engine(own: Option<&EngineDirState>, wanted: &str) -> Option<String> {
@@ -408,6 +412,20 @@ mod tests {
   }
 
   #[test]
+  fn pages_link_the_addons_at_the_same_time() {
+    let root = temp("race");
+    let (game, runtime) = (root.join("game"), root.join("base/runtime"));
+    std::fs::create_dir_all(&game).unwrap();
+    let done: Vec<_> = std::thread::scope(|s| {
+      let all: Vec<_> = (0..16).map(|_| s.spawn(|| link_addons_at(&game, &runtime))).collect();
+      all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert!(done.iter().all(|r| r.is_ok()), "{done:?}");
+    assert_eq!(std::fs::read_link(runtime.join("addons")).unwrap(), game.join("addons"));
+    let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
   fn the_runtime_moves_with_the_game() {
     let root = temp("move");
     let (old, from, to) = (root.join("old"), root.join("base/1"), root.join("base/2"));
@@ -436,7 +454,7 @@ mod tests {
     let root = temp("kit");
     let (game, bundled) = (root.join("game"), root.join("launcher"));
     let state = |api: &str| format!(r#"{{"version":"b4f30e6","edition":"release","os":"macos","arch":"arm64","api_version":"{api}"}}"#);
-    let api = || kit_engine_state(&game, bundled.clone()).and_then(|s| s.api_version);
+    let api = || read_engine_state(&kit_engine_dir(&game, bundled.clone())).and_then(|s| s.api_version);
     write(&bundled.join("prebuilt/bin/.gw_engine.json"), &state("0.1.0"));
     for f in &KIT_FILES[..4] {
       write(&game.join("macos-native").join(f), "x");
