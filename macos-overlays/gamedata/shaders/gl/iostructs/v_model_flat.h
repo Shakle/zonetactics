@@ -41,6 +41,9 @@ v2p_flat _main( v_model I );
 
 void main()
 {
+#ifdef INSTANCED
+	gw_instance_setup(gl_InstanceID); // gw_instancing.h
+#endif
 #ifdef 	SKIN_NONE
 	v_model I;
 #endif
