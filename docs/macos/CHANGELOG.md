@@ -14,6 +14,7 @@ The format follows [Semantic Versioning](https://semver.org/).
 - **Patches of Global War install on macOS without their engine step:** no engine is published for macOS, so the game stays on ours. The launcher asks first when a patch wants a newer engine.
 - **The game added by the launcher is called `Global War macOS`**, without "(local)"; the entry of an earlier launcher is renamed.
 - **The normals fix of models without skinning (`shaders/gl/iostructs/v_model_*.h`)** is applied while the runtime is prepared, so a patch cannot undo it.
+- **Settings of the official addon `gw_eoc`:** its macOS library reads them from the former folder `configs/misc/gw_eoc`; the runtime gets a copy that follows the patches.
 
 ### Removed
 - Installing Zone Tactics from a `.zip` into `addons/zonetactics/` and its on/off switch: addons are installed by the addon manager.

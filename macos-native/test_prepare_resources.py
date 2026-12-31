@@ -64,5 +64,31 @@ class ShaderFixes(unittest.TestCase):
                 self.assertEqual(module.native_content("shaders/gl/iostructs/v_model_skinned.h", fixed), fixed)
 
 
+class FormerFolders(unittest.TestCase):
+    def test_gw_eoc_settings_are_copied_to_the_former_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game, runtime = Path(tmp) / "game", Path(tmp) / "runtime"
+            for folder in ("configs", "shaders", "scripts", "fonts"):
+                (game / "gamedata" / folder).mkdir(parents=True)
+            current, former = "configs/plugins/gw_eoc/factions.ltx", "configs/misc/gw_eoc/factions.ltx"
+            source, own = game / "gamedata" / current, game / "gamedata" / former
+            result = lambda key: (runtime / "gamedata" / key).read_text()
+            source.parent.mkdir(parents=True)
+            for text in ("first\n", "patched\n"):
+                source.write_text(text)
+                module.prepare(game, runtime)
+                self.assertEqual((result(current), result(former)), (text, text))
+            # A file the game has there itself wins
+            own.parent.mkdir(parents=True)
+            own.write_text("own\n")
+            module.prepare(game, runtime)
+            self.assertEqual((result(current), result(former)), ("patched\n", "own\n"))
+            source.unlink()
+            own.unlink()
+            module.prepare(game, runtime)
+            self.assertFalse((runtime / "gamedata" / current).exists() or (runtime / "gamedata" / former).exists())
+            self.assertEqual((runtime / "resource-update-conflicts.txt").read_text(), "")
+
+
 if __name__ == "__main__":
     unittest.main()
