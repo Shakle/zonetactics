@@ -183,6 +183,9 @@ def prepare(game, runtime):
         if key in next_state:
             continue
         dest = runtime / "gamedata" / key
+        kept = runtime / "gamedata" / key.lower()
+        if key.lower() in next_state and dest.is_file() and kept.is_file() and dest.samefile(kept):
+            continue  # the same file under the key of an earlier version of this script
         if dest.is_file() and digest(dest.read_bytes()) == previous["output"]:
             dest.unlink()
         elif dest.exists():
