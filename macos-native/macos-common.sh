@@ -1,7 +1,7 @@
 #!/bin/bash
 # Shared by Start-Mac.command and Build-Mac.command. Compatible with macOS Bash 3.2.
 GW_REPOSITORY='https://github.com/ChugunovRoman/xray-16.git'
-GW_COMMIT='dc4d8a9ab9999ed4abc042946a214c8ff1cb7246'
+GW_COMMIT='b4f30e6411ff81b84ad4397ec08878122e36e2d7'
 
 gw_die() {
     printf '\nERROR: %s\n' "$*" >&2
@@ -27,7 +27,8 @@ gw_set_paths() {
     chmod 700 "$GW_RUNTIME_BASE"
     GW_RUNTIME_ROOT="$GW_RUNTIME_BASE/$GW_GAME_ID"
     GW_LEGACY_RUNTIME="$HOME/Library/Application Support/GlobalWarNative/$GW_GAME_ID"
-    if [ ! -d "$GW_RUNTIME_ROOT" ] && [ -d "$GW_LEGACY_RUNTIME" ]; then
+    # The launcher may have made the folder already, for the addons installed before the first start.
+    if [ ! -f "$GW_RUNTIME_ROOT/fsgame.ltx" ] && [ -d "$GW_LEGACY_RUNTIME" ]; then
         /usr/bin/ditto "$GW_LEGACY_RUNTIME" "$GW_RUNTIME_ROOT"
     fi
     mkdir -p "$GW_RUNTIME_ROOT"
@@ -69,6 +70,33 @@ gw_link_resource() {
     fi
 }
 
+gw_link_addons() {
+    # The official addons of a patch are unpacked into the game folder, and location packs take
+    # gigabytes: they stay there. An own folder with addons in the runtime keeps working.
+    GW_ADDONS_LINK="$GW_RUNTIME_ROOT/addons"
+    [ -d "$GW_GAME_ROOT/addons" ] || return 0
+    if [ -L "$GW_ADDONS_LINK" ]; then
+        [ "$(readlink "$GW_ADDONS_LINK")" != "$GW_GAME_ROOT/addons" ] || return 0
+        rm "$GW_ADDONS_LINK"
+    elif [ -e "$GW_ADDONS_LINK" ]; then
+        rmdir "$GW_ADDONS_LINK" 2>/dev/null || return 0
+    fi
+    ln -s "$GW_GAME_ROOT/addons" "$GW_ADDONS_LINK"
+}
+
+gw_install_engine_extras() {
+    # .gw_engine.json names the Addons API of the engine, gw_merge finds the conflicts of addons.
+    # Both come later than the engine itself in older runtimes, so they are not tied to its hash.
+    for GW_EXTRA in .gw_engine.json gw_merge; do
+        if [ -f "$GW_NATIVE_DIR/prebuilt/bin/$GW_EXTRA" ]; then
+            cmp -s "$GW_NATIVE_DIR/prebuilt/bin/$GW_EXTRA" "$GW_RUNTIME_ROOT/bin/$GW_EXTRA" \
+                || /usr/bin/ditto "$GW_NATIVE_DIR/prebuilt/bin/$GW_EXTRA" "$GW_RUNTIME_ROOT/bin/$GW_EXTRA"
+        else
+            rm -f "$GW_RUNTIME_ROOT/bin/$GW_EXTRA"
+        fi
+    done
+}
+
 gw_prepare_runtime() {
     gw_find_brew
     gw_install_formulae sdl2-compat lzo libogg libvorbis theora jpeg-turbo
@@ -78,7 +106,7 @@ gw_prepare_runtime() {
 
     [ -f "$GW_NATIVE_DIR/prebuilt/bin/xr_3da" ] || gw_die 'The native executable is missing. Run Build-Mac.command.'
     GW_PREBUILT_HASH="$(/usr/bin/shasum -a 256 "$GW_NATIVE_DIR/prebuilt/bin/xr_3da" | /usr/bin/awk '{print $1}')"
-    [ "$GW_PREBUILT_HASH" = 311f513a08026c618956b11b4928e1b916b179f897a32ae8886946d9aec4ee7e ] \
+    [ "$GW_PREBUILT_HASH" = 357c171d09e040fb8a6ae7705b052c789f6f9ebdd0a597fc0a054c55a04c3a94 ] \
         || gw_die 'The bundled native executable has an unexpected checksum.'
     GW_INSTALL_ENGINE=0
     if [ ! -f "$GW_RUNTIME_ROOT/bin/xr_3da" ]; then
@@ -97,6 +125,7 @@ gw_prepare_runtime() {
         /usr/bin/ditto "$GW_NATIVE_DIR/prebuilt/bin" "$GW_RUNTIME_ROOT/bin"
         printf 'Packaged macOS ARM64 ReleaseMasterGold, commit %s\n' "$GW_COMMIT" > "$GW_RUNTIME_ROOT/engine-origin.txt"
     fi
+    gw_install_engine_extras
     # Crashpad startup deadlocks in this prebuilt macOS binary. Keep the
     # original helper for diagnosis without allowing the engine to spawn it.
     if [ -f "$GW_RUNTIME_ROOT/bin/crashpad_handler" ]; then
@@ -124,6 +153,7 @@ gw_prepare_runtime() {
     if [ -d "$GW_GAME_ROOT/database" ]; then
         gw_link_resource "$GW_GAME_ROOT/database" "$GW_RUNTIME_ROOT/database"
     fi
+    gw_link_addons
     cp "$GW_NATIVE_DIR/fsgame-macos.ltx" "$GW_RUNTIME_ROOT/fsgame.ltx"
     if [ -f "$GW_GAME_ROOT/openxray_plus.ltx" ] && [ ! -f "$GW_RUNTIME_ROOT/openxray_plus.ltx" ]; then
         cp "$GW_GAME_ROOT/openxray_plus.ltx" "$GW_RUNTIME_ROOT/openxray_plus.ltx"

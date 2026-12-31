@@ -1,8 +1,49 @@
+diff --git a/src/xrCore/LocatorAPI.cpp b/src/xrCore/LocatorAPI.cpp
+index 453f302b..ad1480c4 100644
+--- a/src/xrCore/LocatorAPI.cpp
++++ b/src/xrCore/LocatorAPI.cpp
+@@ -2294,6 +2294,7 @@ xr_vector<pstr>* CLocatorAPI::file_list_open(pcstr _path, u32 flags)
+         update_path(N, _path, "");
+     else
+         xr_strcpy(N, sizeof N, _path);
++    restore_path_separators(N); // scripts pass the result of getFS():update_path, it has the separators of the OS
+     lazy_scan(N, (flags & FS_RootOnly) != 0); // 50z1
+ 
+     file desc;
+@@ -2364,6 +2365,7 @@ size_t CLocatorAPI::file_list(FS_FileSet& dest, pcstr path, u32 flags /*= FS_Lis
+         update_path(N, path, "");
+     else
+         xr_strcpy(N, sizeof N, path);
++    restore_path_separators(N); // see file_list_open
+     lazy_scan(N, (flags & FS_RootOnly) != 0); // 50z1
+ 
+     file desc;
+@@ -3146,6 +3148,9 @@ CLocatorAPI::files_it CLocatorAPI::file_find_it(pcstr fname)
+     string_path file_name;
+     VERIFY(xr_strlen(fname) * sizeof(char) < sizeof(file_name));
+     xr_strcpy(file_name, sizeof file_name, fname);
++    // The index has '\\' on every OS, getFS():update_path of the scripts returns the separators of the OS: without this
++    // exist, file_copy, file_delete and r_open of such a path found nothing on macOS and Linux
++    restore_path_separators(file_name);
+     desc_f.name = file_name;
+ 
+     // 40-parallel-prefetch.md: the iterator stays valid after the lock (an insert into the set invalidates none)
 diff --git a/src/xrScriptEngine/script_engine.cpp b/src/xrScriptEngine/script_engine.cpp
-index 9dceaf40..f16c7ece 100644
+index 9dceaf40..335695a3 100644
 --- a/src/xrScriptEngine/script_engine.cpp
 +++ b/src/xrScriptEngine/script_engine.cpp
-@@ -1132,6 +1132,12 @@ void CScriptEngine::init(export_func exporter, bool loadGlobalNamespace)
+@@ -1057,7 +1057,9 @@ void CScriptEngine::init(export_func exporter, bool loadGlobalNamespace)
+     luajit::open_lib(lua(), LUA_STRLIBNAME, luaopen_string);
+     luajit::open_lib(lua(), LUA_BITLIBNAME, luaopen_bit);
+     luajit::open_lib(lua(), LUA_FFILIBNAME, luaopen_ffi);
+-#ifndef MASTER_GOLD
++#if !defined(MASTER_GOLD) || defined(XR_PLATFORM_APPLE)
++    // The Mac build is Master Gold, the Windows release is not. The addon host scripts need debug.getinfo:
++    // gw_hooks.script fails without it on the first hook of a class method, and the whole addon is turned off.
+     luajit::open_lib(lua(), LUA_DBLIBNAME, luaopen_debug);
+ #endif
+ 
+@@ -1132,6 +1134,12 @@ void CScriptEngine::init(export_func exporter, bool loadGlobalNamespace)
          luajit::open_lib(lua(), LUA_JITLIBNAME, luaopen_jit);
          // Xottab_DUTY: commented this. Let's use default opt level, which is 3
          // RunJITCommand(lua(), "opt.start(2)");
