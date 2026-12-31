@@ -187,7 +187,7 @@ local SETTINGS = "ai_tweaks\\gw_squad_combat.ltx"
 -- The combat and the base scripts of this package look for these modules among the global scripts
 local SHARED = {"gw_squad_roster","gw_squad_hunt","gw_garrison_balance","gw_squad_reports","gw_squad_refill",
   "gw_combat_wounds","gw_zombied","gw_ai_medkits","gw_hit_fx"}
-local full, ini, gw_tactics, gw_support, gw_mode, gw_watch, restore_rules
+local full, ini, gw_tactics, gw_support, gw_mode, gw_watch, restore_rules, restore_menu
 
 local function create()
   callbacks, contact, flags = {}, {}, {}
@@ -241,6 +241,7 @@ function on_load()
       quick_aim(axr_main.config:r_value("mm_options","enable_hardcore_ai_aim",1,false))
     end)
   }
+  restore_menu = require("scripts.ztx.menu")("zone_tactics_extra")
   addons.options.patch("gameplay:hardcore_ai_aim",{on_accept=function(_,_,item) quick_aim(item.ctrl:GetCheck()) end})
   if ini:r_bool_ex("settings","ztx_difficulty") then
     window_hooked = false
@@ -360,6 +361,7 @@ function on_unload()
   if ctx and flags.fx then ctx.gw_hit_fx.detach() end
   if ctx and ctx.relation_guard then ctx.relation_guard.stop() end
   if restore_rules then restore_rules() end
+  if restore_menu then restore_menu() restore_menu=nil end
   if gw_tactics then gw_tactics.mode = gw_mode end
   if gw_support then gw_support.watch = gw_watch end
   if ctx and flags.zombied then ctx.gw_zombied.reset_state() end

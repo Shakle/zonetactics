@@ -1,0 +1,41 @@
+-- The main menu and the pause menu: the name and version of the addon beside the version of the game, and menu music that
+-- is heard at low volumes. The base plays that music as a sound effect: its loudness is the music slider times the effects
+-- slider, and the engine cuts off what is below 1%. Here it is music and follows the music slider alone.
+return function(id)
+  local player, create, console = gw_menu_music, sound_object, get_console
+  local volume = {}
+  function volume:get_float(name)
+    if name == "snd_volume_eff" then return 1 end
+    local value = console():get_float(name)
+    -- the engine applies the music slider itself
+    if name == "snd_volume_music" then return value > 0 and 1 or 0 end
+    return value
+  end
+  if player then
+    player.sound_object = setmetatable({}, {__index=create, __call=function(_, file) return create(file, 0, true) end})
+    player.get_console = function() return volume end
+  end
+
+  local function label(_, menu)
+    local info = addons.get(id)
+    if not info or not info.version then return end
+    local xml = CScriptXmlInit()
+    xml:ParseFile("zone_tactics_extra_menu.xml")
+    local node = xml:InitStatic("version", menu)
+    node:Enable(false)
+    -- measured with the text of the game, then moved behind it
+    node:TextControl():SetText(game.translate_string("gw_menu_beta06_version"))
+    node:AdjustWidthToText()
+    local pos = node:GetWndPos()
+    local x = pos.x + node:GetWidth() + 8
+    node:TextControl():SetText(game.translate_string("st_ztx_menu_name").." "..info.version)
+    node:AdjustWidthToText()
+    node:SetWndPos(vector2():set(x, pos.y))
+  end
+  local hook = addons.hook_after("ui_main_menu.main_menu.InitControls", label, {owner=id})
+
+  return function()
+    if hook then addons.unhook(hook) end
+    if player then player.sound_object, player.get_console = nil, nil end
+  end
+end
