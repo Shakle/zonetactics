@@ -4,19 +4,29 @@ All notable changes to **Global War — Тактика Зоны (Zone Tactics)**
 
 The format follows [Semantic Versioning](https://semver.org/).
 
-## [1.0.7] - unreleased
+## [1.0.7] - 2026-12-31
 
-For Global War 2026.12.31-Dev and newer. That version of the game breaks old saves, a new campaign is needed. The addon now installs through the addon manager of the game as `zone_tactics_extra`.
+For Global War 2026.12.31-Dev and newer. That version of the game breaks the saves of 0.5.5, a new campaign is needed. The addon now installs through the addon manager of the game as `zone_tactics_extra` and is released in [Global-War-Addons/zone_tactics_extra](https://github.com/Global-War-Addons/zone_tactics_extra/releases/tag/v1.0.7). The version for Global War 0.5.5 stays in the branch `release/1.0.6`. Checked in the game on macOS, not yet on Windows.
+
+**Turn off the addon `gw_npc` in the launcher first**, the launcher refuses 1.0.7 while it is on.
 
 ### Changed
 - **The full squad combat works on the new Global War.** 48 base scripts of the fighters are merged with the ones of 2026.12.31-Dev. The light squad tactics of the game are off while ours are on.
 - **The offline war is the one of the game.** It moved into a closed module, so our `sim_*` scripts are gone.
-- `conflicts = gw_npc`: this module of the game moves the fighters itself and has no switch for its parts.
+- `conflicts = gw_npc`: this module of the game moves the fighters itself and has no switch for its parts. If it is turned on later, the addon warns on the screen and in the log.
+- **Engine:** Windows uses the engine of the game without changes. For macOS a small patch is left (`engine/xray-16-zt.patch`), build it with `tools/build_mac_engine.sh`.
+- **macOS:** the menus use the fonts of the game instead of Arial (`macos-native/prepare-resources.py`).
 
 ### Added
 - A switch in the options, tab "Zone Tactics Extra": "Full squad combat". It takes effect after loading a save or starting a new game.
 - In the command mode of the game a fighter with a direct order leaves the squad combat while the order lasts.
 - Accidental hits of the player in a fight hurt relations less, with the numbers of the game (`ztx/relation_guard.script`).
+- The main menu shows the name and version of the addon, and the menu music follows only the music volume slider, so it is heard at low volume too (`ztx/menu.script`).
+
+### Tests
+The tests were written for 1.0.6. `tools/test_tree_107.py` makes a folder in which they run against 1.0.7. 12 of 130 fail there, as expected:
+- Parts that are the game's own now (offline war, its configs, the options window): `sim_zombied_balance`, `test_r28_reinforcement_and_offline`, `test_r31_cnpp_audit_fixes`, `test_gw_offline_garrison`, `test_difficulty_and_options_105`.
+- The stand-ins of the test lack something the new base calls, or the test looks into code that moved into `ztx/`: `sim_garrison_hunt_boundary`, `sim_integration`, `test_noncritical_warnings`, `test_r37_combat_perf_and_hold`, `test_zombied_torch_and_rise`, `test_ai_fixes_20261122`, `test_gw_hit_fx`.
 
 ## [1.0.6-patch1] - 2026-12-30
 
