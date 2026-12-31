@@ -1,13 +1,15 @@
 --' ???????????
 --' ?? ??? ????????? ? ??????????? ??????????
 -- TTL cache (ms): npc_perf_state_mgr_movement_ttl_ms (user.ltx)
--- РЎР±СЂРѕСЃ TTL-РєСЌС€Р° РѕС†РµРЅРєРё РґРІРёР¶РµРЅРёСЏ СЃСЂР°Р·Сѓ РїСЂРё СЃРјРµРЅРµ С‚РёРїР° РґРІРёР¶РµРЅРёСЏ
+-- Сброс TTL-кэша оценки движения сразу при смене типа движения
 local function clear_movement_ttl(st)
   if st and st._movement_eval then
     st._movement_eval._movement_ttl = nil
   end
 end
-
+--' ???????????
+--' ?? ??? ????????? ? ??????????? ??????????
+-- TTL cache (ms): npc_perf_state_mgr_movement_ttl_ms (user.ltx)
 class "eva_state_mgr_movement"(property_evaluator)
 function eva_state_mgr_movement:__init(name, st)
   super(nil, name)
@@ -20,12 +22,13 @@ function eva_state_mgr_movement:evaluate()
     return ttl.result
   end
   local ttl_ms = 80
-  if get_console() then local v = get_console():get_integer("npc_perf_state_mgr_movement_ttl_ms"); if v and v > 0 then ttl_ms = v end end
+  -- the console is one object per process: the cached wrapper instead of a new get_console() userdata per read
+  if utils.get_console_cached() then local v = utils.get_console_cached():get_integer("npc_perf_state_mgr_movement_ttl_ms"); if v and v > 0 then ttl_ms = v end end
   local sd = state_lib.states[self.st.target_state]
   local is_fire_state = sd and (sd.weapon == "fire" or sd.weapon == "sniper_fire")
   local is_wounded_state = (sd and type(sd.animation) == "string" and sd.animation:find("^wounded") ~= nil) or
     (type(self.object.wounded) == "function" and self.object:wounded() == true)
-  -- Р”Р»СЏ СЃС‚СЂРµР»РєРѕРІС‹С… СЃРѕСЃС‚РѕСЏРЅРёР№ РЅРµ Р¶РґС‘Рј РёРґРµР°Р»СЊРЅРѕРіРѕ РґРѕС‚СЏРіРёРІР°РЅРёСЏ РіРѕР»РѕРІС‹/РєРѕСЂРїСѓСЃР° РґРѕ РґРѕР»РµР№ РіСЂР°РґСѓСЃР°
+  -- Для стрелковых состояний не ждём идеального дотягивания головы/корпуса до долей градуса
   local result = not sd or sd.movement == nil or
     (sd.movement == self.object:target_movement_type() and
       (is_fire_state or is_wounded_state or not self.object:is_body_turning()))

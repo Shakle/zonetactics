@@ -4,6 +4,20 @@ All notable changes to **Global War — Тактика Зоны (Zone Tactics)**
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.0.7] - unreleased
+
+For Global War 2026.12.31-Dev and newer. That version of the game breaks old saves, a new campaign is needed. The addon now installs through the addon manager of the game as `zone_tactics_extra`.
+
+### Changed
+- **The full squad combat works on the new Global War.** 48 base scripts of the fighters are merged with the ones of 2026.12.31-Dev. The light squad tactics of the game are off while ours are on.
+- **The offline war is the one of the game.** It moved into a closed module, so our `sim_*` scripts are gone.
+- `conflicts = gw_npc`: this module of the game moves the fighters itself and has no switch for its parts.
+
+### Added
+- A switch in the options, tab "Zone Tactics Extra": "Full squad combat". It takes effect after loading a save or starting a new game.
+- In the command mode of the game a fighter with a direct order leaves the squad combat while the order lasts.
+- Accidental hits of the player in a fight hurt relations less, with the numbers of the game (`ztx/relation_guard.script`).
+
 ## [1.0.6-patch1] - 2026-12-30
 
 Only scripts and texts have changed, the engine is the one of 1.0.6. Saves of 1.0.5 and 1.0.6 can be used. In the menu: `Тактика Зоны 1.0.6 - Патч 1` / `Zone Tactics 1.0.6 - Patch 1`.

@@ -1,6 +1,6 @@
 --'-------------------------------------------------------------------------------------------------------------------
---'	РЎС…РµРјР° РѕР·РІСѓС‡РєРё
---'	Р°РІС‚РѕСЂ:  Р”РёРґРµРЅРєРѕ Р СѓСЃР»Р°РЅ  (Stohe)
+--'	Схема озвучки
+--'	автор:  Диденко Руслан  (Stohe)
 --'--------------------------------------------------------------------------------------------------------------------
 
 --function printf()
@@ -10,8 +10,12 @@ local sound_object_by_path = {}
 local retained_sounds = {}
 local RETAINED_SOUND_LIMIT = 64
 sound_table = {}
+local pda_sounds = {pda_alarm = true, pda_news = true, pda_tips = true, pda_task = true}
 
 function set_sound_play(npc_id, sound, faction, point)
+  if pda_sounds[sound] and utils.is_mutant_evolution() then
+    return
+  end
   if not (sound and sound_theme.theme[sound]) then
     callstack()
     printf("set_sound_play. Wrong sound theme [%s], npc[%s]", tostring(sound), npc_id)
@@ -29,6 +33,9 @@ function set_sound_play(npc_id, sound, faction, point)
     end
     if snd_theme:play(npc_id, faction, point, sound) then
       sound_table[npc_id] = snd_theme
+      -- plan 57 L2 step D: a restrictor in the slow binder mode (engine gate) goes back to every update while the
+      -- sound plays, so the end-of-sound callback (xr_sound.update in its binder) is not delayed; other ids: nothing
+      bind_restrictor.wake_binder(npc_id)
     end
   end
   return sound_table[npc_id] and sound_table[npc_id].snd_obj
@@ -275,9 +282,9 @@ function stop_sounds_by_id(obj_id)
 end
 
 ---------------------------------------------------------------------------------------------------------------------
---	РЎС…РµРјР° РѕР·РІСѓС‡РєРё
---	Р°РІС‚РѕСЂ:  Р”РёРґРµРЅРєРѕ Р СѓСЃР»Р°РЅ  (Stohe)
---	update: Р§СѓРіР°Р№ РђР»РµРєСЃР°РЅРґСЂ (Chugai)
+--	Схема озвучки
+--	автор:  Диденко Руслан  (Stohe)
+--	update: Чугай Александр (Chugai)
 ----------------------------------------------------------------------------------------------------------------------
 key_by_id = {}
 group_idle = {}
@@ -290,7 +297,7 @@ function get_sound(path, tt, npc)
     return nil
   end
   if path.exec == nil then
-    -- С‡С‚РµРЅРёРµ РЅР°СЃС‚СЂРѕРµРє С‚РµРјС‹
+    -- чтение настроек темы
     tt.into_id = path.into_id
     tt.into_max = path.max_ids[npc:id()].into_max
     tt.into_last = nil
@@ -306,11 +313,11 @@ function get_sound(path, tt, npc)
     get_sound(path.types[path.exec(path.types, npc)], tt, npc)
   end
 end
--- Р¤РѕСЂРјРёСЂРѕРІР°РЅРёРµ РєР»СЋС‡Р° РїРµСЂСЃРѕРЅР°Р¶Р°
+-- Формирование ключа персонажа
 function get_key(npc)
   local key
 
-  -- С„РѕСЂРјРёСЂРѕРІР°РЅРёРµ РєР»СЋС‡Р°
+  -- формирование ключа
   local overrides = xr_logic.generic_scheme_overrides(npc)
   if overrides and overrides.soundgroup then
     key = overrides.soundgroup
@@ -318,7 +325,7 @@ function get_key(npc)
     key = utils.to_str(npc:id())
   end
 
-  -- Р°РїРґРµР№С‚ С‚Р°Р±Р»РёС† :) РЅРµ РјРµРЅСЏС‚СЊ!
+  -- апдейт таблиц :) не менять!
   if xr_sound.key_by_id[npc:id()] ~= key then
     if xr_sound.group_idle[xr_sound.key_by_id[npc:id()]] ~= nil then
       xr_sound.group_idle[xr_sound.key_by_id[npc:id()]].num_in_group =
@@ -335,7 +342,7 @@ function get_key(npc)
 end
 
 -----------------------------------------------------------------------------------------------------------------------------------
---	РЈСЃС‚Р°РЅРѕРІРєР° Рё СЂР°СЃРїР°СЂСЃРёРІР°РЅРёРµ С‚РµРј РІ С„Р°Р№Р»С‹.
+--	Установка и распарсивание тем в файлы.
 -----------------------------------------------------------------------------------------------------------------------------------
 function set_sound(npc, sound, now, into_timeout)
   --	printf("*SND* [%s] try to change SND to [%s]", npc:name(), tostring(sound))
@@ -347,7 +354,7 @@ function set_sound(npc, sound, now, into_timeout)
     --		else
     --			printf("*SND* change SND [%s] to [%s] for [%s]", tostring(db.sound[npc_id].theme), tostring(sound), npc:name())
     --		end
-    -- РўСѓС‚РѕС‡РєРё РЅР°РґРѕР±РЅРѕ СЂР°СЃРїР°СЂСЃРёС‚СЊ РёРјРµРЅР° С‚РµРј РІ РёС… id
+    -- Туточки надобно распарсить имена тем в их id
     if sound == nil then
       sound = ""
     end
@@ -375,7 +382,7 @@ function set_sound(npc, sound, now, into_timeout)
         end
       end
     end
-    -- РЈСЃС‚Р°РЅР°РІР»РёРІР°РµРј РІС…РѕРґРЅСѓСЋ РїР°СѓР·Сѓ
+    -- Устанавливаем входную паузу
     local key = get_key(npc)
     xr_sound.group_idle[key].begin = time_global()
     if into_timeout then
@@ -393,7 +400,7 @@ end
 function play_sound(npc, themes, timeout)
   local math_random = math.random
   --alun_utils.debug_write(strformat("xr_sound:play_sound %s",npc and npc:name()))
-  -- РЅСѓР¶РЅРѕ СЃРѕСЃС‚Р°РІРёС‚СЊ СЃРїРёСЃРѕРє С‚РµРј
+  -- нужно составить список тем
   local snd_table = {}
   local t = 0
   for k, v in pairs(themes) do
@@ -411,7 +418,7 @@ function play_sound(npc, themes, timeout)
   if t == 0 then
     return
   end
-  -- РёР· СЃРїРёСЃРєР° С‚РµРј РІС‹Р±РёСЂР°РµРј РѕРґРЅСѓ.
+  -- из списка тем выбираем одну.
   local snd = snd_table[math_random(0, t - 1)]
   if snd ~= nil then
     --printf("!")
@@ -425,7 +432,7 @@ function play_sound(npc, themes, timeout)
     if group_table.last_snd == nil then
       group_table.last_snd = {}
     end
-    -- РЅРµРѕР±С…РѕРґРёРјРѕ Р»Рё РЅР°Рј РёРіСЂР°С‚СЊ into РёР»Рё rnd Р·РІСѓРєРё
+    -- необходимо ли нам играть into или rnd звуки
     if snd.into_max ~= nil and snd.into_max > 0 then
       if db.sound[npc_id].last_snd[snd.into_id] == snd.into_max - 1 then
         if snd.into_cycled == true then
@@ -435,7 +442,7 @@ function play_sound(npc, themes, timeout)
         end
       end
 
-      -- РёРіСЂР°РµРј РІС…РѕРґРЅС‹Рµ
+      -- играем входные
       if db.sound[npc_id].last_snd[snd.into_id] == nil then
         db.sound[npc_id].last_snd[snd.into_id] = -1
       end
@@ -448,13 +455,13 @@ function play_sound(npc, themes, timeout)
       return
     end
     if snd.rnd_max ~= nil and snd.rnd_max > 0 then
-      -- РёРіСЂР°РµРј СЂР°РЅРґРѕРјРЅС‹Рµ
+      -- играем рандомные
       local s = 0
       if snd.rnd_max == 1 then
         s = 0
       else
-        -- Р•СЃР»Рё РїСЂРѕС€Р»С‹Р№ СЂР°Р· РїСЂРѕРёРіСЂС‹РІР°Р»СЃСЏ С‚Р°РєРѕР№ Р¶Рµ РЅР°Р±РѕСЂ С‚РµРј
-        -- С‚Рѕ СѓС‡РёС‚С‹РІР°С‚СЊ РїРѕСЃР»РµРґРЅРёР№ Р·РІСѓРє РґР»СЏ РіСЂСѓРїРїС‹.
+        -- Если прошлый раз проигрывался такой же набор тем
+        -- то учитывать последний звук для группы.
         --				if db.sound[npc_id].last_snd[snd.rnd_id] ~= nil then
         if group_table.last_snd[snd.rnd_id] ~= nil then
           s = math_random(0, snd.rnd_max - 2)
@@ -496,7 +503,7 @@ local actor_sound = {}
 function set_actor_sound(sound)
   --printf("*ACTOR SND* try to change SND to [%s]", tostring(sound))
   if actor_sound.theme ~= sound then
-    --' РўСѓС‚РѕС‡РєРё РЅР°РґРѕР±РЅРѕ СЂР°СЃРїР°СЂСЃРёС‚СЊ РёРјРµРЅР° С‚РµРј РІ РёС… id
+    --' Туточки надобно распарсить имена тем в их id
     if sound == nil then
       sound = ""
     end
@@ -528,7 +535,7 @@ function update_actor()
   if actor_sound.begin == nil or time_global() - actor_sound.begin >= actor_sound.idle then
     actor_sound.begin = time_global()
 
-    --' РўСѓС‚ РЅР°РґРѕ РѕС‚С‹РіСЂР°С‚СЊ Р·РІСѓРє
+    --' Тут надо отыграть звук
     local sound = theme.sounds[math.random(#theme.sounds)]
     if sound ~= nil then
       sound:play(db.actor, 0, sound_object.s2d)
@@ -538,7 +545,7 @@ function update_actor()
 end
 
 -- modified by Alundaio (original: ????)
---' РўР°Р±Р»РёС†Р° РґР»СЏ С…СЂР°РЅРµРЅРёСЏ СЃРѕР·РґР°РЅРЅС‹С… СЃР°СѓРЅРґ РѕР±Р¶РµРєС‚РѕРІ.
+--' Таблица для хранения созданных саунд обжектов.
 --' type = [random|seq|looped]
 local ltx = ini_file("plugins\\xr_sound.ltx")
 function get_sound_object(theme, t_type)
@@ -560,7 +567,7 @@ function get_sound_object(theme, t_type)
     t_type = "random"
   end
 
-  --' Р’С‹Р±РѕСЂ СЃР»РµРґСѓСЋС‰РµРіРѕ Р°Р№РґРёС€РЅРёРєР°
+  --' Выбор следующего айдишника
   local play_id = -1
 
   local table_size = #ph_snd_themes[theme]
@@ -609,7 +616,7 @@ function get_sound_object(theme, t_type)
     return
   end
 
-  --' РџСЂРѕРІРµСЂСЏРµРј СЃРѕР·РґР°РЅ Р»Рё Сѓ РЅР°СЃ СЃРѕРѕС‚РІРµС‚СЃС‚РІСѓСЋС‰РёР№ СЃР°СѓРЅРґ РѕР±Р¶РµРєС‚ РёР»Рё РµРіРѕ РЅР°РґРѕ СЃРѕР·РґР°С‚СЊ
+  --' Проверяем создан ли у нас соответствующий саунд обжект или его надо создать
   if sound_object_by_theme[theme][play_id] == nil then
     if type(ph_snd_themes[theme][play_id]) == "table" then
       sound_object_by_theme[theme][play_id .. "_r"] = get_safe_sound_object(ph_snd_themes[theme][play_id][1] .. "_r")
@@ -621,7 +628,7 @@ function get_sound_object(theme, t_type)
 
   sound_object_by_theme[theme].last_id = play_id
 
-  --' Р’РѕР·РІСЂР°С‰Р°РµРј СЃР°СѓРЅРґ РѕР±Р¶РµРєС‚
+  --' Возвращаем саунд обжект
   if type(ph_snd_themes[theme][play_id]) == "table" then
     return sound_object_by_theme[theme][play_id .. "_r"], sound_object_by_theme[theme][play_id .. "_l"]
   else
@@ -629,7 +636,7 @@ function get_sound_object(theme, t_type)
   end
 end
 
---' РћР±РµСЂС‚РєР° РІРѕРєСЂСѓРі С„СѓРЅРєС†РёРё, РІРѕР·РІСЂР°С‰Р°СЋС‰РёР№ Р·РІСѓРєРѕРІРѕР№ РѕР±СЉРµРєС‚.
+--' Обертка вокруг функции, возвращающий звуковой объект.
 function get_safe_sound_object(path)
   -- utils.debug("get_safe_sound_object: [%s][%s]", path, sound_object_by_path[path])
 

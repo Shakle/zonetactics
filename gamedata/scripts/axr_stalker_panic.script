@@ -69,6 +69,11 @@ local function lmove_ns(npc, vid, st)
   return vid
 end
 
+-- 44-lua-audit-b: the clsid sets were new tables on every call (from the evaluator); constant data, read only.
+-- Made at the first call (clsid is filled by the class registration), as the old code did on every call.
+local CAUSE_PANIC_NOVICE = nil
+local CAUSE_PANIC_TRAINEE = nil
+
 local function in_gw_squad_combat(npc)
   if not (npc and gw_squad_combat) then
     return false
@@ -96,7 +101,7 @@ local function can_cause_panic(npc, cls)
   local rank = ranks.get_obj_rank_name(npc)
   local cause_panic_clsids
   if (rank == "novice") then
-    cause_panic_clsids = {
+    CAUSE_PANIC_NOVICE = CAUSE_PANIC_NOVICE or {
       [clsid.bloodsucker_s] = true,
       [clsid.pseudodog_s] = true,
       [clsid.burer_s] = true,
@@ -109,8 +114,9 @@ local function can_cause_panic(npc, cls)
       [clsid.psy_dog_s] = true,
       [clsid.psy_dog_phantom_s] = true
     }
+    cause_panic_clsids = CAUSE_PANIC_NOVICE
   elseif (rank == "trainee" or rank == "experienced") then
-    cause_panic_clsids = {
+    CAUSE_PANIC_TRAINEE = CAUSE_PANIC_TRAINEE or {
       [clsid.bloodsucker_s] = true,
       [clsid.burer_s] = true,
       [clsid.chimera_s] = true,
@@ -118,6 +124,7 @@ local function can_cause_panic(npc, cls)
       [clsid.poltergeist_s] = true,
       [clsid.gigant_s] = true
     }
+    cause_panic_clsids = CAUSE_PANIC_TRAINEE
   end
 
   return cause_panic_clsids and cause_panic_clsids[cls] == true

@@ -506,3 +506,8 @@ function is_under_turn_on_campfire(npc)
 
   return mgr:current_action_id() == actid
 end
+
+-- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
+-- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
+function update_scan(npc, st)
+end

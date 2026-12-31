@@ -1,18 +1,33 @@
 ----------------------------------------------------------------------------------------------------------------------
---	РЎС…РµРјР° РїР°С‚СЂСѓР»СЊ. РњСѓР¶РёРєРё РІ РїР°С‚СЂСѓР»Рµ
+--	Схема патруль. Мужики в патруле
 ----------------------------------------------------------------------------------------------------------------------
 
 local key = nil
 local data = nil
 
 --'patrol states
-local patrol_move = 0 -- РїСЂРѕСЃС‚Рѕ РґРІРёР¶РµРЅРёРµ
-local patrol_hide = 1 -- СЂР°РєРѕС…РѕРґ
-local patrol_sprint = 2 -- РѕС‡РµРЅСЊ Р±С‹СЃС‚СЂРѕ Р±РµР¶РёРј
-local patrol_run = 3 -- РїСЂРѕСЃС‚Рѕ РЅРµСЃРµРјСЃСЏ, Р°РєРё Р»РѕСЃРё РІ РєСѓРєСѓСЂСѓР·Сѓ
-local patrol_stop = 4 -- СЃС‚РѕРёРј
+local patrol_move = 0 -- просто движение
+local patrol_hide = 1 -- ракоход
+local patrol_sprint = 2 -- очень быстро бежим
+local patrol_run = 3 -- просто несемся, аки лоси в кукурузу
+local patrol_stop = 4 -- стоим
 
 local patrols = {}
+
+-- W5-5: нативный action_commander плагина gw_npc. Тик натив делает сам (move_mgr,
+-- звук смены шага), set_command зовёт через шов только при смене состояния или формации. Lua сообщает плагину, что
+-- команду надо послать заново (активация схемы, смена формации), и флаг silent - в любом режиме
+local EXPORT_COMMANDER_SETUP = "gw_npc.act_patrol_commander_setup"
+
+local function commander_sync(action, npc)
+  npc = npc or action.object
+  -- Только НПС, которых берёт натив (нативный менеджер состояний): у остальных плагину эти поля не нужны
+  local api = rawget(_G, "plugins")
+  if api == nil or not api.has(EXPORT_COMMANDER_SETUP) or not state_mgr_native.is_native(npc:id()) then
+    return
+  end
+  api.call(EXPORT_COMMANDER_SETUP, npc, action.st.silent == true)
+end
 
 local formations = {}
 formations["line"] = {
@@ -58,9 +73,21 @@ local accel_by_curtype = {
   sneak_run = "assault"
 }
 
+-- W2-7: the native evaluator of gw_npc (gw_npc_patrol_comm) cannot see this module table; every change of
+-- commander_id goes through set_commander, which mirrors st.patrol.patrol_commander for the old and the new
+-- commander - only for an NPC whose current patrol_key is this manager, the one evaluator_patrol_comm asks.
+local function mirror_commander(npc_id, key, value)
+  local st = npc_id ~= -1 and db.storage[npc_id]
+  local pst = st and st.patrol
+  if (pst and pst.patrol_key == key) then
+    pst.patrol_commander = value
+  end
+end
+
 class "PatrolManager"
-function PatrolManager:__init(path_name)
+function PatrolManager:__init(path_name, key)
   self.path_name = path_name
+  self.key = key -- patrols[key] == self
   self.npc_list = {}
   self.current_state = "patrol"
   self.commander_id = -1
@@ -69,14 +96,14 @@ function PatrolManager:__init(path_name)
   self.commander_dir = vector():set(0, 0, 1)
   self.npc_count = 0
 end
---' Р”РѕР±Р°РІР»РµРЅРёРµ РЅРѕРІРѕРіРѕ РїРµСЂСЃРѕРЅР°Р¶Р°
+--' Добавление нового персонажа
 function PatrolManager:add_npc(npc, leader)
   --'validate npc
   if npc == nil or npc:alive() == false or self.npc_list[npc:id()] ~= nil then
     return
   end
 
-  --' РџСЂРѕРІРµСЂРєР° РЅР° С‚Рѕ С‡С‚Рѕ РІ РїР°С‚СЂСѓР»Рµ РЅРµ Р±РѕР»СЊС€Рµ 7 СЃС‚Р°Р»РєРµСЂРѕРІ (РёРЅР°С‡Рµ Р±СѓРґРµС‚ РІС‹Р»РµС‚Р°С‚СЊ РґР°Р»СЊС€Рµ)
+  --' Проверка на то что в патруле не больше 7 сталкеров (иначе будет вылетать дальше)
   if self.npc_count == 7 then
     --printf("[XR_PATROL] attempt to add more then 7 npc. [%s]", npc:name())
     return
@@ -86,16 +113,16 @@ function PatrolManager:add_npc(npc, leader)
   self.npc_list[npc:id()] = {soldier = npc, dir = vector():set(1, 0, 0), dist = 0}
 
   self.npc_count = self.npc_count + 1
-  --' РµСЃР»Рё РјСѓР¶РёРє РїРµСЂРІС‹Р№ РёР»Рё СЃС‡РёС‚Р°РµС‚СЃСЏ Р»РёРґРµСЂРѕРј, С‚Рѕ СѓСЃС‚Р°РЅРѕРІРёРј, РєР°Рє Р»РёРґРµСЂР°
+  --' если мужик первый или считается лидером, то установим, как лидера
   if self.npc_count == 1 or leader == true then
-    self.commander_id = npc:id()
+    self:set_commander(npc:id())
   --printf ("[XR_PATROL] ASSIGNED NPC %s AS PATROL COMMANDER", npc:name ())
   end
 
   --printf ("[XR_PATROL] NPC %s added to patrol manager %s", npc:name (), self.path_name)
   self:reset_positions()
 end
---' РЈРґР°Р»РµРЅРёРµ РїРµСЂСЃРѕРЅР°Р¶Р°
+--' Удаление персонажа
 function PatrolManager:remove_npc(npc)
   if npc == nil then
     return
@@ -108,20 +135,30 @@ function PatrolManager:remove_npc(npc)
   self.npc_count = self.npc_count - 1
 
   if npc:id() == self.commander_id then
-    self.commander_id = -1
+    self:set_commander(-1)
     self:reset_positions()
   end
 end
---' РџРµСЂРµСЃС‡РµС‚ Р·Р°РЅРёРјР°РµРјС‹С… РїРѕР·РёС†РёР№
+-- Sets commander_id and mirrors the flag of the old and the new commander
+function PatrolManager:set_commander(npc_id)
+  local old = self.commander_id
+  if (old == npc_id) then
+    return
+  end
+  self.commander_id = npc_id
+  mirror_commander(old, self.key, false)
+  mirror_commander(npc_id, self.key, true)
+end
+--' Пересчет занимаемых позиций
 function PatrolManager:reset_positions()
   local form_ = formations[self.formation]
   local index = 1
   for key, data in pairs(self.npc_list) do
-    --СѓСЃС‚Р°РЅРѕРІРёРј РєРѕРјР°РЅРґРѕСЂР°, РµСЃР»Рё СЌС‚Рѕ РµС‰Рµ РЅРµ СЃРґРµР»Р°РЅРѕ
+    --установим командора, если это еще не сделано
     if self.commander_id == -1 and index == 1 then
-      self.commander_id = data.soldier:id()
+      self:set_commander(data.soldier:id())
     end
-    -- РїРµСЂРµСЃС‡РёС‚Р°РµРј РїРѕР·РёС†РёРё
+    -- пересчитаем позиции
     if self.commander_id ~= self.npc_list[key].soldier:id() then
       ----printf("key[%s] index[%s]", tostring(key), tostring(index))
       self.npc_list[key].dir = form_[index].dir
@@ -133,7 +170,7 @@ function PatrolManager:reset_positions()
     end
   end
 end
---' РЈСЃС‚Р°РЅРѕРІР»РµРЅРёРµ С„РѕСЂРјР°С†РёРё
+--' Установление формации
 function PatrolManager:set_formation(formation)
   if formation == nil then
     abort("Invalid formation (nil) for PatrolManager[%s]", self.path_name)
@@ -144,50 +181,50 @@ function PatrolManager:set_formation(formation)
   self.formation = formation
   self:reset_positions()
 end
---' РџРѕР»СѓС‡РёС‚СЊ РєРѕРјР°РЅРґРёСЂР° РїР°С‚СЂСѓР»СЏ
+--' Получить командира патруля
 function PatrolManager:get_commander(npc)
   if npc == nil then
     abort("Invalid NPC on call PatrolManager:get_npc_command in PatrolManager[%s]", self.path_name)
   end
 
-  --Р·Р°РєРµС€РёСЂСѓРµРј Р°Р№РґРёС€РЅРёРє РЅРµРїРёСЃСЏ
+  --закешируем айдишник непися
   local npc_id = npc:id()
-  --РїСЂРѕРІРµСЂРєР° РЅРµРїРёСЃСЏ РЅР° РїСЂРёСЃСѓС‚СЃРІРёРµ РІ СЃРїРёСЃРєРµ
+  --проверка непися на присутсвие в списке
   if self.npc_list[npc:id()] == nil then
     abort("NPC with name %s can't present in PatrolManager[%s]", npc:name(), self.path_name)
     return
   end
-  --РїСЂРѕРІРµСЂРєР°, С‡С‚РѕР±С‹ РєРѕРјР°РЅРґРёСЂ РЅРµ РІР·РґСѓРјР°Р» Р·Р°РґР°РІР°С‚СЊ РіР»СѓРїС‹С… РІРѕРїСЂРѕСЃРѕРІ
+  --проверка, чтобы командир не вздумал задавать глупых вопросов
   if npc:id() == self.commander_id then
     abort("Patrol commander called function PatrolManager:get_npc_command in PatrolManager[%s]", self.path_name)
     return
   end
-  --РїРѕР»СѓС‡РёРј РґР°РЅРЅС‹Рµ РєРѕРјР°РЅРґРёСЂР°
+  --получим данные командира
   local commander = self.npc_list[self.commander_id].soldier
   if commander == nil then
     abort("Patrol commander not present in PatrolManager[%s]", self.path_name)
   end
   return commander
 end
---' РџРѕР»СѓС‡РёС‚СЊ РїР°СЂР°РјРµС‚СЂС‹ РґРµР№СЃС‚РІРёСЏ NPC
+--' Получить параметры действия NPC
 function PatrolManager:get_npc_command(npc)
   if npc == nil then
     printf("Invalid NPC on call PatrolManager:get_npc_command in PatrolManager[%s]", self.path_name)
     return
   end
 
-  --'Р·Р°РєРµС€РёСЂСѓРµРј Р°Р№РґРёС€РЅРёРє РЅРµРїРёСЃСЏ
+  --'закешируем айдишник непися
   local npc_id = npc:id()
-  --'РїСЂРѕРІРµСЂРєР° РЅРµРїРёСЃСЏ РЅР° РїСЂРёСЃСѓС‚СЃРІРёРµ РІ СЃРїРёСЃРєРµ
+  --'проверка непися на присутсвие в списке
   if self.npc_list[npc:id()] == nil then
     --printf("NPC with name %s can't present in PatrolManager[%s]", npc:name (), self.path_name)
     return
   end
-  --'РїСЂРѕРІРµСЂРєР°, С‡С‚РѕР±С‹ РєРѕРјР°РЅРґРёСЂ РЅРµ РІР·РґСѓРјР°Р» Р·Р°РґР°РІР°С‚СЊ РіР»СѓРїС‹С… РІРѕРїСЂРѕСЃРѕРІ
+  --'проверка, чтобы командир не вздумал задавать глупых вопросов
   if npc:id() == self.commander_id then
   --printf("Patrol commander called function PatrolManager:get_npc_command in PatrolManager[%s]", self.path_name)
   end
-  --'РїРѕР»СѓС‡РёРј РґР°РЅРЅС‹Рµ РєРѕРјР°РЅРґРёСЂР°
+  --'получим данные командира
   if self.commander_id == -1 or self.npc_list[self.commander_id] == nil then
     return
   end
@@ -197,21 +234,21 @@ function PatrolManager:get_npc_command(npc)
 
   local pos = vector():set(0, 0, 0)
   local vertex_id = commander:location_on_path(5, pos)
-  --' Р•СЃР»Рё РєРѕРјР°РЅРґРёСЂ СЃР°Рј РµС‰Рµ РЅРµ РґРѕС€РµР» РґРѕ РїСѓС‚Рё (СЂР°СЃСЃС‚РѕСЏРЅРёРµ РґРѕ РІРµСЂС‚РµРєСЃР° Р±РѕР»СЊС€Рµ С‡РµРј 5 РјРµС‚СЂРѕРІ)
-  --' С‚Рѕ Р·Р° РѕСЃРЅРѕРІРЅСѓСЋ С‚РѕС‡РєСѓ Р±РµСЂРµРј РІРµСЂС‚РµРєСЃ РєРѕРјР°РЅРґРёСЂР°
+  --' Если командир сам еще не дошел до пути (расстояние до вертекса больше чем 5 метров)
+  --' то за основную точку берем вертекс командира
   if utils.level_vertex_position(vertex_id):distance_to(self.npc_list[npc_id].soldier:position()) > 5 then
     vertex_id = commander:level_vertex_id()
   end
 
-  --'СѓР±РµСЂРµРј РІР»РёСЏРЅРёРµ РІРµСЂС‚РёРєР°Р»СЊРЅРѕР№ СЃРѕСЃС‚Р°РІР»СЏСЋС‰РµР№
+  --'уберем влияние вертикальной составляющей
   dir.y = 0
   dir:normalize()
-  --'РїРѕР»СѓС‡РёРј РґР°РЅРЅС‹Рµ СЃР°Р»Р°РіРё
+  --'получим данные салаги
   local dir_s = self.npc_list[npc_id].dir
   local dist_s = self.npc_list[npc_id].dist
 
-  --'СЂР°СЃС‡РµС‚ РїРѕР·РёС†РёРё РґР»СЏ СЃР°Р»Р°РіРё
-  --'СЃРЅР°С‡Р°Р»Р° РїРѕР»СѓС‡РёРј РЅР°РїСЂР°РІР»РµРЅРёРµ
+  --'расчет позиции для салаги
+  --'сначала получим направление
   local angle = yaw_degree(dir_s, vector():set(0, 0, 1))
   local vvv = vector_cross(dir_s, vector():set(0, 0, 1))
   if vvv.y < 0 then
@@ -220,17 +257,17 @@ function PatrolManager:get_npc_command(npc)
   dir_s = vector_rotate_y(dir, angle)
 
   local d = 2
-  --'С‚РµРїРµСЂСЊ Р°Рё РЅРѕРґСѓ РѕС‚РЅРѕСЃРёС‚РµР»СЊРЅРѕ РєРѕРјР°РЅРґРѕСЂР° РѕСЂРґРµРЅР° СЂС‹С†Р°СЂРµР№ С…СЂР°РјР°
+  --'теперь аи ноду относительно командора ордена рыцарей храма
   local vertex = level.vertex_in_direction(level.vertex_in_direction(vertex_id, dir_s, dist_s), dir, d)
   self.npc_list[npc_id].vertex_id = vertex
 
-  --' РїСЂРѕРІРµСЂРёРј, Р° РЅРµ РёРјРµРµС‚ Р»Рё СЃРјС‹СЃР»Р° РЅРµРїРёСЃСЋ СЃРєРѕСЂСЂРµРєС‚РёСЂРѕРІР°С‚СЊ СЃРІРѕСЋ РїРѕР·РёС†РёСЋ
+  --' проверим, а не имеет ли смысла неписю скорректировать свою позицию
   --local distance = utils.level_vertex_position(vertex):distance_to(self.npc_list[npc_id].soldier:position())
-  -- РЅСѓР¶РЅРѕ СЃС‡РёС‚Р°С‚СЊ РѕС‚СЃС‚Р°РІР°РЅРёРµ РѕС‚ РєРѕРјР°РЅРґРёСЂР°, Р° РЅРµ РѕС‚ СЂР°СЃС‡РµС‚РЅРѕР№ С‚РѕС‡РєРё.
+  -- нужно считать отставание от командира, а не от расчетной точки.
   local distance = commander:position():distance_to(self.npc_list[npc_id].soldier:position())
   if distance > dist_s + 2 then
-    --' РРіСЂРѕРє СЃРёР»СЊРЅРѕ РѕС‚СЃС‚Р°Р». РќРµРѕР±С…РѕРґРёРјРѕ РёР·РјРµРЅРёС‚СЊ С‚РёРї РїРµСЂРµРјРµС‰РµРЅРёСЏ.
-    --' РўРёРї РїРµСЂРµРјРµС‰РµРЅРёСЏ Р·Р°РґР°РµРј РІ Р·Р°РІРёСЃРёРјРѕСЃС‚Рё РѕС‚ Р±Р°Р·РѕРІРѕРіРѕ С‚РёРїР°.
+    --' Игрок сильно отстал. Необходимо изменить тип перемещения.
+    --' Тип перемещения задаем в зависимости от базового типа.
     local new_state = accel_by_curtype[self.current_state]
     if new_state ~= nil then
       return vertex, dir, new_state
@@ -239,7 +276,7 @@ function PatrolManager:get_npc_command(npc)
 
   return vertex, dir, self.current_state
 end
---' РЈСЃС‚Р°РЅРѕРІРёС‚СЊ РґРµР№СЃС‚РІРёРµ РќРџРЎ
+--' Установить действие НПС
 function PatrolManager:set_command(npc, command, formation)
   if npc == nil or npc:alive() == false then
     self:remove_npc(npc)
@@ -247,6 +284,11 @@ function PatrolManager:set_command(npc, command, formation)
   end
   if npc:id() ~= self.commander_id then
     return --abort ("NPC %s is not commander in PatrolManager[%s]", npc:name (), self.path_name)
+  end
+  -- W5-1: action_commander calls this on every tick; with the same command and formation there is nothing to change
+  -- (commander_lid / commander_dir below are read by nobody, update() is empty)
+  if self.current_state == command and self.formation == formation then
+    return
   end
   self.current_state = command
   if self.formation ~= formation then
@@ -257,11 +299,11 @@ function PatrolManager:set_command(npc, command, formation)
   self.commander_dir = npc:direction()
   self:update()
 end
---' РЇРІР»СЏРµС‚СЃСЏ Р»Рё СѓРєР°Р·Р°РЅРЅС‹Р№ РќРџРЎ РєРѕРјР°РЅРґРёСЂРѕРј.
+--' Является ли указанный НПС командиром.
 function PatrolManager:is_commander(npc_id)
   return npc_id == self.commander_id
 end
---' РќР°С…РѕРґРёС‚СЃСЏ Р»Рё РєРѕРјР°РЅРґРёСЂ РїР°С‚СЂСѓР»СЏ РІ СЃС…РµРјРµ XR_MEET
+--' Находится ли командир патруля в схеме XR_MEET
 function PatrolManager:is_commander_in_meet()
   if self.commander_id == -1 then
     return false
@@ -272,7 +314,7 @@ function PatrolManager:is_commander_in_meet()
   end
   return false
 end
---' РђРїРґРµР№С‚
+--' Апдейт
 function PatrolManager:update()
   if tm_enabled == true then
     self.tm:update()
@@ -314,7 +356,7 @@ local function patrol_combat_alert(npc, tg)
   return sector, urgent, on_lad
 end
 
--- 2026-11-24: Р·Р°С‰РёС‚Р° РѕС‚ Р±РµРіР°/С…РѕРґСЊР±С‹ РЅР° РјРµСЃС‚Рµ РІ РїР°С‚СЂСѓР»Рµ (РЅР°РїСЂРёРјРµСЂ РїСЂРё РІСЃС‚СЂРµС‡Рµ РЅР° СѓР·РєРѕР№ Р»РµСЃС‚РЅРёС†Рµ РїРѕСЃР»Рµ Р±РѕСЏ)
+-- 2026-11-24: защита от бега/ходьбы на месте в патруле (например при встрече на узкой лестнице после боя)
 local function patrol_move_stalled(npc, st, tg, urgent)
   if not npc or type(npc.position) ~= "function" then return false end
   local mm = db and db.storage and db.storage[npc:id()] and db.storage[npc:id()].move_mgr
@@ -349,6 +391,9 @@ local function patrol_move_stalled(npc, st, tg, urgent)
   return false
 end
 
+--'-------------------------------------------------------------------------------------------------------------------
+--' Actions
+--'--------------------------------------------------------------------------------------------------------------------
 class "action_commander"(action_base)
 function action_commander:__init(npc, action_name, storage)
   super(nil, action_name)
@@ -356,6 +401,8 @@ function action_commander:__init(npc, action_name, storage)
   self.move_mgr = db.storage[npc:id()].move_mgr
   self.was_reset = false
   self.cur_state = "patrol"
+  -- W5-5: швы натива находят здесь Lua-экшен командира (хранилище схемы общее с солдатом)
+  storage.__commander_action = self
 end
 function action_commander:initialize()
   action_base.initialize(self)
@@ -388,6 +435,7 @@ function action_commander:activate_scheme()
   end
 
   patrols[self.st.patrol_key]:set_command(self.object, self.cur_state, self.st.formation)
+  commander_sync(self)
 end
 function action_commander:execute()
   action_base.execute(self)
@@ -479,6 +527,7 @@ function action_commander:formation_callback(mode, number, index)
     self.st.formation = "back"
   end
   --printf("FORMATION CALLBACK. %s", self.st.formation)
+  commander_sync(self)
 end
 
 class "action_patrol"(action_base)
@@ -493,6 +542,9 @@ function action_patrol:__init(npc, action_name, storage)
   self.on_point = false
   self.was_reset = false
   self.time_to_update = time_global() + 1000
+  -- W5-3: нативный экшен солдата (gw_npc_act_patrol_soldier) читает отсюда time_to_update; хранилище схемы общее с
+  -- командиром, поэтому поле отдельное
+  storage.__soldier_action = self
 end
 function action_patrol:initialize()
   action_base.initialize(self)
@@ -566,8 +618,8 @@ function action_patrol:execute()
   self.time_to_update = tg + 1000
 
   self.l_vid, self.dir, self.cur_state = patrols[self.st.patrol_key]:get_npc_command(self.object)
-  -- get_npc_command РјРѕР¶РµС‚ РІРµСЂРЅСѓС‚СЊ nil (РЅРµС‚ РєРѕРјР°РЅРґРёСЂР° / NPC РЅРµ РІ СЃРїРёСЃРєРµ) вЂ”
-  -- РґР°Р»СЊС€Рµ npc:accessible(nil) СѓРїР°РґС‘С‚ РЅР° luabind-РїРµСЂРµРіСЂСѓР·РєРµ, РїСЂРѕРїСѓСЃРєР°РµРј С‚РёРє
+  -- get_npc_command может вернуть nil (нет командира / NPC не в списке) —
+  -- дальше npc:accessible(nil) упадёт на luabind-перегрузке, пропускаем тик
   if not self.l_vid then
     return
   end
@@ -600,7 +652,7 @@ function action_patrol:execute()
   end
   self.object:set_path_type(game_object.level_path)
 
-  --'РїРµСЂРµРјРµС‰Р°РµРјСЃСЏ РїРѕ РїСѓС‚Рё
+  --'перемещаемся по пути
   local mv_state = self.cur_state
   if urgent then
     if slow_patrol_states[mv_state] then
@@ -631,6 +683,140 @@ function action_patrol:net_destroy(npc)
 end
 
 --'--------------------------------------------------------------------------------------------------------------------
+--' Вызовы из натива (gw_npc, ActPatrolSoldier): строй живёт в PatrolManager, геометрию считает натив
+--'--------------------------------------------------------------------------------------------------------------------
+
+-- Слот солдата одной строкой: "<time_to_update> <id командира> <dir.x> <dir.y> <dir.z> <dist> <состояние>";
+-- без команды (как nil из get_npc_command) - "<time_to_update> -1". nil - у НПС нет патруля или объекта экшена.
+-- Только чтение: в отличие от get_npc_command, npc_list[id].vertex_id не пишется (его никто не читает)
+function native_soldier_slot(npc)
+  local npc_id = npc:id()
+  local entry = db.storage[npc_id]
+  local st = entry and entry.patrol
+  local manager = st and patrols[st.patrol_key]
+  local action = st and st.__soldier_action
+  if not (manager and action) then
+    return nil
+  end
+  local data = manager.npc_list[npc_id]
+  local commander_id = manager.commander_id
+  if data == nil or commander_id == -1 or manager.npc_list[commander_id] == nil then
+    return string.format("%d -1", action.time_to_update)
+  end
+  return string.format(
+    "%d %d %.9g %.9g %.9g %.17g %s",
+    action.time_to_update,
+    commander_id,
+    data.dir.x,
+    data.dir.y,
+    data.dir.z,
+    data.dist,
+    manager.current_state
+  )
+end
+
+-- action_patrol:finalize для живого НПС: move_mgr остаётся в Lua
+function native_soldier_finalize(npc)
+  local entry = db.storage[npc:id()]
+  local move_mgr = entry and entry.move_mgr
+  if move_mgr then
+    move_mgr:finalize()
+  end
+end
+
+-- W5-5: швы нативного командира (gw_npc, ActPatrolCommander)
+local function commander_action(npc)
+  local entry = db.storage[npc:id()]
+  local st = entry and entry.patrol
+  return st and st.__commander_action
+end
+
+-- initialize натива: activate_scheme (move_mgr:reset с formation_callback, set_command, флаг для плагина);
+-- ответ - old_state Lua-экшена (история звука шага; натив пишет его обратно в native_commander_command)
+function native_commander_activate(npc)
+  local action = commander_action(npc)
+  if action then
+    action:activate_scheme()
+    return action.old_state
+  end
+end
+
+-- set_command командира с текущей формацией схемы (натив зовёт при смене состояния или после флага); заодно
+-- old_state Lua-экшена - состояние, которое натив запомнил: Lua-тик после смены режима продолжит с ним
+function native_commander_command(npc, state)
+  local action = commander_action(npc)
+  if not action then
+    return
+  end
+  action.old_state = state
+  local manager = patrols[action.st.patrol_key]
+  if manager then
+    manager:set_command(npc, state, action.st.formation)
+  end
+end
+
+-- move_mgr:update() командира с Lua-move_mgr
+function native_commander_move_update(npc)
+  local action = commander_action(npc)
+  if action then
+    action.move_mgr:update()
+  end
+end
+
+-- action_commander:finalize без action_base
+function native_commander_finalize(npc)
+  local action = commander_action(npc)
+  if action and npc:alive() == true then
+    patrols[action.st.patrol_key]:set_command(npc, "guard", action.st.formation)
+    action.move_mgr:finalize()
+  end
+end
+
+-- Диагностика (debug-меню, DEV_DEBUG: execute xr_patrol.debug_dump()): каждый PatrolManager - ключ, командир,
+-- состав (имя, команда-ли, имя Lua-экшена солдата) и текущая команда
+function debug_dump()
+  local count = 0
+  for key, manager in pairs(patrols) do
+    count = count + 1
+    local members = {}
+    for id, data in pairs(manager.npc_list) do
+      local npc = data.soldier
+      local st = db.storage[id] and db.storage[id].patrol
+      local soldier = st and st.__soldier_action
+      members[#members + 1] =
+        string.format(
+        "%s(%d%s%s)",
+        npc and npc:name() or "?",
+        id,
+        id == manager.commander_id and ",commander" or "",
+        soldier and "" or ",no soldier action"
+      )
+    end
+    -- utils.debug (printf из _g.script) понимает и %d, но здесь все значения подставляются через %s
+    utils.debug(
+      "xr_patrol: [%s] commander %s, %s NPC(s), state %s, formation %s: %s",
+      key,
+      tostring(manager.commander_id),
+      tostring(manager.npc_count),
+      tostring(manager.current_state),
+      tostring(manager.formation),
+      table.concat(members, " ")
+    )
+  end
+  utils.debug("xr_patrol: %s patrol manager(s)", tostring(count))
+end
+
+-- Сверка: "<current_state менеджера> <formation менеджера> <old_state экшена или ~>"
+function native_commander_verify(npc)
+  local action = commander_action(npc)
+  local manager = action and patrols[action.st.patrol_key]
+  if not manager then
+    return nil
+  end
+  return string.format("%s %s %s", tostring(manager.current_state), tostring(manager.formation), action.old_state or "~")
+end
+
+--'--------------------------------------------------------------------------------------------------------------------
 --' Patrol binder
 --'--------------------------------------------------------------------------------------------------------------------
 function add_to_binder(object, ini, scheme, section, storage)
@@ -653,7 +839,9 @@ function add_to_binder(object, ini, scheme, section, storage)
 
   -- Actions
   -- create action for patrol commander
-  local action = this.action_commander(object, "action_commander", storage)
+  -- Командир у НПС с нативным менеджером состояний - action_commander_shim: его берёт натив (W5-5)
+  local commander_name = state_mgr_native.is_native(object:id()) and "action_commander_shim" or "action_commander"
+  local action = this.action_commander(object, commander_name, storage)
   action:add_precondition(world_property(stalker_ids.property_alive, true))
   action:add_precondition(world_property(stalker_ids.property_danger, false))
   --action:add_precondition		(world_property(xr_danger.evaid,false))
@@ -667,7 +855,9 @@ function add_to_binder(object, ini, scheme, section, storage)
   manager:add_action(operators["action_commander"], action)
   xr_logic.subscribe_action_for_events(object, storage, action)
 
-  action = this.action_patrol(object, "action_patrol", storage)
+  -- Солдат у НПС с нативным менеджером состояний - action_patrol_shim: его берёт нативный экшен плагина (W5-3)
+  local soldier_name = state_mgr_native.is_native(object:id()) and "action_patrol_shim" or "action_patrol"
+  action = this.action_patrol(object, soldier_name, storage)
   action:add_precondition(world_property(stalker_ids.property_alive, true))
   action:add_precondition(world_property(stalker_ids.property_danger, false))
   action:add_precondition(world_property(stalker_ids.property_enemy, false))
@@ -684,7 +874,7 @@ function add_to_binder(object, ini, scheme, section, storage)
   action:add_precondition(world_property(properties["patrol_end"], true))
 end
 
--- РІРєР»СЋС‡РµРЅРёРµ РїР°С‚СЂСѓР»СЏ
+-- включение патруля
 function set_scheme(npc, ini, scheme, section, gulag_name)
   --printf ("XR_PATROL CALLED 'set_scheme' FOR NPC %s", npc:name ())
   local st = xr_logic.assign_storage_and_bind(npc, ini, scheme, section)
@@ -723,8 +913,8 @@ function set_scheme(npc, ini, scheme, section, gulag_name)
   st.suggested_state.moving = ini:r_string_ex(section, "def_state_moving1")
   st.suggested_state.moving = ini:r_string_ex(section, "def_state_moving") or st.suggested_state.moving
 
-  st.path_walk_info = nil --'Р‘СѓРґСѓС‚ РёРЅРёС†РёР°Р»РёР·РёСЂРѕРІР°РЅС‹ РІ reset(), СЃРµР№С‡Р°СЃ РїСѓС‚Рё РјРѕРіСѓС‚ Р±С‹С‚СЊ РµС‰Рµ
-  st.path_look_info = nil --'РЅРµ Р·Р°РіСЂСѓР¶РµРЅС‹.
+  st.path_walk_info = nil --'Будут инициализированы в reset(), сейчас пути могут быть еще
+  st.path_look_info = nil --'не загружены.
 
   st.commander = ini:r_bool_ex(section, "commander", false)
 
@@ -736,7 +926,9 @@ function set_scheme(npc, ini, scheme, section, gulag_name)
   end
 
   if patrols[st.patrol_key] == nil then
-    patrols[st.patrol_key] = PatrolManager(st.path_name)
+    patrols[st.patrol_key] = PatrolManager(st.path_name, st.patrol_key)
   end
   patrols[st.patrol_key]:add_npc(npc, st.commander)
+  -- the mirror of evaluator_patrol_comm: also when add_npc refused the NPC (already listed, dead, 7 in the patrol)
+  st.patrol_commander = patrols[st.patrol_key]:is_commander(npc:id())
 end

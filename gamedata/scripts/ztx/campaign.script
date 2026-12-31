@@ -1,0 +1,180 @@
+-- Extra ALife policies, and assault policies for the squad combat of GW. The full squad combat has its own.
+return function(ctx, flags, ini, listen, hook)
+  local eliminated, orders, due = {}, {}, {}
+  local function opt(k, d) return ini:r_float_ex("settings",k) or d end
+  local ratio = opt("crush_ratio",2)
+  local turns = ini:r_bool_ex("settings","battle_turns",false)
+  local gather = ini:r_bool_ex("settings","assault_gather",true)
+  local function clear(id)
+    if orders[id] then data_bus.erase("gw_zone_tactics/movers/"..id) end
+    orders[id], due[id] = nil,nil
+  end
+  local function reset()
+    for id in pairs(orders) do clear(id) end
+    due, eliminated = {}, {}
+  end
+  if flags.zombied then
+    hook("sim_combat_manager.notify_offline_npc_death",function(next_fn,victim,loser,winner)
+      if victim and winner and loser and not winner.online and not loser.online and winner.player_id=="zombied" then
+        ctx.gw_zombied.on_offline_kill(winner,loser,victim)
+      end
+      return next_fn(victim,loser,winner)
+    end)
+  end
+  if not flags.strategy then return reset end
+
+  -- The native registry follows player_id, but the Lua order table is keyed by community.
+  local function move_order(id,old,new)
+    local registry=sim_tables.registered_squads
+    local from=registry and registry[old]
+    if not new or old==new or not from or not from[id] then return end
+    registry[new]=registry[new] or {}
+    registry[new][id]=registry[new][id] or from[id]
+    from[id]=nil
+    clear(id)
+  end
+  listen("squad_on_community_changed",function(id,old,new)
+    move_order(id,squad_community_by_behaviour[old],squad_community_by_behaviour[new])
+  end)
+  listen("actor_on_first_update",function()
+    for old in pairs(eliminated) do
+      for id in pairs(sim_tables.registered_squads[old] or {}) do
+        local squad=alife_object(id)
+        if IsSquad(squad) then move_order(id,old,squad:get_squad_community()) end
+      end
+    end
+  end)
+
+  local function transfer(old,new)
+    if not old or old=="none" or old==new or eliminated[old] then return end
+    if new and (type(new)~="string" or new=="none" or new=="") then return end
+    eliminated[old] = new or "none"
+    for _,id in ipairs(sim_smart.get_owned_smarts(old)) do
+      local smart = alife_object(id)
+      if IsSmart(smart) and smart.owning_faction==old then
+        local rows = sim_garrison_pack.get_meta_entries(id)
+        for i=#rows,1,-1 do
+          if rows[i].faction==old then
+            if new then rows[i].faction=new
+            else sim_garrison_pack.remove_meta_entry(smart,i,true) end
+          end
+        end
+        sim_garrison_pack.push_smart_meta_of(id)
+        if new then sim_smart.set_owner(smart,new) else sim_smart.reset_owner(smart) end
+      end
+    end
+  end
+  local recipient
+  hook("sim_factions.get_rand_live_faction",function(next_fn,...)
+    local result = next_fn(...)
+    if recipient then recipient.owner=result end
+    return result
+  end)
+  for _,kind in ipairs({"hegemony","disbandment","psydecay","dominoes"}) do
+    local event = kind
+    hook("gm_faction_leaders_events_after_dead."..event,function(next_fn,n,who,old)
+      local new
+      if event=="hegemony" then
+        local id=who and (type(who.id)=="function" and who:id() or who.id)
+        if not id or not n or id==(type(n.id)=="function" and n:id() or n.id) then return next_fn(n,who,old) end
+        if id==0 then new=utils.actor_base_faction()
+        elseif type(who.character_community)=="function" then new=who:character_community()
+        elseif type(who.community)=="function" then new=who:community() end
+      elseif event=="psydecay" then new="zombied"
+      elseif event=="disbandment" then recipient={} end
+      next_fn(n,who,old)
+      if event=="disbandment" then new=recipient.owner recipient=nil end
+      if new or event=="dominoes" then transfer(old,new) end
+    end)
+  end
+  hook("sim_squad.create_squad",function(next_fn,smart,faction,target,section,...)
+    if eliminated[faction] then return end
+    local squad=next_fn(smart,faction,target,section,...)
+    -- Packed squads retain their original section after a faction transfer.
+    if section and squad and IsSquad(squad) then
+      local old=squad:get_squad_community()
+      local seen={}
+      local owner=old
+      while eliminated[owner] and not seen[owner] do
+        seen[owner]=true
+        owner=eliminated[owner]
+      end
+      if owner~=old and owner==faction and owner~="none" then
+        squad:set_squad_community(owner)
+        sim_offline_control.calculate_squad_power(squad)
+      end
+    end
+    return squad
+  end)
+  listen("save_state",function(data) data.ztx_eliminated=eliminated end)
+  listen("load_state",function(data)
+    reset()
+    eliminated=data.ztx_eliminated or {}
+    data.ztx_eliminated=nil
+  end)
+  listen("squad_on_remove",function(s) if s then clear(s.id) end end)
+  listen("actor_on_net_destroy",reset)
+
+  local function update(s)
+    if not s then return end
+    local id,t=s.id,time_global()
+    if s.__gw_released or not s.online or s.current_action~=0 then
+      if orders[id] then clear(id) end
+      return
+    end
+    if due[id] and t<due[id] then return end
+    due[id]=t+1500
+    if ctx.protected_order(s) or ctx.gw_squad_hunt.active(id) or get_object_story_id(id) then
+      if orders[id] then clear(id) end
+      return
+    end
+    local tid=s.assigned_target_id
+    local target=tid and tid<65535 and alife_object(tid)
+    local team=s:get_squad_community()
+    if not IsSmart(target) or not target.owning_faction or target.owning_faction=="none"
+      or not game_relations.is_factions_enemies(team,target.owning_faction) then clear(id) return end
+    local d=s.position:distance_to_sqr(target.position)
+    if d>110*110 then clear(id) return end
+    local op=orders[id]
+    if not op or op.target~=target.id then
+      if op then clear(id) end
+      op={target=target.id,start=t}
+      orders[id]=op
+    end
+    local total,near=0,0
+    for m in s:squad_members() do
+      local st=db.storage[m.id]
+      local npc=st and st.object
+      if npc and npc:alive() and not IsWounded(npc) then
+        local dist=npc:position():distance_to_sqr(s.position)
+        if dist<=200*200 then total=total+1 end
+        if dist<=15*15 then near=near+1 end
+      end
+    end
+    local cap
+    if gather and not op.attack and d>45*45 and near<total and t-op.start<45000 then
+      cap=0
+      if flags.reports then ctx.gw_squad_reports.gather(s,target,s.position,total-near,"hold") end
+    else
+      if not op.attack and flags.reports then ctx.gw_squad_reports.attack(s,target,near<total) end
+      op.attack=true
+      local enemies=0
+      local board=SIMBOARD.smarts[target.id]
+      for other in pairs(board and board.squads or {}) do
+        local enemy=alife_object(other)
+        if IsSquad(enemy) and enemy.online and game_relations.is_factions_enemies(team,enemy:get_squad_community()) then
+          enemies=enemies+enemy:npc_count()
+        end
+      end
+      if ratio>0 and enemies>0 and near>=2 and near>=ratio*enemies and d<=85*85 then cap=67
+      elseif turns and math.floor((t-op.start)/6000)%2==1 then cap=0 end
+    end
+    local key="gw_zone_tactics/movers/"..id
+    if cap~=op.cap then
+      if cap then data_bus.set(key,cap) else data_bus.erase(key) end
+      op.cap=cap
+    end
+  end
+  if not ctx.full_combat then listen("squad_on_update",update) end
+  return reset
+end

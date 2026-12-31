@@ -63,9 +63,9 @@ function eat_medkit:__init(object, storage)
 end
 
 function eat_medkit:update(npc)
-  -- Р›РµР¶Р°С‰РµРіРѕ Р»РµС‡РёС‚ xr_wounded: С‚РѕРІР°СЂРёС‰/РёРіСЂРѕРє РёР»Рё РµРіРѕ СЃРѕР±СЃС‚РІРµРЅРЅС‹Р№ С‚Р°Р№РјРµСЂ 90 СЃ.
-  -- РћР±С‹С‡РЅР°СЏ Р°РїС‚РµС‡РєР° (0,7-1,5 СЃ) РЅРµ РґРѕР»Р¶РЅР° РЅРµРјРµРґР»РµРЅРЅРѕ РїРѕРґРЅРёРјР°С‚СЊ РµРіРѕ, РІ С‚РѕРј С‡РёСЃР»Рµ РµСЃР»Рё С‚Р°Р№РјРµСЂ
-  -- РЅР°С‡Р°Р»СЃСЏ РµС‰С‘ РґРѕ СЂР°РЅРµРЅРёСЏ, Р° wound_manager РїРѕРєР° РЅРµ СѓСЃРїРµР» РѕР±РЅРѕРІРёС‚СЊСЃСЏ РїРѕСЃР»Рµ РїРѕРїР°РґР°РЅРёСЏ.
+  -- Лежащего лечит xr_wounded: товарищ/игрок или его собственный таймер 90 с.
+  -- Обычная аптечка (0,7-1,5 с) не должна немедленно поднимать его, в том числе если таймер
+  -- начался ещё до ранения, а wound_manager пока не успел обновиться после попадания.
   if npc:critically_wounded() or IsWounded(npc) or npc.health * 100 <= gw_squad_combat.wounded_health() then
     self.stage, self.item, self.timer, self.hit_delayed, self.combat_delayed = 0, nil, nil, nil, nil
     return
@@ -75,7 +75,8 @@ function eat_medkit:update(npc)
   local new_bandages = eating.bandages
 
   if (stage == 0) then
-    local enemy = npc:best_enemy()
+    -- 48-engine-lua-userdata: only the presence of the enemy is used below
+    local enemy = npc:has_best_enemy()
     local in_combat = enemy ~= nil or (gw_squad_combat and type(gw_squad_combat.fighting_now) == "function" and
       gw_squad_combat.fighting_now(npc))
     if (eating.oc and not eating.ic and in_combat) or (eating.ic and not eating.oc and not in_combat) then

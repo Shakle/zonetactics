@@ -1,11 +1,11 @@
 ----------------------------------------------------------------------------------------------------------------------
---	Р‘РёР±Р»РёРѕС‚РµРєР° СЃРѕСЃС‚РѕСЏРЅРёР№ С‚РµР»Р°
---	Р°РІС‚РѕСЂ: Р”РёРґРµРЅРєРѕ Р СѓСЃР»Р°РЅ (Stohe)
+--	Библиотека состояний тела
+--	автор: Диденко Руслан (Stohe)
 --	TODO:
 ----------------------------------------------------------------------------------------------------------------------
 
 states = {
-  -- Р”РµС„РѕР»С‚РѕРІС‹Р№
+  -- Дефолтовый
   idle = {
     weapon = nil,
     movement = nil,
@@ -76,7 +76,7 @@ states = {
     animstate = "stand",
     animation = "idle"
   },
-  -- РҐРѕРґСЏС‡РёРµ СЃРѕСЃС‚РѕСЏРЅРёСЏ
+  -- Ходячие состояния
   walk = {
     weapon = "strapped",
     movement = move.walk,
@@ -224,7 +224,7 @@ states = {
     animstate = nil,
     animation = nil
   },
-  -- РЎС‚РѕСЏС‡РёРµ СЃРѕСЃС‚РѕСЏРЅРёСЏ
+  -- Стоячие состояния
   wait = {
     weapon = "strapped",
     movement = move.stand,
@@ -487,7 +487,7 @@ states = {
     animstate = nil,
     animation = "hide"
   },
-  -- РЎРёРґСЏС‡РёРµ СЃРѕСЃС‚РѕСЏРЅРёСЏ
+  -- Сидячие состояния
   sit = {
     weapon = "strapped",
     movement = move.stand,
@@ -928,7 +928,7 @@ states = {
     animstate = nil,
     animation = "hands_up"
   },
-  -- Р Р°РЅРµРЅС‹Р№
+  -- Раненый
   wounded = {
     weapon = "none",
     movement = move.stand,
@@ -983,6 +983,17 @@ states = {
     animstate = nil,
     animation = "wounded_zombie_rise"
   },
+  gw_dead_settle = {
+    weapon = "unstrapped", movement = move.stand, mental = anim.free, bodystate = move.standing
+  },
+  gw_dead_pray = {
+    weapon = "none", movement = move.stand, mental = anim.free,
+    bodystate = move.standing, animation = "gw_dead_pray"
+  },
+  gw_dead_sit = {
+    weapon = "strapped", movement = move.stand, mental = anim.free,
+    bodystate = move.standing, animstate = "gw_dead_sit"
+  },
   trans_0 = {
     weapon = "strapped",
     movement = move.stand,
@@ -1015,7 +1026,7 @@ states = {
     animstate = nil,
     animation = "talk_default"
   },
-  -- РџСЃРё СЂР°РЅРµРЅС‹Р№
+  -- Пси раненый
   psy_pain = {
     weapon = "none",
     movement = move.stand,
@@ -1034,7 +1045,7 @@ states = {
   },
   psy_shoot = {
     weapon = "fire",
-    weapon_slot = 1,
+    weapon_slot = 2, -- the pistol (CoP numbering: 1 is the knife)
     movement = move.stand,
     mental = anim.free,
     bodystate = move.standing,

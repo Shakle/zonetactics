@@ -324,7 +324,7 @@ local function get_defense_leash(npc)
   return home.position, leash_sqr
 end
 
--- Р‘РѕР№ С‚РѕРІР°СЂРёС‰РµР№ РІР°Р¶РЅРµРµ С‚СЂРѕС„РµРµРІ, РґР°Р¶Рµ РµСЃР»Рё Р»РёС‡РЅС‹Р№ best_enemy РµС‰С‘ РЅРµ РїРѕСЏРІРёР»СЃСЏ.
+-- Бой товарищей важнее трофеев, даже если личный best_enemy ещё не появился.
 local function combat_blocks_loot(npc)
   if not gw_squad_combat then
     return false
@@ -790,7 +790,7 @@ function action_search_corpse:execute()
       if dx * dx + dy * dy + dz * dz >= 0.25 then
         self.a.__move_x, self.a.__move_y, self.a.__move_z, self.a.__move_since = npc_pos.x, npc_pos.y, npc_pos.z, tg
       elseif tg - self.a.__move_since >= 3000 then
-        -- Р•СЃР»Рё РїСѓС‚СЊ Рє С‚СЂСѓРїСѓ Р·Р°Р±Р»РѕРєРёСЂРѕРІР°РЅ >3 СЃ, РїСЂРµСЂС‹РІР°РµРј РѕР±С‹СЃРє Рё РЅРµ Р±РµР¶РёРј РЅР° РјРµСЃС‚Рµ
+        -- Если путь к трупу заблокирован >3 с, прерываем обыск и не бежим на месте
         self.a.__unreachable = self.a.__unreachable or {}
         if self.a.selected_corpse_id then
           self.a.__unreachable[self.a.selected_corpse_id] = tg + 30000
@@ -944,4 +944,9 @@ function is_under_corpse_detection(npc)
 
   local current_action_id = mgr:current_action_id()
   return current_action_id == xr_actions_id.corpse_exist
+end
+
+-- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
+-- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
+function update_scan(npc, st)
 end

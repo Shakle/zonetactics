@@ -448,3 +448,8 @@ function add_post_combat_idle(npc)
   new_action:add_effect(world_property(stalker_ids.property_enemy, false))
   combat_action_planner:add_action(stalker_ids.action_post_combat_wait, new_action)
 end
+
+-- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
+-- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
+function update_combat_enemy(npc, st)
+end

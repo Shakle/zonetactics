@@ -1,0 +1,127 @@
+-- Accidental hits of the player are forgiven in a fight. The native module gw_npc does the same, but it also moves the
+-- fighters, so it does not work together with the combat of Zone Tactics. The numbers are read from its config.
+-- Not here: the witnesses and the bonus for help. The grievance is not saved.
+return function(context)
+  local M = setmetatable({}, {__index=context})
+  setfenv(1, M)
+
+  local ini = ini_file("plugins\\gw_npc\\relation_guard.ltx")
+  local function num(key, default)
+    return ini:section_exist("relation_guard") and ini:r_float_ex("relation_guard", key) or default
+  end
+  local RADIUS_SQR = num("combat_radius", 50)^2
+  local ACTOR_MS = num("actor_combat_window", 15)*1000
+  local EPISODE_MS = num("episode_window", 1.5)*1000
+  local IN_COMBAT, ACTOR_IN_COMBAT = num("attack_in_combat", .15), num("attack_actor_in_combat", .5)
+  local EXPLOSION = num("attack_explosion", .5)
+  local SMALL, SMALL_MIN = num("attack_small_damage", .1), num("attack_small_min", .3)
+  local WOUNDED, COMPANION = num("attack_wounded", 2), num("attack_companion", .1)
+  local KILL_IN_COMBAT, KILL_WOUNDED = num("kill_in_combat", .4), num("kill_wounded", 1.5)
+  local KILL_COMPANION = num("kill_companion", .5)
+  local FORGIVE, STEP = num("grievance_forgive", 1500), num("grievance_escalation_step", 4000)
+  local MAX_SCALE, DECAY = num("grievance_escalation_max", 3), num("grievance_decay_per_hour", 1500)
+  local LIMIT = num("grievance_max", 20000)
+  -- ALife::EHitType
+  local BURN, KNIFE, BLAST, KNIFE_2, LIGHT_BURN = 0, 5, 8, 9, 10
+
+  local grudges, token, actor_fight = {}
+
+  local function fights(npc)
+    local enemy = npc:best_enemy()
+    return enemy ~= nil and enemy:id() ~= 0 and enemy:alive() and
+      enemy:position():distance_to_sqr(npc:position()) <= RADIUS_SQR
+  end
+
+  local function squad_fights(npc, squad)
+    if fights(npc) then return true end
+    if not squad then return false end
+    for member in squad:squad_members() do
+      local st = member.id ~= npc:id() and db.storage[member.id]
+      local other = st and st.object
+      if other and other:alive() and fights(other) then return true end
+    end
+    return false
+  end
+
+  local function lies_wounded(npc)
+    local st = db.storage[npc:id()]
+    local pstor = st and st.pstor
+    return pstor ~= nil and tostring(pstor.wounded_state) ~= "nil"
+  end
+
+  local function companion(id)
+    return axr_companions and axr_companions.non_task_companions and axr_companions.non_task_companions[id] ~= nil
+  end
+
+  local function grudge_of(id, now)
+    local g, hour = grudges[id], game.time()/3600000
+    if not g then
+      g = {value=0, hour=hour, at=-EPISODE_MS, peak=0}
+      grudges[id] = g
+    end
+    g.value = math.max(0, g.value-math.max(0, hour-g.hour)*DECAY)
+    g.hour = hour
+    if now-g.at > EPISODE_MS then g.peak = 0 end
+    return g
+  end
+
+  -- One burst or one grenade is one incident: only its strongest hit counts
+  local function resent(g, amount, now)
+    if amount > g.peak then
+      g.value = math.min(LIMIT, g.value+amount-g.peak)
+      g.peak = amount
+    end
+    g.at = now
+  end
+
+  function on_action(action, from, to, relation, delta, _, hit_type, health_lost)
+    if delta >= 0 or not from or not to or from:id() ~= 0 or not IsStalker(to) then return end
+    if relation == game_object.enemy or action ~= "attack" and action ~= "kill" then return end
+    local now, squad = time_global(), get_object_squad(to)
+    local kill, scale, strict = action == "kill", 1, false
+    if companion(to:id()) then scale = kill and KILL_COMPANION or COMPANION
+    elseif lies_wounded(to) then scale, strict = kill and KILL_WOUNDED or WOUNDED, true
+    elseif hit_type == KNIFE or hit_type == KNIFE_2 then strict = true
+    else
+      local combat = squad_fights(to, squad)
+      local near = actor_fight and now-actor_fight <= ACTOR_MS
+      if kill then scale = (combat or near) and KILL_IN_COMBAT or 1
+      else
+        scale = combat and IN_COMBAT or near and ACTOR_IN_COMBAT or 1
+        if hit_type == BLAST or hit_type == BURN or hit_type == LIGHT_BURN then scale = scale*EXPLOSION end
+        if health_lost < SMALL then scale = scale*math.max(SMALL_MIN, health_lost/SMALL) end
+      end
+    end
+    local g = grudge_of(squad and squad.id or to:id(), now)
+    resent(g, -delta*scale, now)
+    if not strict then
+      if not kill and g.value <= FORGIVE then return 0 end
+      -- Only the earlier incidents make this one worse
+      scale = scale*math.min(MAX_SCALE, 1+math.max(0, g.value-g.peak)/STEP)
+    end
+    return math.floor(delta*scale+.5)
+  end
+
+  -- The player hits an enemy or an enemy hits the player
+  function note_hit(victim, amount, _, who)
+    if not victim or not who or amount <= 0 then return end
+    local other = who:id() == 0 and victim or victim:id() == 0 and who
+    if not other or other:id() == 0 or not (IsStalker(other) or IsMonster(other)) then return end
+    if IsMonster(other) or db.actor and other:relation(db.actor) == game_object.enemy then actor_fight = time_global() end
+  end
+
+  function start()
+    if plugins and plugins.has("gw_npc.relation_kill_accidental") then return end
+    token = event_bus.subscribe("relation_on_before_action", on_action)
+    for _, name in ipairs({"npc_on_hit_callback","monster_on_hit_callback","actor_on_hit_callback"}) do
+      RegisterScriptCallback(name, note_hit)
+    end
+    RegisterScriptCallback("squad_on_remove", function(squad) if squad then grudges[squad.id] = nil end end)
+  end
+
+  function stop()
+    if token then event_bus.unsubscribe(token) end
+    token = nil
+  end
+  return M
+end

@@ -130,6 +130,7 @@ end
 
 function evaluator_facer:evaluate()
   --alun_utils.debug_write("eva_facer")
+  if gw_knockout.manages(self.object) then return false end -- a knockout fight of the base leads this fighter
   local npc, tg = self.object, time_global()
   if not npc:alive() then
     return false
@@ -379,6 +380,13 @@ function action_facer:execute()
     local zomb = is_zombied_npc(npc)
     local max_reach = zomb and 3 or 2.0
     if bone and spos:distance_to_xz(tpos) < max_reach and (npc:animation_count() ~= 0 or (zomb and self.zomb_anim_fallback)) then
+      if alun_utils.is_actor(nil, cls) then
+        local actor = target:cast_Actor()
+        if actor and actor.block_facer and actor:block_facer(npc:position()) then
+          self.hit_time = self.end_time
+          return
+        end
+      end
       local vals = get_facer_vals(npc, self.rank)
       local power = vals.power > 0 and vals.power or 50
       if cls == clsid.script_stalker then
@@ -611,7 +619,7 @@ function check_enemy(enemy, obj)
   return false
 end
 
-function get_anim(npc) -- РЅРµ Р±СѓРґСѓ СЃРІСЏР·С‹РІР°С‚СЊСЃСЏ СЃРѕ СЃС‚ РјР°РЅР°РіРµСЂ
+function get_anim(npc) -- не буду связываться со ст манагер
   local wpn, slot, a1, a2 = npc:active_item(), 0
   if wpn and npc:weapon_unstrapped() then
     slot = wpn:animation_slot()
@@ -706,4 +714,9 @@ end
 function npc_add_precondition(action)
   action:add_precondition(world_property(evid_facer, false))
   action:add_precondition(world_property(evid_steal_up_facer, false))
+end
+
+-- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
+-- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
+function update_facer(npc, st)
 end

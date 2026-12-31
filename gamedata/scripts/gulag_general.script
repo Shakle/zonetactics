@@ -73,7 +73,7 @@ local function safe_job_in_restrictor(smart, restrictor, section_name)
 end
 
 function get_job_prior(job)
-  if job.exclusive then
+  if job.exclusive or job.prior ~= nil then
     return job.prior
   end
   return job_info_by_job_type_id[job.job_type_id].prior
@@ -94,7 +94,7 @@ function get_job_type(job)
 end
 
 function get_job_prefix_name(job)
-  if job.exclusive then
+  if job.exclusive or job.prefix_name ~= nil then
     return job.prefix_name
   end
   return job_info_by_job_type_id[job.job_type_id].prefix_name
@@ -436,7 +436,7 @@ local function precond_trade_job(se_obj, smart, job)
   return st and st.has_items_to_sell or false
 end
 
--- Ð² Ð²Ñ‹Ð±Ñ€Ð¾Ñ Ñ‡Ð°ÑÐ¾Ð²Ñ‹Ðµ ÑƒÑ…Ð¾Ð´ÑÑ‚ Ð² ÑƒÐºÑ€Ñ‹Ñ‚Ð¸Ñ (Ñ€Ð°Ð±Ð¾Ñ‚Ñ‹ surge), Ð¿Ð¾ÑÐ»Ðµ - Ð²Ð¾Ð·Ð²Ñ€Ð°Ñ‰Ð°ÑŽÑ‚ÑÑ Ð½Ð° Ð¿Ð¾ÑÑ‚Ñ‹
+-- â âûáðîñ ÷àñîâûå óõîäÿò â óêðûòèÿ (ðàáîòû surge), ïîñëå - âîçâðàùàþòñÿ íà ïîñòû
 local function precond_sentry(se_obj, smart, job)
   if se_obj:community() == "zombied" or is_explorer_npc(se_obj) then
     return false
@@ -470,6 +470,157 @@ job_info_by_job_type_id = {
 }
 
 ------------------------------------------------------------------------------------
+-- Extension points for addons (plans/addon_runtime_smarts §4.3): job types and job providers.
+-- The jobs of the smarts of the game do not change: without providers load_job builds the same text.
+------------------------------------------------------------------------------------
+-- The job types of the game take the ids 0..99; an addon registers its own from FIRST_ADDON_JOB_TYPE_ID
+FIRST_ADDON_JOB_TYPE_ID = 100
+
+local job_type_owner = {} -- [type_id] = owner (the addon that registered it)
+
+-- The preconditions of the job types of the game, by name: an addon type may reuse them
+-- (register_job_type{precondition = "safe_job_sleeper"}). Read only
+local preconditions_by_name = {
+  surge = precond_surge,
+  safe_job_sleeper = precond_safe_job_sleeper,
+  safe_job = precond_safe_job,
+  safe_job_patrol = precond_safe_job_patrol,
+  safe_job_guard = precond_safe_job_guard,
+  collector = precond_collector,
+  animpoint = precond_animpoint,
+  sniper = precond_sniper,
+  camper = precond_camper
+}
+
+-- The precondition of the game named name (see preconditions_by_name) or nil
+function get_precondition(name)
+  return preconditions_by_name[name]
+end
+
+-- Registers a job type for the jobs of a provider: type_id >= FIRST_ADDON_JOB_TYPE_ID; info:
+--   job_type      "point_job" (default), "path_job", "smartcover_job" - how smart_terrain.load_jobs builds its ALife task
+--   prior         priority (number; the game: 3 cover .. 60 surge jobs)
+--   precondition  function(se_obj, smart, job, npc_info) -> boolean, or the name of a precondition of the game
+--                 (get_precondition); nil - always available
+--   prefix_name   as in the job types of the game (path_job: the prefix of the path names), usually nil
+--   owner         who registers it (the addon id): the same owner may register the id again (a reload)
+-- Returns true, or false and the reason
+function register_job_type(type_id, info)
+  if type(type_id) ~= "number" or type_id < FIRST_ADDON_JOB_TYPE_ID or type(info) ~= "table" then
+    utils.warn("gulag_general.register_job_type: bad id %s (from %s) or info", type_id, FIRST_ADDON_JOB_TYPE_ID)
+    return false, "bad_args"
+  end
+  if type(info.prior) ~= "number" then
+    utils.warn("gulag_general.register_job_type: type %s has no prior", type_id)
+    return false, "no_prior"
+  end
+  local owner = info.owner or "?"
+  if job_info_by_job_type_id[type_id] and job_type_owner[type_id] ~= owner then
+    utils.warn(
+      "gulag_general.register_job_type: type %s is taken by %s (%s wants it)",
+      type_id,
+      job_type_owner[type_id],
+      owner
+    )
+    return false, "taken"
+  end
+  local precondition = info.precondition
+  if type(precondition) == "string" then
+    precondition = preconditions_by_name[precondition]
+    if not precondition then
+      utils.warn("gulag_general.register_job_type: type %s - unknown precondition %s", type_id, info.precondition)
+      return false, "bad_precondition"
+    end
+  elseif precondition ~= nil and type(precondition) ~= "function" then
+    return false, "bad_precondition"
+  end
+  job_info_by_job_type_id[type_id] = {
+    job_type = info.job_type or "point_job",
+    prior = info.prior,
+    precondition_function = precondition,
+    prefix_name = info.prefix_name
+  }
+  job_type_owner[type_id] = owner
+  return true
+end
+
+-- Providers of jobs: called by load_job for EVERY smart (after the generators of the game, before [exclusive]), in the
+-- order of registration. fn(smart, gname, add):
+--   smart  the server object (se_smart_terrain); a provider builds jobs only for its own smarts (by smart.id) and
+--          returns at once for the others
+--   gname  smart:name() - the prefix of the section names
+--   add(job, text, kind)  appends text (ltx sections) to the logic of the smart and the job to its table:
+--          job = {section = "logic@<unique name>", job_type_id = <registered type>, ...} or nil (only the text, e.g.
+--          a common section the jobs inherit); kind - "stalker" (default), "monster", "heli".
+-- The section names must be deterministic (the same for the same job at every load): a saved NPC finds its job by
+-- the section name (smart_terrain.init_npc_after_load). A provider must not create or release objects (load_job runs
+-- inside on_register). id - unique name; the same id again replaces the function
+local job_providers = {} -- array of {id = , fn = }
+
+function register_job_provider(id, fn)
+  if type(id) ~= "string" or type(fn) ~= "function" then
+    utils.warn("gulag_general.register_job_provider: bad args %s", id)
+    return false
+  end
+  for i = 1, #job_providers do
+    if job_providers[i].id == id then
+      job_providers[i].fn = fn
+      return true
+    end
+  end
+  job_providers[#job_providers + 1] = {id = id, fn = fn}
+  return true
+end
+
+function unregister_job_provider(id)
+  for i = #job_providers, 1, -1 do
+    if job_providers[i].id == id then
+      table.remove(job_providers, i)
+      return true
+    end
+  end
+  return false
+end
+
+-- Console addon_reload and a failed on_load of an addon (gw_addons_entry.remove_registrations): the providers whose
+-- function is from a module of the addon (envs: module table -> name) are removed (into keep; the new modules register
+-- them again). The job types stay: the jobs of the NPCs hold their ids; the same owner registers a type again.
+-- Returns the number of removed providers
+function remove_addon_providers(envs, keep)
+  local removed = 0
+  for i = #job_providers, 1, -1 do
+    local fn = job_providers[i].fn
+    if type(fn) == "function" and envs[getfenv(fn)] then
+      keep[#keep + 1] = fn
+      table.remove(job_providers, i)
+      removed = removed + 1
+    end
+  end
+  return removed
+end
+
+local function run_job_providers(smart, gname, stalker_jobs, monster_jobs, heli_jobs)
+  local function add(job, text, kind)
+    if type(text) == "string" and text ~= "" then
+      ltx = ltx .. "\n" .. text .. "\n"
+    end
+    if job == nil then
+      return true
+    end
+    if type(job) ~= "table" or type(job.section) ~= "string" or not job_info_by_job_type_id[job.job_type_id] then
+      utils.warn("gulag_general: a job provider for %s gave a bad job (section %s)", gname, job and job.section)
+      return false
+    end
+    local tbl = kind == "monster" and monster_jobs or kind == "heli" and heli_jobs or stalker_jobs
+    rawset(tbl, #tbl + 1, job)
+    return true
+  end
+  for i = 1, #job_providers do
+    job_providers[i].fn(smart, gname, add)
+  end
+end
+
+------------------------------------------------------------------------------------
 -- Smart Job Automation functions
 ------------------------------------------------------------------------------------
 local function init_campfire_point_jobs(smart, stalker_jobs, gname)
@@ -495,7 +646,7 @@ local function init_campfire_point_jobs(smart, stalker_jobs, gname)
         "smart = ",
         gname,
         "\n",
-        "meet = meet@generic_lager\n",
+        "meet = meet@generic_lager" .. "\n",
         "sound_idle = state\n",
         "use_camp = {!npc_community(zombied)} true, false\n",
         "anim = {=npc_community(zombied)} guard, {=npc_community(monolith)} trans_0, {=npc_community(deathsquadron)} trans_0, sit_ass\n"
@@ -538,7 +689,7 @@ local function init_generic_point_jobs(smart, stalker_jobs, gname)
         "[cover@",
         name,
         "]\n",
-        "meet = meet@generic_lager\n",
+        "meet = meet@generic_lager" .. "\n",
         "sound_idle = state\n",
         "smart = ",
         gname,
@@ -588,7 +739,7 @@ local function init_surge_jobs(smart, stalker_jobs, gname)
         "]\n",
         "sound_idle = state\n",
         "use_camp = true\n",
-        "meet = meet@generic_lager\n",
+        "meet = meet@generic_lager" .. "\n",
         "path_walk = surge_",
         tostring(i),
         "_walk\n",
@@ -704,7 +855,7 @@ local function init_collector_jobs(smart, stalker_jobs, gname)
         name,
         "]\n",
         "sound_idle = state\n",
-        "meet = meet@generic_lager\n",
+        "meet = meet@generic_lager" .. "\n",
         "path_walk = collector_",
         tostring(i),
         "_walk\n",
@@ -767,7 +918,7 @@ local function init_walker_jobs(smart, stalker_jobs, gname)
         name,
         "]\n",
         "sound_idle = state\n",
-        "meet = meet@generic_lager\n",
+        "meet = meet@generic_lager" .. "\n",
         "path_walk = walker_",
         tostring(i),
         "_walk\n",
@@ -836,7 +987,7 @@ local function init_patrol_jobs(smart, stalker_jobs, gname)
           "[patrol@",
           name,
           "]\n",
-          "meet = meet@generic_lager\n",
+          "meet = meet@generic_lager" .. "\n",
           "sound_idle = state\n",
           "formation = back\n",
           "path_walk = patrol_",
@@ -910,7 +1061,7 @@ local function init_animpoint_jobs(smart, stalker_jobs, gname)
         "[animpoint@",
         name,
         "]\n",
-        "meet = meet@generic_animpoint\n",
+        "meet = meet@generic_animpoint" .. "\n",
         "cover_name = ",
         name,
         "\n"
@@ -972,7 +1123,7 @@ local function init_animpoint_jobs(smart, stalker_jobs, gname)
         "[animpoint@",
         name,
         "]\n",
-        "meet = meet@generic_animpoint\n",
+        "meet = meet@generic_animpoint" .. "\n",
         "cover_name = ",
         name,
         "\n"
@@ -1031,7 +1182,7 @@ local function init_guard_jobs(smart, stalker_jobs, gname)
         "[walker@",
         name,
         "]\n",
-        "meet = meet@generic_lager\n",
+        "meet = meet@generic_lager" .. "\n",
         "sound_idle = state\n",
         "path_walk = guard_",
         g_tostring(i),
@@ -1072,7 +1223,7 @@ local function init_guard_jobs(smart, stalker_jobs, gname)
         "\n\n[walker1@",
         name,
         "]\n",
-        "meet = meet@generic_lager\n",
+        "meet = meet@generic_lager" .. "\n",
         "path_walk = guard_",
         g_tostring(i),
         "_walk\n",
@@ -1140,7 +1291,7 @@ local function init_guard_jobs(smart, stalker_jobs, gname)
         "[walker@follow_",
         name,
         "]\n",
-        "meet = meet@generic_lager\n",
+        "meet = meet@generic_lager" .. "\n",
         "path_walk = guard_",
         g_tostring(i),
         "_walk\n",
@@ -1232,7 +1383,7 @@ local function init_sniper_jobs(smart, stalker_jobs, gname)
           "[camper@",
           name,
           "]\n",
-          "meet = meet@generic_lager\n",
+          "meet = meet@generic_lager" .. "\n",
           "path_walk = sniper_",
           tostring(i),
           "_walk\n",
@@ -1244,7 +1395,7 @@ local function init_sniper_jobs(smart, stalker_jobs, gname)
           state,
           "\n",
           "def_state_campering_fire = hide_fire\n",
-          -- Ð±ÐµÐ· Ñ‚Ñ€ÐµÐ²Ð¾Ð³Ð¸ Ð¿Ð¾ÑÑ‚ ÑÑ‚Ð¾Ð¸Ñ‚ ÑÐ¿Ð¾ÐºÐ¾Ð¹Ð½Ð¾ Ð¸ Ð¾ÑÐ¼Ð°Ñ‚Ñ€Ð¸Ð²Ð°ÐµÑ‚ ÑÐµÐºÑ‚Ð¾Ñ€, Ð° Ð½Ðµ ÑÐ¸Ð´Ð¸Ñ‚ Ð½Ð°Ð¸Ð·Ð³Ð¾Ñ‚Ð¾Ð²ÐºÑƒ Ð·Ð° ÑƒÐºÑ€Ñ‹Ñ‚Ð¸ÐµÐ¼
+          -- áåç òðåâîãè ïîñò ñòîèò ñïîêîéíî è îñìàòðèâàåò ñåêòîð, à íå ñèäèò íàèçãîòîâêó çà óêðûòèåì
           "scan_state = guard_na\n"
         }
 
@@ -1304,7 +1455,7 @@ local function init_camper_jobs(smart, stalker_jobs, gname)
           "[camper@",
           name,
           "]\n",
-          "meet = meet@generic_lager\n",
+          "meet = meet@generic_lager" .. "\n",
           "radius = ",
           tostring(radius),
           "\n",
@@ -1370,7 +1521,7 @@ local function init_beh_jobs(smart, stalker_jobs, gname)
         "[beh@",
         name,
         "]\n",
-        "meet = meet@generic_lager\n"
+        "meet = meet@generic_lager" .. "\n"
       }
 
       local _root = beh_ini:collect_section(name)
@@ -1403,7 +1554,7 @@ local function init_beh_jobs(smart, stalker_jobs, gname)
         "[beh@",
         name,
         "]\n",
-        "meet = meet@generic_lager\n"
+        "meet = meet@generic_lager" .. "\n"
       }
 
       local _root = beh_ini:collect_section(name)
@@ -1436,7 +1587,7 @@ local function init_beh_jobs(smart, stalker_jobs, gname)
         "[beh@",
         name,
         "]\n",
-        "meet = meet@generic_lager\n"
+        "meet = meet@generic_lager" .. "\n"
       }
 
       local _root = beh_ini:collect_section(name)
@@ -1453,9 +1604,9 @@ local function init_beh_jobs(smart, stalker_jobs, gname)
   end
 end
 
--- Ð§Ð°ÑÐ¾Ð²Ñ‹Ðµ (gw_squad_combat.sentry_settings): Ð¿ÐµÑ€Ð²Ñ‹Ðµ Ð¿Ñ€Ð¸ÑˆÐµÐ´ÑˆÐ¸Ðµ Ð½Ð° Ñ‚Ð¾Ñ‡ÐºÑƒ Ð²ÑÑ‚Ð°ÑŽÑ‚ Ð² ÐºÑ€ÑƒÐ³Ð¾Ð²Ð¾Ðµ Ð¾Ñ…Ñ€Ð°Ð½ÐµÐ½Ð¸Ðµ - ÐºÐ°Ð¶Ð´Ñ‹Ð¹ Ð²
--- ÑÐ²Ð¾Ð¹ ÑÐµÐºÑ‚Ð¾Ñ€ Ð²Ð¾ÐºÑ€ÑƒÐ³ Ñ†ÐµÐ½Ñ‚Ñ€Ð°, Ð»Ð¸Ñ†Ð¾Ð¼ Ð½Ð°Ñ€ÑƒÐ¶Ñƒ; Ð¾ÑÑ‚Ð°Ð»ÑŒÐ½Ñ‹Ðµ - Ðº ÐºÐ¾ÑÑ‚Ñ€Ñƒ. ÐŸÑ€Ð¸Ð¾Ñ€Ð¸Ñ‚ÐµÑ‚ Ð²Ñ‹ÑˆÐµ Ð°Ð½Ð¸Ð¼Ñ‚Ð¾Ñ‡ÐµÐº, Ð±Ñ€Ð¾Ð¶ÐµÐ½Ð¸Ñ Ð¸ ÐºÐ¾ÑÑ‚Ñ€Ð¾Ð²,
--- Ð½Ð¸Ð¶Ðµ ÑÐ½Ð°Ð¹Ð¿ÐµÑ€Ð¾Ð², Ð¾Ñ…Ñ€Ð°Ð½Ñ‹ Ð¸ Ð¿Ð°Ñ‚Ñ€ÑƒÐ»ÐµÐ¹. Ð”Ð¾Ð±Ð°Ð²Ð»ÑÑŽÑ‚ÑÑ, Ñ‚Ð¾Ð»ÑŒÐºÐ¾ ÐµÑÐ»Ð¸ ÑÐ²Ð¾Ð¸Ñ… ÐºÐ°Ñ€Ð°ÑƒÐ»ÑŒÐ½Ñ‹Ñ… Ñ€Ð°Ð±Ð¾Ñ‚ Ñƒ Ñ‚Ð¾Ñ‡ÐºÐ¸ Ð¼ÐµÐ½ÑŒÑˆÐµ Ð½ÑƒÐ¶Ð½Ð¾Ð³Ð¾
+-- ×àñîâûå (gw_squad_combat.sentry_settings): ïåðâûå ïðèøåäøèå íà òî÷êó âñòàþò â êðóãîâîå îõðàíåíèå - êàæäûé â
+-- ñâîé ñåêòîð âîêðóã öåíòðà, ëèöîì íàðóæó; îñòàëüíûå - ê êîñòðó. Ïðèîðèòåò âûøå àíèìòî÷åê, áðîæåíèÿ è êîñòðîâ,
+-- íèæå ñíàéïåðîâ, îõðàíû è ïàòðóëåé. Äîáàâëÿþòñÿ, òîëüêî åñëè ñâîèõ êàðàóëüíûõ ðàáîò ó òî÷êè ìåíüøå íóæíîãî
 local props_ini
 local WATCH_JOB_TYPES = {[6] = true, [9] = true, [11] = true, [12] = true} -- patrol, guard, sniper, camper
 
@@ -1496,7 +1647,7 @@ local function init_sentry_jobs(smart, stalker_jobs, gname)
         "[cover@",
         name,
         "]\n",
-        "meet = meet@generic_lager\n",
+        "meet = meet@generic_lager" .. "\n",
         "sound_idle = state\n",
         "smart = ",
         gname,
@@ -1680,7 +1831,7 @@ local function init_heli_hide_jobs(smart, heli_jobs, gname)
       "engine_sound       = true\n",
       "show_health        = false\n",
       "fire_trail         = false\n",
-      "on_info            = {=heli_dist_to_max_bounding_le(3)} heli_move@hide\n"
+      "on_info            = {=heli_dist_to_max_bounding_le(3)} heli_move@hide" .. "\n"
     }
 
     ltx = ltx .. build_ltx_string(parts)
@@ -1797,9 +1948,9 @@ local function add_exclusive_job(smart, sect, work_field, smart_ini, job_table)
     end
   end
 
-  -- ÐœÐµÑÑ‚Ð° Ð¾Ñ‚Ð´Ñ‹Ñ…Ð° Ñ‚Ð¾Ñ‡ÐºÐ¸ (Ð°Ð½Ð¸Ð¼Ñ‚Ð¾Ñ‡ÐºÐ¸ Ñƒ ÐºÐ¾ÑÑ‚Ñ€Ð°, prior 45 Ð¿Ð¾Ñ‡Ñ‚Ð¸ Ñƒ Ð²ÑÐµÑ… Ñ‚Ð¾Ñ‡ÐµÐº) - Ð´Ð»Ñ Ð»ÑŽÐ±Ð¾Ð³Ð¾, Ð±ÐµÐ· ÑƒÑÐ»Ð¾Ð²Ð¸Ñ suitable:
-  -- Ð¿Ð¾ÑÐ»Ðµ Ð¿Ð¾ÑÑ‚Ð¾Ð² (ÑÐ½Ð°Ð¹Ð¿ÐµÑ€Ñ‹, ÐºÐµÐ¼Ð¿ÐµÑ€Ñ‹, Ð¿Ð°Ñ‚Ñ€ÑƒÐ»Ð¸, Ð¾Ñ…Ñ€Ð°Ð½Ð°, Ñ‡Ð°ÑÐ¾Ð²Ñ‹Ðµ), Ð¸Ð½Ð°Ñ‡Ðµ Ð¿Ñ€Ð¸ÑˆÐµÐ´ÑˆÐ¸Ðµ Ð¿ÐµÑ€Ð²Ñ‹Ð¼Ð¸ ÑÐ°Ð´Ð¸Ð»Ð¸ÑÑŒ Ðº ÐºÐ¾ÑÑ‚Ñ€Ñƒ.
-  -- Ð Ð°Ð±Ð¾Ñ‚Ñ‹ Ð´Ð»Ñ Ð¾Ð¿Ñ€ÐµÐ´ÐµÐ»Ñ‘Ð½Ð½Ñ‹Ñ… NPC (suitable) Ð¸ Ð¾ÑÐ¾Ð±Ñ‹Ðµ (prior Ð²Ñ‹ÑˆÐµ 100) - ÐºÐ°Ðº Ð±Ñ‹Ð»Ð¸
+  -- Ìåñòà îòäûõà òî÷êè (àíèìòî÷êè ó êîñòðà, prior 45 ïî÷òè ó âñåõ òî÷åê) - äëÿ ëþáîãî, áåç óñëîâèÿ suitable:
+  -- ïîñëå ïîñòîâ (ñíàéïåðû, êåìïåðû, ïàòðóëè, îõðàíà, ÷àñîâûå), èíà÷å ïðèøåäøèå ïåðâûìè ñàäèëèñü ê êîñòðó.
+  -- Ðàáîòû äëÿ îïðåäåë¸ííûõ NPC (suitable) è îñîáûå (prior âûøå 100) - êàê áûëè
   local has_suitable = job_ini_file:line_exist(lsec, "suitable")
   local rest_prior = scheme == "animpoint" and gw_squad_combat.rest_prior()
   if rest_prior and new_prior > rest_prior and new_prior <= 100 and not has_suitable then
@@ -1928,6 +2079,11 @@ function load_job(smart)
   init_sentry_jobs(smart, stalker_jobs, gname)
 
   init_monster_jobs(smart, monster_jobs, gname)
+
+  -- the jobs of the addons (register_job_provider); without providers - nothing
+  if #job_providers > 0 then
+    run_job_providers(smart, gname, stalker_jobs, monster_jobs, heli_jobs)
+  end
 
   smart.stalker_jobs = stalker_jobs
   smart.monster_jobs = monster_jobs

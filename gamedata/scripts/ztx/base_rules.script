@@ -1,0 +1,72 @@
+-- The base scripts utils, _g and xr_conditions stay as Global War ships them. The combat needs three of their functions
+-- with its own rules, so they are replaced here for the time of the game.
+return function(ctx, hook)
+  local old_wounded, old_send = _G.IsWounded, utils.send_to_nearest_accessible_vertex
+
+  -- A fighter in a temporary smart cover or after a short stun still counts as wounded when he is
+  local function is_wounded(o)
+    if not o or not (o:clsid() == clsid.script_stalker and o:alive()) then return false end
+    local st = db.storage[o:id()]
+    local pstor = st and st.pstor
+    local state
+    if st then state = pstor and pstor.wounded_state else state = utils.load_var(o,"wounded_state") end
+    if tostring(state) == "nil" then return false end
+    if xr_wounded.critical_wound_blocking(o) or xr_wounded.smart_cover_blocking(o) then return false end
+    local fight
+    if st then fight = pstor.wounded_fight else fight = utils.load_var(o,"wounded_fight") end
+    return not (fight == "true" and o:has_best_enemy())
+  end
+
+  -- Returns the vertex which the fighter really goes to. The base asks the engine for a point near an accessible one,
+  -- and the engine does not allow it.
+  local function send(npc, v_id, caller)
+    local own = npc:level_vertex_id()
+    if not isValidVertex(v_id) then
+      utils.debug_stack("Invalid vertex id=[%s] npc=[%s] npc.level_vertex_id=[%s] caller=[%s]",v_id,npc:name(),own,caller)
+      if isValidVertex(own) and npc:accessible(own) then
+        npc:set_dest_level_vertex_id(own)
+        return own
+      end
+      return v_id
+    end
+    if npc:accessible(v_id) then
+      npc:set_dest_level_vertex_id(v_id)
+      return v_id
+    end
+    local position, found = utils.level_vertex_position(v_id), nil
+    if position and not npc:accessible(position) then found = npc:accessible_nearest(position,vector()) end
+    if not isValidVertex(found) and position then
+      local npos = npc:position()
+      local dir = vector():set(npos.x-position.x,0,npos.z-position.z)
+      if dir.x*dir.x+dir.z*dir.z > .01 then
+        dir:normalize()
+        for d = 1,6 do
+          local near = level.vertex_in_direction(v_id,dir,d)
+          if isValidVertex(near) and npc:accessible(near) then found = near break end
+        end
+      end
+    end
+    if not isValidVertex(found) and isValidVertex(own) and npc:accessible(own) then found = own end
+    if not isValidVertex(found) then
+      utils.warn("send_to_nearest_accessible_vertex, invalid vertex id! new_v_id=[%s]",found)
+      return v_id
+    end
+    npc:set_dest_level_vertex_id(found)
+    return found
+  end
+
+  _G.IsWounded, utils.send_to_nearest_accessible_vertex = is_wounded, send
+  -- A closed door has nobody in it. A door that a fighter holds open for his squad is busy.
+  hook("xr_conditions.is_door_blocked_by_npc",function(next_fn,actor,obj)
+    if not obj then return false end
+    local id = obj:id()
+    local st = db.storage[id]
+    if st and st.ph_door and st.ph_door.closed == true then return false end
+    return next_fn(actor,obj) or ph_door.is_door_held_open(id) == true
+  end)
+
+  return function()
+    if _G.IsWounded == is_wounded then _G.IsWounded = old_wounded end
+    if utils.send_to_nearest_accessible_vertex == send then utils.send_to_nearest_accessible_vertex = old_send end
+  end
+end

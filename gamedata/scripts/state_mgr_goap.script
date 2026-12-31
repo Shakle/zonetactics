@@ -1,7 +1,7 @@
 ----------------------------------------------------------------------------------------------------------------------
---	РњРµРЅРµРґР¶РµСЂ РёР·РјРµРЅРµРЅРёСЏ СЃРѕСЃС‚РѕСЏРЅРёСЏ С‚РµР»Р°
---	Р°РІС‚РѕСЂ: Р”РёРґРµРЅРєРѕ Р СѓСЃР»Р°РЅ (Stohe)
---  РїРµСЂРµС…РµСЂСЏС‡РёРІР°Р»: РџР»РёС‡РєРѕ РђР»РµРєСЃР°РЅРґСЂ (Plecha)
+--	Менеджер изменения состояния тела
+--	автор: Диденко Руслан (Stohe)
+--  перехерячивал: Пличко Александр (Plecha)
 --	TODO:
 ----------------------------------------------------------------------------------------------------------------------
 
@@ -128,7 +128,7 @@ operators["stand_search"] = 78
 operators["smartcover_enter"] = 80
 operators["smartcover_exit"] = 81
 
---' РЎР°Рј РјРµРЅРµРґР¶РµСЂ
+--' Сам менеджер
 function goap_graph(st, npc)
   st.npc = npc
   st.planner = action_planner()
@@ -737,7 +737,7 @@ function goap_graph(st, npc)
   action:add_effect(wp(properties["animation_none_now"], true))
   st.planner:add_action(operators["animation_stop"], action)
 
-  -- SMARTCOVER - РІС…РѕРґ
+  -- SMARTCOVER - вход
   action = state_mgr_smartcover.act_state_mgr_smartcover_enter("act_state_mgr_smartcover_enter", st)
   action:add_precondition(wp(properties["locked"], false))
   action:add_precondition(wp(properties["weapon"], true))
@@ -748,7 +748,7 @@ function goap_graph(st, npc)
   action:add_effect(wp(properties["smartcover"], true))
   st.planner:add_action(operators["smartcover_enter"], action)
 
-  -- SMARTCOVER - РІС‹С…РѕРґ
+  -- SMARTCOVER - выход
   action = state_mgr_smartcover.act_state_mgr_smartcover_exit("act_state_mgr_smartcover_exit", st)
   action:add_precondition(wp(properties["locked"], false))
   action:add_precondition(wp(properties["weapon"], true))

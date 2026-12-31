@@ -241,7 +241,7 @@ local function player_line(tg, active)
   local pos, wpn, mag = actor:position(), weapon_of(actor)
   out("player: %s, at %.0f,%.0f,%.0f, vertex %s, health %d, %s, mag %s, %s, clock %s, game time %02d:%02d, squads fighting %d",
     level.name(), pos.x, pos.y, pos.z, tostring(actor:level_vertex_id()), actor.health * 100, wpn, tostring(mag), faction_of(actor),
-    os and os.date and os.date("%H:%M:%S") or "?", level.get_time_hours(), level.get_time_minutes(), active)
+    os.date("%H:%M:%S"), level.get_time_hours(), level.get_time_minutes(), active)
 end
 
 local function tick_now()
