@@ -54,6 +54,9 @@
   <string id="st_gw_report_captured_partial">
     <text>Точка «%s» взята. Подтверждённые потери нашего отряда: %s.</text>
   </string>
+  <string id="st_ztx_gw_npc_conflict">
+    <text>Включён аддон gw_npc. Вместе с «Тактикой Зоны» он не работает: бойцы могут застывать и ошибаться. Закройте игру и выключите gw_npc в лаунчере.</text>
+  </string>
   <string id="ui_mm_zone_tactics_extra">
     <text>Тактика Зоны — Extra</text>
   </string>

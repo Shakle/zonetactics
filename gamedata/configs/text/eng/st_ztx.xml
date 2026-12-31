@@ -54,6 +54,9 @@
   <string id="st_gw_report_captured_partial">
     <text>Point "%s" secured. Confirmed losses in our squad: %s.</text>
   </string>
+  <string id="st_ztx_gw_npc_conflict">
+    <text>The addon gw_npc is on. It does not work together with Zone Tactics: fighters may freeze or act wrongly. Close the game and turn gw_npc off in the launcher.</text>
+  </string>
   <string id="ui_mm_zone_tactics_extra">
     <text>Zone Tactics Extra</text>
   </string>

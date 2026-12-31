@@ -342,6 +342,13 @@ function on_game_start()
   end
   source = "campaign"
   stop_campaign = require("scripts.ztx.campaign")(ctx,flags,ini,listen,hook)
+  -- The engine loads both addons, and the launcher looks at "conflicts" only when it installs one.
+  local native = addons.get("gw_npc")
+  if native and native.state == "active" then
+    utils.warn("[ztx] gw_npc is on together with zone_tactics_extra: turn gw_npc off in the launcher")
+    source = "conflict"
+    listen("actor_on_first_update", function() news_manager.send_tip(db.actor, "st_ztx_gw_npc_conflict", 5, nil, 20000) end)
+  end
   utils.debug("[ztx] ready, %s squad combat",full and "full" or "light")
 end
 
