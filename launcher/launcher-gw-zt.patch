@@ -1323,6 +1323,29 @@ index c7b74bf..f8ed71f 100644
      <span class="hist">
        <button class="hbtn" onclick={goBack} disabled={!$canGoBack} title={$_("ui.titlebar.back")} aria-label={$_("ui.titlebar.back")}>
          <ArrowLeft size={15} />
+diff --git a/src/Components/Versions/VersionDownload.svelte b/src/Components/Versions/VersionDownload.svelte
+index f8a9226..5169524 100644
+--- a/src/Components/Versions/VersionDownload.svelte
++++ b/src/Components/Versions/VersionDownload.svelte
+@@ -7,6 +7,7 @@
+   import { Panel, UiButton, ProgressBar, Alert } from "../../ui";
+   import { expandedKey, remoteKey } from "../../store/main";
+   import { ENGINE_EDITIONS, DEFAULT_ENGINE_EDITION } from "../../lib/engine";
++  import { IS_MAC } from "../../lib/platform";
+   import { DownloadStatus } from "../../consts";
+   import { getInGb } from "../../utils/dwn";
+   import {
+@@ -125,8 +126,8 @@
+         {/if}
+       </div>
+ 
+-      {#if m?.engine?.version}
+-        <!-- The release pins an engine build: edition and debug symbols are installed together with the game. -->
++      {#if m?.engine?.version && !IS_MAC}
++        <!-- The release pins an engine build: edition and debug symbols are installed together with the game (Mac: the engine of the launcher). -->
+         <div class="engine">
+           <span class="lbl">{$_("app.engine.edition")}</span>
+           <select class="ui-select" bind:value={engineEdition}>
 diff --git a/src/Dialogs/AddVersion.svelte b/src/Dialogs/AddVersion.svelte
 index 9904f22..2570434 100644
 --- a/src/Dialogs/AddVersion.svelte
