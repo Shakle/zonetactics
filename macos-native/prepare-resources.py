@@ -19,10 +19,10 @@ def digest(data):
 
 def native_content(key, data):
     if key == "configs/fonts.ltx":
-        # The current engine requires a separate menu font. Arial contains
-        # Cyrillic glyphs missing from the fallback face used by this build.
-        data = re.sub(rb"(name\s*=\s*)(Graffiti1CTT|RobotoCondensed)\b", rb"\1Arial", data)
+        # A base older than Global War 2026.12.31 has no menu font, and its fonts lacked the Cyrillic glyphs: Arial there.
+        # A newer one is left alone: the engine finds its fonts by name, and they have the glyphs.
         if not re.search(rb"^\[hud_font_menu\]", data, re.M):
+            data = re.sub(rb"(name\s*=\s*)(Graffiti1CTT|RobotoCondensed)\b", rb"\1Arial", data)
             data += b"\n; Native macOS menu font\n[hud_font_menu]:hud_font_di\n"
     elif key.startswith("configs/text/") and key.endswith("/ui_st_mm.xml"):
         data = re.sub(rb'(<string id="renderer_r3">\s*<text>)[^<]*(</text>)', rb'\1OpenGL (Apple)\2', data)
@@ -58,6 +58,14 @@ def game_files(source, folder):
         for key in [k for k in files if k.startswith(current)]:
             files.setdefault(former + key[len(current):], files[key])
     return files
+
+
+def lower_name(path):
+    """A Mac disk ignores the case, so a file copied earlier keeps its capitals, and the engine does not find that font."""
+    for entry in path.parent.iterdir():
+        if entry.name != path.name and entry.name.lower() == path.name and entry.samefile(path):
+            entry.rename(path)
+            return
 
 
 def apply_graphics_profile(game, runtime):
@@ -153,6 +161,8 @@ def prepare(game, runtime):
                 if current != output:
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     dest.write_bytes(output)
+                if folder == "fonts":
+                    lower_name(dest)
                 next_state[key] = {"source": digest(raw), "output": digest(output)}
                 incoming = runtime / ".native-updates" / key
                 if incoming.exists():
@@ -173,6 +183,9 @@ def prepare(game, runtime):
         if key in next_state:
             continue
         dest = runtime / "gamedata" / key
+        kept = runtime / "gamedata" / key.lower()
+        if key.lower() in next_state and dest.is_file() and kept.is_file() and dest.samefile(kept):
+            continue  # the same file under the key of an earlier version of this script
         if dest.is_file() and digest(dest.read_bytes()) == previous["output"]:
             dest.unlink()
         elif dest.exists():

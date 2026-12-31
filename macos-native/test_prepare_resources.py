@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -51,6 +52,36 @@ class ResourceUpdates(unittest.TestCase):
             self.assertIn("configs/alife.ltx", (runtime / "resource-update-conflicts.txt").read_text())
             self.assertEqual((runtime / "gamedata/scripts/_g.script").read_text().count("package.path ="), 1)
             self.assertEqual((target / "fonts.ltx").read_text().count("[hud_font_menu]"), 1)
+
+
+class Fonts(unittest.TestCase):
+    def test_only_a_base_without_a_menu_font_gets_arial(self):
+        old = b"[font_default]\nname = RobotoCondensed\n[hud_font_di]:font_default\nname = Graffiti1CTT\n"
+        new = old + b"[hud_font_menu]:hud_font_di\nname = RobotoCondensed\n"
+        self.assertEqual(module.native_content("configs/fonts.ltx", new), new)
+        fixed = module.native_content("configs/fonts.ltx", old)
+        self.assertEqual(fixed.count(b"name = Arial\n"), 2)
+        self.assertNotRegex(fixed, b"RobotoCondensed|Graffiti1CTT")
+        self.assertEqual(fixed.count(b"[hud_font_menu]:hud_font_di\n"), 1)
+
+    def test_font_copied_with_capitals_by_an_earlier_version_is_kept_in_lower_case(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game, runtime = Path(tmp) / "game", Path(tmp) / "runtime"
+            for folder in ("configs", "shaders", "scripts", "fonts"):
+                (game / "gamedata" / folder).mkdir(parents=True)
+            fonts = runtime / "gamedata/fonts"
+            fonts.mkdir(parents=True)
+            key = "fonts/Graffiti1CTT.ttf"
+            for root in (game, runtime):
+                (root / "gamedata" / key).write_bytes(b"glyphs")
+            state = {"source": module.digest(b"glyphs"), "output": module.digest(b"glyphs")}
+            (runtime / ".native-resource-state.json").write_text(json.dumps({key: state}))
+            for _ in range(2):
+                module.prepare(game, runtime)
+                self.assertEqual([f.name for f in fonts.iterdir()], ["graffiti1ctt.ttf"])
+                self.assertEqual((fonts / "graffiti1ctt.ttf").read_bytes(), b"glyphs")
+                self.assertEqual(json.loads((runtime / ".native-resource-state.json").read_text()), {key.lower(): state})
+            self.assertEqual((runtime / "resource-update-conflicts.txt").read_text(), "")
 
 
 class ShaderFixes(unittest.TestCase):
