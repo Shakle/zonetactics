@@ -11,6 +11,8 @@
         "builtinZt": "Zone Tactics {version} is already built into this game. It does not need the Zone Tactics Extra addon: the addon changes the same files."
       },
       "patches": {
+        "ownBuild": "This is a separate build: patches of Global War are not installed on it, so that they do not overwrite its changes.",
+        "ownBuildShort": "separate build",
         "install": "Install",
         "olderEngine": "This patch was made for engine {wanted}, and your Mac engine is {own}. The patch will install, but the game may have errors until our new engine is out. Install it now?",
         "oldEngine": "This patch was made for engine {wanted}, and this game has an old Mac engine. The game may not start after the patch. Install it anyway?"

@@ -260,10 +260,46 @@ index dbc9bd6..4ff84a0 100644
  
  /// (`unavailable`, the reason, the detail) of the DTOs.
 diff --git a/src-tauri/src/handlers/patch_install.rs b/src-tauri/src/handlers/patch_install.rs
-index 4e57acf..f67968c 100644
+index 4e57acf..6e67e3d 100644
 --- a/src-tauri/src/handlers/patch_install.rs
 +++ b/src-tauri/src/handlers/patch_install.rs
-@@ -1037,6 +1037,7 @@ pub async fn start_install_patch(
+@@ -696,6 +696,8 @@ pub(crate) async fn get_version_patches_impl(
+ 
+   // Find the installed version and read patch markers from disk.
+   let game_path;
++  #[cfg(feature = "native-macos")]
++  let (own_build, own_name);
+   let mut installed_set: HashSet<String> = {
+     let cfg = app_config.lock().await;
+     let v = cfg
+@@ -704,6 +706,11 @@ pub(crate) async fn get_version_patches_impl(
+       .find(|v| v.name == version_name)
+       .ok_or_else(|| anyhow::anyhow!("Version '{}' not found in installed_versions", version_name))?;
+     game_path = std::path::PathBuf::from(&v.installed_path);
++    #[cfg(feature = "native-macos")]
++    {
++      own_build = crate::utils::native_macos::without_release(v, false);
++      own_name = crate::utils::native_macos::without_release(v, true);
++    }
+     read_installed_patches(&game_path)
+       .into_iter()
+       .map(|p| p.name)
+@@ -755,6 +762,14 @@ pub(crate) async fn get_version_patches_impl(
+       let missing: Vec<String> = patches.iter().filter(|p| !installed_set.contains(&p.name)).map(|p| p.name.clone()).collect();
+       return Ok(PatchCheckResult { patches, missing });
+     }
++    #[cfg(feature = "native-macos")]
++    if own_name {
++      return Ok(PatchCheckResult { patches: vec![], missing: vec![] });
++    }
++  }
++  #[cfg(feature = "native-macos")]
++  if own_build {
++    return Ok(PatchCheckResult { patches: vec![], missing: vec![] });
+   }
+ 
+   if crate::service::pack_snapshot::installed_dev(&game_path).is_some() { bail!("STALE_DEV_BUILD"); }
+@@ -1037,6 +1052,7 @@ pub async fn start_install_patch(
    versionName: String,
    patchName: String,
    saves_confirmed: Option<bool>,
@@ -271,7 +307,7 @@ index 4e57acf..f67968c 100644
  ) -> Result<PatchInstallResult, String> {
    // Guard: only one install per version at a time.
    let cancel_key = format!("patch-install:{}", &versionName);
-@@ -1073,12 +1074,13 @@ pub async fn start_install_patch(
+@@ -1073,12 +1089,13 @@ pub async fn start_install_patch(
      &versionName,
      &patchName,
      saves_confirmed.unwrap_or(false),
@@ -286,7 +322,7 @@ index 4e57acf..f67968c 100644
        log_full_error(e);
      }
    }
-@@ -1160,6 +1162,7 @@ async fn start_install_patch_inner(
+@@ -1160,6 +1177,7 @@ async fn start_install_patch_inner(
    version_name: &str,
    patch_name: &str,
    saves_confirmed: bool,
@@ -294,7 +330,7 @@ index 4e57acf..f67968c 100644
    cancel_rx: &mut broadcast::Receiver<()>,
  ) -> Result<PatchInstallResult> {
    // The tag comes from the updates repo and is used below as a path component
-@@ -1275,6 +1278,14 @@ async fn start_install_patch_inner(
+@@ -1275,6 +1293,14 @@ async fn start_install_patch_inner(
    if (rolling.is_some() || manifest.breaks_saves) && !saves_confirmed {
      bail!("PATCH_SAVE_CONFIRMATION_REQUIRED");
    }
@@ -309,7 +345,7 @@ index 4e57acf..f67968c 100644
    if manifest.patch_name.as_deref().is_some_and(|s| !s.is_empty() && s != patch_name) {
      bail!("Patch manifest tag does not match '{}'", patch_name);
    }
-@@ -1604,8 +1615,9 @@ async fn start_install_patch_inner(
+@@ -1604,8 +1630,9 @@ async fn start_install_patch_inner(
  
    // The patch is fully applied and recorded above; the engine step comes
    // last and never rolls it back (a failure only shows as "needs update").
@@ -1083,7 +1119,7 @@ index ead1183..b2b4671 100644
      // Try the static release index first (0 API calls).
      let provider_id = api_client.current_provider()?.id();
 diff --git a/src-tauri/src/setup.rs b/src-tauri/src/setup.rs
-index e4c5082..c4547b8 100644
+index e4c5082..da2b087 100644
 --- a/src-tauri/src/setup.rs
 +++ b/src-tauri/src/setup.rs
 @@ -90,7 +90,8 @@ pub fn setup_panic_logger(logger: Arc<std::sync::Mutex<Logger>>) {
@@ -1117,6 +1153,18 @@ index e4c5082..c4547b8 100644
          if let Err(e) = config_guard.save() {
            log::error!("game_tracker: failed to persist cleared tracked_game: {}", e);
          }
+@@ -536,7 +544,10 @@ pub fn tauri_setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+         };
+         let version_names: Vec<String> = {
+           let cfg = config_arc_clone_b.lock().await;
+-          cfg.installed_versions.values().map(|v| v.name.clone()).collect()
++          let versions = cfg.installed_versions.values();
++          #[cfg(feature = "native-macos")]
++          let versions = versions.filter(|v| !crate::utils::native_macos::without_release(v, false));
++          versions.map(|v| v.name.clone()).collect()
+         };
+ 
+         // Run patch checks in parallel with 10s timeout each.
 diff --git a/src-tauri/src/utils/engine.rs b/src-tauri/src/utils/engine.rs
 index 7cc4caa..46712d8 100644
 --- a/src-tauri/src/utils/engine.rs
@@ -1293,6 +1341,60 @@ index de201dd..6171020 100644
    let showFill = $derived(mode === "installing" || mode === "downloading");
  
    function primary() {
+diff --git a/src/Components/Home/VersionPicker.svelte b/src/Components/Home/VersionPicker.svelte
+index 05d18ee..a704bd1 100644
+--- a/src/Components/Home/VersionPicker.svelte
++++ b/src/Components/Home/VersionPicker.svelte
+@@ -6,10 +6,10 @@
+   import { ChevronDown, TriangleAlert, RefreshCw, Check, LayoutGrid } from "lucide-svelte";
+   import { Cover, ProgressBar } from "../../ui";
+   import { selectedVersion } from "../../store/upload";
+-  import { moveProgress } from "../../store/main";
++  import { localVersions, moveProgress } from "../../store/main";
+   import { versionTasks, engineOps, isVersionBusy } from "../../store/engine";
+   import { openSection } from "../../store/menu";
+-  import { patchChecks, missingPatches } from "../../lib/patchCheck";
++  import { isOwnBuild, patchChecks, missingPatches, type PatchCheckState } from "../../lib/patchCheck";
+   import { patchInstallFor } from "../../lib/patchInstall";
+   import { launchableVersions, selectedVersionInfo, chooseVersion } from "../../lib/launch";
+   import { lastInstalledPatch, onboardingTarget } from "../../lib/startup";
+@@ -31,6 +31,9 @@
+   });
+   let movePct = $derived(v ? $moveProgress.get(v.name)?.percentage : undefined);
+ 
++  const actual = (version: Version | undefined, pc: PatchCheckState | undefined) =>
++    $_(isOwnBuild(version, pc) ? "ui.mac.patches.ownBuildShort" : "ui.home.dock.status.actual");
++
+   type Status = { tone: "ok" | "red" | "amber" | "dim"; text: string };
+   function statusOf(name: string): Status {
+     const i = $patchInstallFor(name);
+@@ -42,7 +45,7 @@
+     const n = missingPatches(pc).length;
+     if (n > 0) return { tone: "red", text: $_("ui.home.dock.status.patches", { values: { count: n } }) };
+     if (pc.state === "error") return { tone: "dim", text: $_("ui.home.dock.status.unchecked") };
+-    return { tone: "ok", text: $_("ui.home.dock.status.actual") };
++    return { tone: "ok", text: actual($localVersions.get(name), pc) };
+   }
+ 
+   async function pick(name: string) {
+@@ -79,7 +82,7 @@
+             {:else if missing > 0}
+               <span class="red"><TriangleAlert size={12} /> {$_("ui.home.dock.status.patches", { values: { count: missing } })}</span>
+             {:else if check?.state === "ok"}
+-              <span class="ui-dim">· {$_("ui.home.dock.status.actual")}</span>
++              <span class="ui-dim">· {actual(v, check)}</span>
+             {/if}
+           </span>
+         {:else}
+@@ -96,7 +99,7 @@
+           {:else if missing > 0}
+             <span class="line red"><TriangleAlert size={13} />{$_("ui.home.dock.missing", { values: { count: missing } })}</span>
+           {:else if check?.state === "ok"}
+-            <span class="line ok"><Check size={13} />{$_("ui.home.dock.status.actual")}</span>
++            <span class="line ok"><Check size={13} />{actual(v, check)}</span>
+           {:else if check?.state === "checking"}
+             <span class="line ui-dim">{$_("ui.home.dock.status.checking")}</span>
+           {:else if check?.state === "error"}
 diff --git a/src/Components/Shell/Titlebar.svelte b/src/Components/Shell/Titlebar.svelte
 index c7b74bf..f8ed71f 100644
 --- a/src/Components/Shell/Titlebar.svelte
@@ -1346,6 +1448,28 @@ index f8a9226..5169524 100644
          <div class="engine">
            <span class="lbl">{$_("app.engine.edition")}</span>
            <select class="ui-select" bind:value={engineEdition}>
+diff --git a/src/Components/Versions/VersionPatches.svelte b/src/Components/Versions/VersionPatches.svelte
+index 4c537c8..f365ee7 100644
+--- a/src/Components/Versions/VersionPatches.svelte
++++ b/src/Components/Versions/VersionPatches.svelte
+@@ -7,7 +7,7 @@
+   import { patchInstallProgress } from "../../store/main";
+   import { engineProgress, isVersionBusy } from "../../store/engine";
+   import { engineProgressPercent } from "../../lib/engine";
+-  import { patchChecks, missingPatches, missingSize } from "../../lib/patchCheck";
++  import { isOwnBuild, patchChecks, missingPatches, missingSize } from "../../lib/patchCheck";
+   import { patchInstallFor, pauseInstallPatch, discardPatchDownload, refreshPatchPartials, pausedNext } from "../../lib/patchInstall";
+   import {
+     fmtBytes,
+@@ -104,6 +104,8 @@
+     {/snippet}
+     {#if !st?.result && st?.state !== "error"}
+       <div class="empty ui-muted">{st?.state === "checking" ? $_("app.patches.checking") : $_("ui.versions.patches.notChecked")}</div>
++    {:else if isOwnBuild(version, st)}
++      <div class="empty ui-muted">{$_("ui.mac.patches.ownBuild")}</div>
+     {:else if available.length === 0}
+       <div class="empty ui-ok"><CheckCircle2 size={14} /> {$_("app.patches.upToDate")}</div>
+     {:else}
 diff --git a/src/Dialogs/AddVersion.svelte b/src/Dialogs/AddVersion.svelte
 index 9904f22..2570434 100644
 --- a/src/Dialogs/AddVersion.svelte
@@ -1414,19 +1538,28 @@ index 9904f22..2570434 100644
  </Modal>
  
 diff --git a/src/Dialogs/StartupCheck.svelte b/src/Dialogs/StartupCheck.svelte
-index 723393a..a06344b 100644
+index 723393a..edb42f7 100644
 --- a/src/Dialogs/StartupCheck.svelte
 +++ b/src/Dialogs/StartupCheck.svelte
-@@ -10,6 +10,7 @@
-   import { missingPatches, missingSize } from "../lib/patchCheck";
+@@ -7,9 +7,10 @@
+   import { UiButton } from "../ui";
+   import { startupState, launcherDwnNeedUpdate, launcherDwnProgress, launcherDwnVersion, gameStatus } from "../store/main";
+   import { selectedVersion } from "../store/upload";
+-  import { missingPatches, missingSize } from "../lib/patchCheck";
++  import { isOwnBuild, missingPatches, missingSize } from "../lib/patchCheck";
    import { installNextPatch, patchInstallFor } from "../lib/patchInstall";
-   import { addonsWarning, addonsProblems, mergeWarning, fileConflicts, openAddons, openMerge, openConflicts, launchApp } from "../lib/launch";
+-  import { addonsWarning, addonsProblems, mergeWarning, fileConflicts, openAddons, openMerge, openConflicts, launchApp } from "../lib/launch";
++  import { addonsWarning, addonsProblems, mergeWarning, fileConflicts, openAddons, openMerge, openConflicts, launchApp, selectedVersionInfo } from "../lib/launch";
 +  import { IS_MAC } from "../lib/platform";
    import { launcherUpdateError, retryLauncherUpdate } from "../lib/launcherUpdate";
    import {
      showStartupCheck,
-@@ -82,8 +83,10 @@
-       out.push({ id: "patches", state: "ok", title: $_("ui.home.check.patches"), text: $_("ui.home.check.patchesOk") });
+@@ -79,11 +80,13 @@
+     } else if (!pc || pc.state === "checking") {
+       out.push({ id: "patches", state: "pending", title: $_("ui.home.check.patches"), text: $_("ui.home.check.checking") });
+     } else {
+-      out.push({ id: "patches", state: "ok", title: $_("ui.home.check.patches"), text: $_("ui.home.check.patchesOk") });
++      out.push({ id: "patches", state: "ok", title: $_("ui.home.check.patches"), text: $_(isOwnBuild($selectedVersionInfo, pc) ? "ui.mac.patches.ownBuild" : "ui.home.check.patchesOk") });
      }
  
 -    // Launcher
@@ -1676,6 +1809,30 @@ index 8106050..d3c768b 100644
    await invoke("open_explorer", { path, createDir: true });
  }
  export function openVersionPage(name: string, anchor?: string) {
+diff --git a/src/lib/patchCheck.ts b/src/lib/patchCheck.ts
+index 204d7a5..dfcb8b0 100644
+--- a/src/lib/patchCheck.ts
++++ b/src/lib/patchCheck.ts
+@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
+ import { get, writable } from "svelte/store";
+ import { createMapStore } from "../store/helpers";
+ import { localVersions, patchCheckResults } from "../store/main";
++import { IS_MAC } from "./platform";
+ 
+ /**
+  * Shared patch check (plan §5): one place for home, dock, versions grid and the version page.
+@@ -79,6 +80,11 @@ export async function checkAllInstalled(selected: string | undefined, force = fa
+   }
+ }
+ 
++/** Mac: a build added from its folder that no release of Global War matches (e.g. with Zone Tactics built in). */
++export function isOwnBuild(v: Version | undefined, st: PatchCheckState | undefined): boolean {
++  return IS_MAC && !!v?.is_local && !v.installed_updates?.length && st?.state === "ok" && !st.result?.patches.length;
++}
++
+ /** Missing (not downloaded) patches of a version, in install order. */
+ export function missingPatches(st: PatchCheckState | undefined): PatchInfo[] {
+   const r = st?.result;
 diff --git a/src/lib/patchInstall.ts b/src/lib/patchInstall.ts
 index bbfc24d..aebeb36 100644
 --- a/src/lib/patchInstall.ts

@@ -267,6 +267,13 @@ fn release_of(dir: &Path) -> Option<(&'static str, &'static str)> {
   (!crate::utils::patch_markers::read_installed_patches(dir).is_empty()).then_some(PATCHED_RELEASE)
 }
 
+/// A build added from its folder with no marks of patches: Global War has no release of it, so there are no patches to
+/// look for. `known_name`: the index of releases was read and does not have the name of the build.
+pub fn without_release(version: &Version, known_name: bool) -> bool {
+  let own = version.path.starts_with(LOCAL_GAME_KEY) || (known_name && version.origin == VersionOrigin::Manual);
+  own && release_of(Path::new(&version.installed_path)).is_none()
+}
+
 #[derive(serde::Serialize)]
 pub struct GameFolder {
   /// The resources of the game are there.
@@ -409,6 +416,23 @@ mod tests {
     link_addons_at(&game, &runtime).unwrap();
     assert!(runtime.join("addons/mod_b/addon.ltx").is_file() && !runtime.join("addons").is_symlink());
     let _ = std::fs::remove_dir_all(&root);
+  }
+
+  #[test]
+  fn an_own_build_has_no_patches_to_look_for() {
+    let game = temp("own-build");
+    std::fs::create_dir_all(&game).unwrap();
+    let version = |path: &str, origin| Version { path: path.into(), installed_path: game.to_string_lossy().into_owned(), origin, ..Default::default() };
+    // The entry of an earlier launcher has no origin
+    let earlier = version(LOCAL_GAME_KEY, VersionOrigin::Unknown);
+    let by_hand = version("My build", VersionOrigin::Manual);
+    let downloaded = version("Global-War-0.5.2", VersionOrigin::Catalog);
+    assert!(without_release(&earlier, false) && without_release(&earlier, true));
+    assert!(!without_release(&by_hand, false) && without_release(&by_hand, true));
+    assert!(!without_release(&downloaded, true));
+    write(&game.join("appdata/patches/2026.12.31-Dev.1.json"), r#"{"name":"2026.12.31-Dev.1"}"#);
+    assert!(!without_release(&earlier, true) && !without_release(&by_hand, true));
+    let _ = std::fs::remove_dir_all(&game);
   }
 
   #[test]
