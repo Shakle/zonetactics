@@ -8,6 +8,11 @@ import re
 import sys
 
 
+# The macOS library of the official addon gw_eoc is older than the Windows one: it reads its settings from the former
+# folder. The copy lives only in the runtime, so it follows every patch of the game.
+FORMER_FOLDERS = {"configs/plugins/gw_eoc/": "configs/misc/gw_eoc/"}
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -36,6 +41,23 @@ def native_content(key, data):
         data = (b"-- Native macOS Lua module search paths.\n"
                 b'package.path = package.path .. ";./gamedata/?.script;./gamedata/?.lua"\n') + data
     return data
+
+
+def game_files(source, folder):
+    """The files of a gamedata folder by the keys they get in the runtime."""
+    files = {}
+    for src in sorted(source.rglob("*")):
+        if not src.is_file() or src.name == ".DS_Store":
+            continue
+        relative = src.relative_to(source).as_posix()
+        # Engine lookups lowercase font names on POSIX.
+        if folder == "fonts":
+            relative = relative.lower()
+        files[f"{folder}/{relative}"] = src
+    for current, former in FORMER_FOLDERS.items():
+        for key in [k for k in files if k.startswith(current)]:
+            files.setdefault(former + key[len(current):], files[key])
+    return files
 
 
 def apply_graphics_profile(game, runtime):
@@ -101,14 +123,7 @@ def prepare(game, runtime):
                 raise RuntimeError(f"Unexpected resource link: {target}")
             target.unlink()
         target.mkdir(parents=True, exist_ok=True)
-        for src in sorted(source.rglob("*")):
-            if not src.is_file() or src.name == ".DS_Store":
-                continue
-            relative = src.relative_to(source)
-            # Engine lookups lowercase font names on POSIX.
-            if folder == "fonts":
-                relative = Path(str(relative).lower())
-            key = f"{folder}/{relative.as_posix()}"
+        for key, src in game_files(source, folder).items():
             dest = runtime / "gamedata" / key
             raw = src.read_bytes()
             output = native_content(key, raw)
