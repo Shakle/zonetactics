@@ -6,7 +6,7 @@
   "platform": "macOS",
   "architecture": "arm64",
   "minimum_macos": "14.0",
-  "engine_sha256": "357c171d09e040fb8a6ae7705b052c789f6f9ebdd0a597fc0a054c55a04c3a94",
+  "engine_sha256": "09d0fb1aabf4e709211fdb14c6a9177f7b631ecc38899ff59530beba4054f421",
   "runtime_tested_on_macos": true,
   "test_macos": "26.7.1",
   "test_hardware": "MacBook Pro Apple M2 Pro",

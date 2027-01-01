@@ -99,14 +99,14 @@ gw_install_engine_extras() {
 
 gw_prepare_runtime() {
     gw_find_brew
-    gw_install_formulae sdl2-compat lzo libogg libvorbis theora jpeg-turbo
+    gw_install_formulae sdl2-compat openal-soft lzo libogg libvorbis theora jpeg-turbo
     mkdir -p "$GW_RUNTIME_ROOT/bin" "$GW_RUNTIME_ROOT/gamedata" \
         "$GW_RUNTIME_ROOT/appdata/logs" "$GW_RUNTIME_ROOT/appdata/screenshots" \
         "$GW_RUNTIME_ROOT/appdata/savedgames"
 
     [ -f "$GW_NATIVE_DIR/prebuilt/bin/xr_3da" ] || gw_die 'The native executable is missing. Run Build-Mac.command.'
     GW_PREBUILT_HASH="$(/usr/bin/shasum -a 256 "$GW_NATIVE_DIR/prebuilt/bin/xr_3da" | /usr/bin/awk '{print $1}')"
-    [ "$GW_PREBUILT_HASH" = 357c171d09e040fb8a6ae7705b052c789f6f9ebdd0a597fc0a054c55a04c3a94 ] \
+    [ "$GW_PREBUILT_HASH" = 09d0fb1aabf4e709211fdb14c6a9177f7b631ecc38899ff59530beba4054f421 ] \
         || gw_die 'The bundled native executable has an unexpected checksum.'
     GW_INSTALL_ENGINE=0
     if [ ! -f "$GW_RUNTIME_ROOT/bin/xr_3da" ]; then

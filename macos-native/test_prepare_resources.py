@@ -1,6 +1,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 
@@ -93,6 +94,67 @@ class ShaderFixes(unittest.TestCase):
                 fixed = module.native_content("shaders/gl/iostructs/v_model_skinned.h", header)
                 self.assertEqual(fixed, header.replace(b"#ifdef\tSKIN_0", b"#if defined(SKIN_NONE) || defined(SKIN_0)"))
                 self.assertEqual(module.native_content("shaders/gl/iostructs/v_model_skinned.h", fixed), fixed)
+
+    def test_gather_with_a_changing_offset_is_replaced_once(self):
+        line = (b"            float4 v = mask( lessThanEqual( tc.zzzz, %s ), float4(1.0), float4(0.0)); ")
+        for newline in (b"\r\n", b"\n"):
+            with self.subTest(newline=newline):
+                plain = newline.join((b"{", line % b"textureGatherOffset( s_dmap, tc.xy, int2( col, row ) )", b"}", b""))
+                fixed = module.native_content("shaders/gl/shadow.h", plain)
+                self.assertEqual(fixed, newline.join((
+                    b"{", b"            // Parallels GL: dynamic gather offsets fail to compile; shift by whole texels.",
+                    b"            float2 gather_tc = tc.xy + float2( col, row ) / float2( textureSize( s_dmap, 0 ) );",
+                    line % b"textureGather( s_dmap, gather_tc )", b"}", b"")))
+                self.assertEqual(module.native_content("shaders/gl/shadow.h", fixed), fixed)
+
+
+class VolumeTextures(unittest.TestCase):
+    KEY = "textures/water/water_sbumpvolume.dds"
+
+    def folders(self, tmp, content):
+        game, runtime = Path(tmp) / "game", Path(tmp) / "runtime"
+        texture = game / "gamedata" / self.KEY
+        texture.parent.mkdir(parents=True)
+        texture.write_bytes(content)
+        return game, runtime, texture
+
+    @staticmethod
+    def volume():
+        """4x4x2 in DXT5: a red layer, and a blue one with every kind of index in the first row."""
+        head = bytearray(128)
+        head[:4], head[84:88] = b"DDS ", b"DXT5"
+        struct.pack_into("<II", head, 12, 4, 4)
+        struct.pack_into("<I", head, 24, 2)
+        red = bytes([255, 0]) + bytes(6) + struct.pack("<HHI", 0xF800, 0, 0)
+        blue = bytes([70, 0]) + (0 | 1 << 3 | 2 << 6 | 7 << 9).to_bytes(6, "little") + struct.pack("<HHI", 0x001F, 0, 0b11100100)
+        return bytes(head) + red + blue
+
+    def test_other_content_stays_untouched(self):
+        for content in (b"another version of the texture", self.volume()):
+            with self.subTest(size=len(content)), tempfile.TemporaryDirectory() as tmp:
+                game, runtime, texture = self.folders(tmp, content)
+                module.unpack_volume_textures(game, runtime)
+                # A known source with a result that is not the expected one is not written either
+                module.unpack_volume_textures(game, runtime, {self.KEY: (module.digest(content), "0" * 64)})
+                self.assertEqual(texture.read_bytes(), content)
+                self.assertEqual([p.name for p in texture.parent.iterdir()], [texture.name])
+                self.assertFalse(runtime.exists())
+
+    def test_volume_is_unpacked_once_and_the_original_is_kept(self):
+        raw = self.volume()
+        pixels = bytes((0, 0, 255, 255)) * 16  # BGRA
+        pixels += bytes((255, 0, 0, 70, 0, 0, 0, 0, 170, 0, 0, 60, 85, 0, 0, 10)) + bytes((255, 0, 0, 70)) * 12
+        output = module.unpack_volume(raw)
+        self.assertEqual(output[128:], pixels)
+        self.assertEqual(struct.unpack_from("<IIIII", output, 12), (4, 4, 16, 2, 0))
+        self.assertEqual(struct.unpack_from("<IIII", output, 76), (32, 0x41, 0, 32))
+        with tempfile.TemporaryDirectory() as tmp:
+            game, runtime, texture = self.folders(tmp, raw)
+            table = {self.KEY: (module.digest(raw), module.digest(output))}
+            for _ in range(2):
+                module.unpack_volume_textures(game, runtime, table)
+                self.assertEqual(texture.read_bytes(), output)
+                self.assertEqual([p.read_bytes() for p in runtime.rglob("*.dds")], [raw])
 
 
 class FormerFolders(unittest.TestCase):

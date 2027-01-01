@@ -3,8 +3,10 @@
 import hashlib
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import re
+import struct
 import sys
 
 
@@ -37,6 +39,13 @@ def native_content(key, data):
         # Models without skinning declare the normal with three components, and Apple GLSL checks it.
         data = re.sub(rb"^#ifdef[ \t]+SKIN_0[ \t]*(?=\r?\n[^\n]*float3\s+v_model_N\b)",
                       b"#if defined(SKIN_NONE) || defined(SKIN_0)", data, flags=re.M)
+    elif key == "shaders/gl/shadow.h":
+        # Apple GLSL takes only a constant offset in textureGatherOffset: shift the coordinates by whole texels instead.
+        data = re.sub(rb"(?m)^([ \t]*)(float4 v = mask\( lessThanEqual\( tc\.zzzz, )textureGatherOffset\( s_dmap, tc\.xy, int2\( col, row \) \)"
+                      rb"( \), float4\(1\.0\), float4\(0\.0\)\);[ \t]*)(\r?\n)",
+                      rb"\1// Parallels GL: dynamic gather offsets fail to compile; shift by whole texels.\4"
+                      rb"\1float2 gather_tc = tc.xy + float2( col, row ) / float2( textureSize( s_dmap, 0 ) );\4"
+                      rb"\1\2textureGather( s_dmap, gather_tc )\3\4", data)
     elif key == "scripts/_g.script":
         data = (b"-- Native macOS Lua module search paths.\n"
                 b'package.path = package.path .. ";./gamedata/?.script;./gamedata/?.lua"\n') + data
@@ -66,6 +75,85 @@ def lower_name(path):
         if entry.name != path.name and entry.name.lower() == path.name and entry.samefile(path):
             entry.rename(path)
             return
+
+
+# OpenGL on macOS does not take compressed 3D textures.
+# The only accepted input is the file of the game, the only accepted output is the file that was played with on a Mac.
+VOLUME_TEXTURES = {
+    "textures/water/water_sbumpvolume.dds": (
+        "97aa08817b473e22c22bf6a7eeb27172b96261b6599905c20cf15b141a0cd72d",
+        "22e2963c307feb7b5f552a58a53f8224f17eacb86a808b9fb0bf5b16924112e4"),
+}
+
+
+def c565(v):
+    r, g, b = v >> 11, v >> 5 & 63, v & 31
+    return b << 3 | b >> 2, g << 2 | g >> 4, r << 3 | r >> 2
+
+
+def unpack_dxt5(data, w, h, d):
+    """All layers of a DXT5 volume without mips as BGRA."""
+    out = bytearray(w * h * d * 4)
+    pos = 0
+    for z in range(d):
+        for by in range(0, h, 4):
+            for bx in range(0, w, 4):
+                a0, a1 = data[pos], data[pos + 1]
+                abits = int.from_bytes(data[pos + 2:pos + 8], "little")
+                v0, v1, cbits = struct.unpack_from("<HHI", data, pos + 8)
+                pos += 16
+                if a0 > a1:
+                    alpha = [a0, a1] + [((7 - i) * a0 + i * a1) // 7 for i in range(1, 7)]
+                else:
+                    alpha = [a0, a1] + [((5 - i) * a0 + i * a1) // 5 for i in range(1, 5)] + [0, 255]
+                p, q = c565(v0), c565(v1)
+                colors = (p, q, tuple((2 * x + y) // 3 for x, y in zip(p, q)),
+                          tuple((x + 2 * y) // 3 for x, y in zip(p, q)))
+                for i in range(16):
+                    o = ((z * h + by + (i >> 2)) * w + bx + (i & 3)) * 4
+                    out[o:o + 3] = bytes(colors[cbits >> 2 * i & 3])
+                    out[o + 3] = alpha[abits >> 3 * i & 7]
+    return bytes(out)
+
+
+def unpack_volume(raw):
+    """A DXT5 volume .dds as an uncompressed one, None for anything else."""
+    if len(raw) < 128 or raw[:4] != b"DDS " or raw[84:88] != b"DXT5":
+        return None
+    h, w = struct.unpack_from("<II", raw, 12)
+    d, mips = struct.unpack_from("<II", raw, 24)
+    if mips > 1 or len(raw) != 128 + w * h * d:
+        return None
+    head = bytearray(raw[:128])
+    struct.pack_into("<I", head, 20, w * 4)
+    struct.pack_into("<IIIIIIII", head, 76, 32, 0x41, 0, 32, 0xff0000, 0xff00, 0xff, 0xff000000)
+    return bytes(head) + unpack_dxt5(raw[128:], w, h, d)
+
+
+def unpack_volume_textures(game, runtime, table=VOLUME_TEXTURES):
+    """In the game folder, as in the copy that was played with. The original goes to the runtime first."""
+    for key, (source, result) in table.items():
+        path = game / "gamedata" / key
+        if not path.is_file():
+            continue
+        try:
+            raw = path.read_bytes()
+            if digest(raw) != source:
+                continue  # done already, or another version of the texture: left alone
+            output = unpack_volume(raw)
+            if output is None or digest(output) != result:
+                print(f"Left as it is: {key}")
+                continue
+            backup = runtime / ".native-backups" / source / key
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            if not backup.exists():
+                backup.write_bytes(raw)
+            temp = path.with_name(path.name + ".tmp")
+            temp.write_bytes(output)
+            os.replace(temp, path)
+            print(f"Unpacked for macOS: {key} (original: {backup})")
+        except OSError as error:
+            print(f"Left as it is: {key}: {error}")  # a read-only game folder must not stop the start
 
 
 def apply_graphics_profile(game, runtime):
@@ -205,6 +293,7 @@ def prepare(game, runtime):
             if updated != data:
                 profile.write_bytes(updated)
 
+    unpack_volume_textures(game, runtime)
     apply_graphics_profile(game, runtime)
 
 
