@@ -26,5 +26,28 @@
       "../../prepare-resources.py": "native/prepare-resources.py",
       "../../prebuilt/bin": "native/prebuilt/bin"
     }
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "GWD Launcher Mac",
+        "minWidth": 1200,
+        "width": 1200,
+        "minHeight": 730,
+        "height": 730,
+        "decorations": true,
+        "resizable": true,
+        "fullscreen": false,
+        "center": true,
+        "dragDropEnabled": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "theme": "Dark",
+        "trafficLightPosition": {
+          "x": 16,
+          "y": 30
+        }
+      }
+    ]
   }
 }

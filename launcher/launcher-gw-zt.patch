@@ -1119,7 +1119,7 @@ index ead1183..b2b4671 100644
      // Try the static release index first (0 API calls).
      let provider_id = api_client.current_provider()?.id();
 diff --git a/src-tauri/src/setup.rs b/src-tauri/src/setup.rs
-index e4c5082..da2b087 100644
+index e4c5082..e9141af 100644
 --- a/src-tauri/src/setup.rs
 +++ b/src-tauri/src/setup.rs
 @@ -90,7 +90,8 @@ pub fn setup_panic_logger(logger: Arc<std::sync::Mutex<Logger>>) {
@@ -1165,6 +1165,26 @@ index e4c5082..da2b087 100644
          };
  
          // Run patch checks in parallel with 10s timeout each.
+@@ -612,6 +623,19 @@ fn restart_app(app_handle: &tauri::AppHandle) {
+   // blocking shutdown + restart sequence executes outside the async executor.
+   let handle = app_handle.clone();
+   std::thread::spawn(move || {
++    // A background scheduler stall can look like wake. Keep the launcher and
++    // its timer alive for both a pending launch and a running game.
++    #[cfg(feature = "native-macos")]
++    {
++      let Some(tracker) = handle.try_state::<Arc<GameTracker>>() else {
++        return;
++      };
++      if tauri::async_runtime::block_on(tracker.status()).running {
++        log::info!("Wake detected during a game session, keeping the launcher running");
++        return;
++      }
++    }
++
+     // Flush downloads/uploads before dying so progress is not lost.
+     tauri::async_runtime::block_on(crate::handlers::window::graceful_shutdown(&handle));
+ 
 diff --git a/src-tauri/src/utils/engine.rs b/src-tauri/src/utils/engine.rs
 index 7cc4caa..46712d8 100644
 --- a/src-tauri/src/utils/engine.rs
@@ -1396,10 +1416,23 @@ index 05d18ee..a704bd1 100644
              <span class="line ui-dim">{$_("ui.home.dock.status.checking")}</span>
            {:else if check?.state === "error"}
 diff --git a/src/Components/Shell/Titlebar.svelte b/src/Components/Shell/Titlebar.svelte
-index c7b74bf..f8ed71f 100644
+index c7b74bf..68a029d 100644
 --- a/src/Components/Shell/Titlebar.svelte
 +++ b/src/Components/Shell/Titlebar.svelte
-@@ -16,6 +16,7 @@
+@@ -5,17 +5,19 @@
+   import { getCurrentWindow } from "@tauri-apps/api/window";
+   import { saveWindowState, StateFlags } from "@tauri-apps/plugin-window-state";
+   import { _, locale } from "svelte-i18n";
+-  import { X, Minus, Square, Copy, RefreshCw, ArrowLeft, ArrowRight } from "lucide-svelte";
++  import { X, Minus, Square, Copy, RefreshCw, ArrowLeft, ArrowRight, ChevronLeft, ChevronRight } from "lucide-svelte";
+   import { canGoBack, canGoForward, goBack, goForward } from "../../store/menu";
+ 
+   import { Lang } from "../../consts";
+   import {
++    appConfig,
+     launcherDwnNeedUpdate,
+     launcherDwnProgress,
+     launcherDwnVersion,
      newLauncherVersionDownloaded,
      startupState,
    } from "../../store/main";
@@ -1407,7 +1440,20 @@ index c7b74bf..f8ed71f 100644
    import { initLauncherUpdate, launcherUpdateError, retryLauncherUpdate } from "../../lib/launcherUpdate";
  
    let isMaximized = $state(false);
-@@ -72,6 +73,8 @@
+@@ -28,8 +30,10 @@
+   const onWinChange = async () => {
+     isMaximized = await win.isMaximized();
+   };
+-  win.onMoved(onWinChange);
+-  win.onResized(onWinChange);
++  if (!IS_MAC) {
++    win.onMoved(onWinChange);
++    win.onResized(onWinChange);
++  }
+ 
+   async function close() {
+     await invoke("app_exit");
+@@ -72,6 +76,8 @@
  
    let server = $derived($startupState.providers.status as "ok" | "pending" | "error");
    let launcherState = $derived.by(() => {
@@ -1416,15 +1462,96 @@ index c7b74bf..f8ed71f 100644
      if ($launcherUpdateError) return "failed";
      if ($launcherDwnNeedUpdate && $launcherDwnVersion) return $launcherDwnProgress >= 100 ? "ready" : "downloading";
      if (!$launcherDwnNeedUpdate && $launcherDwnVersion) return "latest";
-@@ -84,7 +87,7 @@
- <header class="titlebar">
-   <div class="drag" data-tauri-drag-region role="presentation" ondblclick={toggleMaximize}>
-     <img class="logo" src="/static/ui/logo.svg" alt="" data-tauri-drag-region />
+@@ -81,16 +87,16 @@
+   });
+ </script>
+ 
+-<header class="titlebar">
+-  <div class="drag" data-tauri-drag-region role="presentation" ondblclick={toggleMaximize}>
+-    <img class="logo" src="/static/ui/logo.svg" alt="" data-tauri-drag-region />
 -    <span class="app" data-tauri-drag-region>GWD Launcher <span class="ver">{version}</span></span>
-+    <span class="app" data-tauri-drag-region>{APP_NAME} <span class="ver">{version}</span></span>
++<header class="titlebar" class:mac={IS_MAC} style:--scale={IS_MAC ? ($appConfig.ui_scale ?? 1) : 1}>
++  <div class="drag" data-tauri-drag-region role="presentation" ondblclick={IS_MAC ? undefined : toggleMaximize}>
++    {#if !IS_MAC}<img class="logo" src="/static/ui/logo.svg" alt="" data-tauri-drag-region />{/if}
++    <span class="app" data-tauri-drag-region>{APP_NAME} <span class="ver" data-tauri-drag-region>{version}</span></span>
      <span class="hist">
        <button class="hbtn" onclick={goBack} disabled={!$canGoBack} title={$_("ui.titlebar.back")} aria-label={$_("ui.titlebar.back")}>
-         <ArrowLeft size={15} />
+-        <ArrowLeft size={15} />
++        {#if IS_MAC}<ChevronLeft size={17} strokeWidth={2.2} />{:else}<ArrowLeft size={15} />{/if}
+       </button>
+       <button class="hbtn" onclick={goForward} disabled={!$canGoForward} title={$_("ui.titlebar.forward")} aria-label={$_("ui.titlebar.forward")}>
+-        <ArrowRight size={15} />
++        {#if IS_MAC}<ChevronRight size={17} strokeWidth={2.2} />{:else}<ArrowRight size={15} />{/if}
+       </button>
+     </span>
+     <span class="sep"></span>
+@@ -123,6 +129,13 @@
+     {/if}
+   </div>
+ 
++  {#if IS_MAC}
++    <button class="mac-language" onclick={toggleLang}
++      title={$_("ui.titlebar.lang", { values: { lang: currentLang.toUpperCase() } })}
++      aria-label={currentLang === Lang.Ru ? "Переключить на English" : "Switch to Русский"}>
++      {currentLang.toUpperCase()}
++    </button>
++  {:else}
+   <button
+     class="wbtn lang"
+     onclick={toggleLang}
+@@ -143,6 +156,7 @@
+   <button class="wbtn close" onclick={close} title={$_("ui.titlebar.close")} aria-label={$_("ui.titlebar.close")}>
+     <X size={16} />
+   </button>
++  {/if}
+ </header>
+ 
+ <style>
+@@ -156,6 +170,44 @@
+     position: relative;
+     z-index: 20;
+   }
++  /* Keep the toolbar in native points even when WebKit zooms the game UI. */
++  .mac {
++    zoom: calc(1 / var(--scale));
++    /* The native window controls on this Mac are centered 17 pt from the top. */
++    flex: 0 0 34px;
++    height: 34px;
++    border-bottom: 0;
++    box-shadow: inset 0 -1px var(--c-line);
++    font-family: -apple-system, system-ui, sans-serif;
++    background: #181a1c;
++    align-items: center;
++  }
++  .mac .drag {
++    height: 100%;
++    padding-left: 80px;
++  }
++  .mac .app {
++    position: absolute;
++    left: 50%;
++    transform: translateX(-50%);
++    font-size: 13px;
++  }
++  .mac .sep { display: none; }
++  .mac .srv { margin-left: auto; font-size: 12px; }
++  .mac .hbtn { border-radius: 6px; width: 26px; height: 26px; padding: 0; }
++  .mac-language {
++    margin: 0 12px;
++    padding: 5px 8px;
++    background: transparent;
++    border: 0;
++    border-radius: 6px;
++    color: var(--c-text-2);
++    min-width: 36px;
++    font: 600 12px/18px -apple-system, system-ui, sans-serif;
++    cursor: pointer;
++  }
++  .mac-language:hover { background: var(--c-hover); color: var(--c-amber-hi); }
++
+   .drag {
+     flex: 1;
+     min-width: 0;
 diff --git a/src/Components/Versions/VersionDownload.svelte b/src/Components/Versions/VersionDownload.svelte
 index f8a9226..5169524 100644
 --- a/src/Components/Versions/VersionDownload.svelte
