@@ -1,0 +1,377 @@
+local profiling = command_line and command_line():find("-ztx_profile",1,true)
+local source = "main"
+local function timed(key, fn)
+  if not profiling then return fn end
+  local zone = "zone_tactics_extra/"..key
+  return function(...) return addons.profile_zone(zone,fn,...) end
+end
+
+local ctx, flags, callbacks, hooks, contact, token, started
+local states, animations, sounds = {}, {}, {}
+local function retain(snd)
+  for i = #sounds,1,-1 do
+    if not sounds[i]:playing() then table.remove(sounds,i) end
+  end
+  if #sounds >= 32 then table.remove(sounds,1) end
+  sounds[#sounds+1] = snd
+  return snd
+end
+
+local function zombie_light(next_fn, n)
+  if ctx and flags.zombied and n and n:alive() and IsStalker(n) and n:character_community() == "zombied" then
+    local item = n:object("device_torch")
+    if item and item:attachable_item_enabled() then item:enable_attachable_item(false) end
+    return
+  end
+  return next_fn(n)
+end
+
+local function listen(name, fn)
+  fn = timed(source.."/"..name,fn)
+  RegisterScriptCallback(name, fn)
+  callbacks[#callbacks+1] = {name, fn}
+end
+
+local function protected(s)
+  return not s or IsLeaderSquad(s) or sim_squad.get_follow_target(s.id)
+    or s:get_squad_community() == sim_brain.actor_faction
+end
+
+local function order(s, id)
+  if protected(s) then return false end
+  sim_squad.set_target(s, id)
+  return s.assigned_target_id == id
+end
+
+local function incoming(point, team)
+  local board = SIMBOARD.smarts[point.id]
+  local n = 0
+  for id in pairs(board and board.squads or {}) do
+    local s = alife_object(id)
+    if s and s.current_action == 0 and s.assigned_target_id == point.id and s:get_squad_community() == team then n = n+1 end
+  end
+  return n
+end
+
+-- The light squad combat of GW works when ours is off in the options
+local light = {}
+local combat = light
+function light.get_role(id)
+  local st = db.storage[id]
+  local slot = st and st.gw_zone_tactics_combat
+  return slot and slot.role and slot.role.kind
+end
+function light.fighting_now(npc)
+  return npc:best_enemy() ~= nil or light.get_role(npc:id()) ~= nil
+end
+function light.enemy_forgotten(npc, enemy)
+  return not enemy:alive() or npc:best_enemy() ~= enemy
+end
+function light.last_combat_at(s)
+  return contact[s.id] or 0
+end
+function light.recent_contact(id)
+  return contact[id] and time_global() - contact[id] < 15000
+end
+function light.gathering(s)
+  for k in s:squad_members() do
+    if light.get_role(k.id) then return true end
+  end
+  return false
+end
+
+local fires, next_check = {}, 0
+local function peaceful(smart)
+  local count, camper = 0, true
+  for id in pairs(smart.npc_info or {}) do
+    local st = db.storage[id]
+    local n = st and st.object
+    if n and IsStalker(n) and n:alive() then
+      if n:best_enemy() or xr_danger.has_danger(n) or combat.get_role(id) then return false end
+      if not IsWounded(n) and n:character_community() ~= "zombied" and not get_object_story_id(id)
+        and not sim_garrison_pack.is_service_section(n:section()) then
+        count = count+1
+        if st.active_scheme ~= "camper" then camper = false end
+      end
+    end
+  end
+  return count > 0, camper
+end
+
+local function campfires()
+  local now = time_global()
+  if now < next_check then return end
+  next_check = now + 2500
+  local pending = {}
+  if not xr_conditions.surge_started() then
+    for name, group in pairs(db.campfire_table_by_smart_names or {}) do
+      for id, binder in pairs(group) do
+        if binder.campfire and not binder.campfire:is_on() then
+          local smart = SIMBOARD:get_smart_by_name(name)
+          if smart then
+            local calm, immediate = peaceful(smart)
+            if calm then
+              local since = fires[id] or now
+              if immediate or now - since >= 25000 then binder.campfire:turn_on()
+              else pending[id] = since end
+            end
+          end
+        end
+      end
+    end
+  end
+  fires = pending
+end
+
+local stop_campaign
+local function hint(value, id)
+  if not ctx or not value then return end
+  local s = alife_object(id)
+  if not s or not IsSquad(s) then return end
+  local report = flags.reports and ctx.gw_squad_reports.status(s)
+  local refill = flags.refill and ctx.gw_squad_refill.status(s,ctx.gw_squad_roster.count(s))
+  if report then value = value .. "\n" .. report end
+  if refill then value = value .. "\n" .. refill end
+  return value
+end
+
+-- The base saves this option under one name and reads it under another when a game loads, so it worked only until then.
+-- The values of Zone Tactics are milder than the almost instant turn of the base.
+local function quick_aim(enabled)
+  if not ctx or not flags.aim or not enabled then return end
+  local console = get_console()
+  for _, command in ipairs({"ai_aim_max_angle 1.0","ai_aim_min_angle 0.25","ai_aim_min_speed 0.36","ai_aim_predict_time 0.34"}) do
+    console:execute(command)
+  end
+end
+
+-- The new game window resets the difficulty to the second one. "Custom War" starts from the player's, the other modes keep
+-- the rules of the base, and leaving the window without a game returns the player's.
+local chosen, window_hooked
+local function hook_window()
+  if window_hooked then return end
+  window_hooked = true
+  local opts = {owner="zone_tactics_extra"}
+  hooks[#hooks+1] = addons.hook_after("ui_mm_faction_select.faction_ui.LoadDifficulty",function(_,window,random)
+    local name = chosen and chosen:match("^gd_(%a+)$")
+    if random or window.gw_mode_id ~= "custom_war" or not name or not window.table_difficulty_money[name] then return end
+    window.list_difficulty:SetText(game.translate_string("gd_"..name))
+    window.selected_difficulty = name
+    window.selected_money = window.table_difficulty_money[name]
+    window:SetDifficulty(name)
+  end,opts)
+  hooks[#hooks+1] = addons.hook_after("gw_new_game.window.back",function(_,window)
+    if chosen and window.page == "categories" then get_console():execute("g_game_difficulty "..chosen) end
+  end,opts)
+end
+
+-- An order of the player in the PDA. The combat keeps to it longer than to an order of the simulation.
+local ordering
+local function player_order(next_fn, target, ...)
+  ordering = {id=target, at=time_global()}
+  local result = next_fn(target, ...)
+  ordering = nil
+  return result
+end
+local function note_order(s, id)
+  if not s or not id then return end
+  if ordering and ordering.id == id and ordering.at == time_global() and s.assigned_target_id == id then
+    s.gw_order_target, s.gw_order_at = id, time_global()
+  elseif s.gw_order_target and s.gw_order_target ~= s.assigned_target_id then
+    s.gw_order_target, s.gw_order_at = nil, nil
+  end
+end
+
+local TAB, FULL = "zone_tactics_extra", "ztx_full_combat"
+local SETTINGS = "ai_tweaks\\gw_squad_combat.ltx"
+-- The combat and the base scripts of this package look for these modules among the global scripts
+local SHARED = {"gw_squad_roster","gw_squad_hunt","gw_garrison_balance","gw_squad_reports","gw_squad_refill",
+  "gw_combat_wounds","gw_zombied","gw_ai_medkits","gw_hit_fx"}
+local full, ini, gw_tactics, gw_support, gw_mode, gw_watch, restore_rules, restore_menu
+
+local function create()
+  callbacks, contact, flags = {}, {}, {}
+  ini = ini_file(SETTINGS)
+  for _, key in ipairs({"campfires","reports","refill","strategy","wounds","medkits","zombied","fx","aim"}) do
+    flags[key] = ini:r_bool_ex("settings","ztx_"..key)
+  end
+  ctx = setmetatable({ RegisterScriptCallback=listen, protected_order=protected, full_combat=full,
+    incoming_count=incoming, set_order=order,
+    xr_sound=setmetatable({retain_sound=retain},{__index=xr_sound}) }, {__index=_G})
+  if profiling then
+    ctx.event_bus = setmetatable({subscribe=function(name,fn,...)
+      return event_bus.subscribe(name,timed(source.."/"..name,fn),...)
+    end},{__index=event_bus})
+  end
+  for _, name in ipairs(SHARED) do
+    source = name
+    ctx[name] = require("scripts.ztx."..name)(ctx)
+    _G[name] = ctx[name]
+  end
+  source = "main"
+end
+
+-- GW runs its own squad combat unless its mode is off. Our fighters must have one commander.
+local function take_combat()
+  gw_tactics = require("scripts.gw_zone_tactics.options")
+  gw_mode = gw_tactics.mode
+  gw_tactics.mode = function() return "off" end
+  addons.register_scheme("squad_combat","gw_squad_combat","stalker")
+  combat = gw_squad_combat
+end
+
+function on_load()
+  addons.options.register_tab({id=TAB, order=988},{owner=TAB})
+  addons.options.register(TAB,{id=FULL, typ="check", default=true},{owner=TAB})
+  full = addons.options.get(TAB..":"..FULL) ~= false and ini_file(SETTINGS):r_bool_ex("settings","enabled",true)
+  _G.ztx_full_combat = full
+  create()
+  if full then take_combat() else combat = light end
+  ctx.gw_squad_combat = combat
+  hooks = {
+    addons.hook("sr_light.check_light", timed("sr_light.check_light",zombie_light)),
+    addons.hook_after("sim_squad.squad_spot_hint", timed("sim_squad.squad_spot_hint",hint)),
+    addons.hook_after("sim_squad.set_target", timed("reports/order",function(_, s, id)
+      if ctx then note_order(s, id) end
+      if ctx and flags.reports and s and id and s.assigned_target_id == id then
+        ctx.gw_squad_reports.order(s, alife_object(id))
+      end
+    end)),
+    addons.hook_after("bind_stalker_ext.actor_on_net_spawn", function()
+      quick_aim(axr_main.config:r_value("mm_options","enable_hardcore_ai_aim",1,false))
+    end)
+  }
+  restore_menu = require("scripts.ztx.menu")("zone_tactics_extra")
+  addons.options.patch("gameplay:hardcore_ai_aim",{on_accept=function(_,_,item) quick_aim(item.ctrl:GetCheck()) end})
+  if ini:r_bool_ex("settings","ztx_difficulty") then
+    window_hooked = false
+    hooks[#hooks+1] = addons.hook_before("ui_main_menu.main_menu.OnButton_credits_clicked",function()
+      chosen = get_console():get_string("g_game_difficulty")
+      hook_window()
+    end)
+  end
+end
+
+function on_game_start()
+  if not ctx or started then return end
+  started = true
+  local function load_module(name, enabled)
+    source = name
+    local mod = ctx[name]
+    if not mod then
+      mod = require("scripts.ztx."..name)(ctx)
+      ctx[name] = mod
+    end
+    if enabled and rawget(mod, "start") then mod.start() end
+    source = "main"
+    return mod
+  end
+  if profiling then
+    local due = 0
+    listen("actor_on_update",function()
+      local now = time_global()
+      if now >= due then
+        due = now + 10000
+        utils.debug("[ztx] sample %s",now)
+        addons.profile_dump("zone_tactics_extra")
+      end
+    end)
+  end
+  local roster = load_module("gw_squad_roster")
+  roster.count = timed("roster/count",roster.count)
+  local hunt = load_module("gw_squad_hunt", flags.strategy)
+  local balance = load_module("gw_garrison_balance")
+  load_module("gw_squad_reports", flags.reports)
+  load_module("gw_squad_refill", flags.refill)
+  source = "campfires"
+  if flags.campfires then listen("actor_on_update_slow",campfires) end
+  if flags.strategy then
+    source = "hunt"
+    listen("squad_on_update", function(s) if not protected(s) then hunt.update(s) end end)
+    source = "balance"
+    listen("smart_terrain_on_update", balance.update)
+  end
+  if flags.zombied then
+    if not state_lib.states.wounded_zombie_rise and not state_mgr_animation_list.animations.wounded_zombie_rise then
+      states = {weapon="none", movement=move.stand, mental=anim.danger, bodystate=move.crouch,
+        direction=look.cur_dir, animation="wounded_zombie_rise"}
+      animations = {prop={maxidle=5,sumidle=10,rnd=70}, out={[0]={"wounded_to_idle_0"}},
+        idle={[0]="wounded_idle_0"}, rnd={[0]={"wounded_idle_1"}}}
+      state_lib.states.wounded_zombie_rise = states
+      state_mgr_animation_list.animations.wounded_zombie_rise = animations
+    end
+    load_module("gw_zombied", true)
+  end
+  if flags.medkits then load_module("gw_ai_medkits", true) end
+  if flags.fx then load_module("gw_hit_fx", true) end
+  if flags.wounds and not full then
+    flags.hp = math.max(5,math.min(50,ini:r_float_ex("settings","wounded_health") or 30))
+    local w = load_module("gw_combat_wounds")
+    w.configure(ini:r_float_ex("settings","wound_instead_of_death"), flags.hp, false)
+    source = "wounds"
+    local name, fn = w.hit_event(event_bus)
+    token = event_bus.subscribe(name, timed("wounds/"..name,fn))
+    listen("npc_on_hit_callback", w.on_hit)
+    listen("npc_on_net_destroy", function(n) w.forget(n:id()) end)
+    listen("actor_on_net_destroy", w.reset)
+  end
+  if not full then
+  source = "contact"
+  listen("npc_on_hit_callback", function(n)
+    local se = alife_object(n:id())
+    local id = se and se.group_id
+    if id and id < 65535 then contact[id] = time_global() end
+  end)
+  listen("squad_on_remove", function(s) if s then contact[s.id] = nil end end)
+  end
+  listen("actor_on_net_destroy", function() contact, sounds, fires, next_check = {}, {}, {}, 0 end)
+  local function hook(name,fn)
+    local handle=addons.hook(name,timed(source.."/"..name,fn),{owner="zone_tactics_extra"})
+    if handle then hooks[#hooks+1]=handle end
+  end
+  source = "orders"
+  hook("pda_pda_flagger.setTargetForSquad",player_order)
+  hook("pda_pda_flagger.setTargetForSmartSquads",player_order)
+  source = "rules"
+  restore_rules = require("scripts.ztx.base_rules")(ctx,hook)
+  if ini:r_bool_ex("settings","ztx_relations",true) then load_module("relation_guard",true) end
+  if full then
+    -- The companions' part of the light combat became a part of the base. It must take cover by our rules.
+    gw_support = require("scripts.gw_zone_tactics.support")
+    gw_watch = gw_support.watch
+    gw_support.watch = function(...) return gw_companion_alert.watch(...) end
+  end
+  source = "campaign"
+  stop_campaign = require("scripts.ztx.campaign")(ctx,flags,ini,listen,hook)
+  -- The engine loads both addons, and the launcher looks at "conflicts" only when it installs one.
+  local native = addons.get("gw_npc")
+  if native and native.state == "active" then
+    utils.warn("[ztx] gw_npc is on together with zone_tactics_extra: turn gw_npc off in the launcher")
+    source = "conflict"
+    listen("actor_on_first_update", function() news_manager.send_tip(db.actor, "st_ztx_gw_npc_conflict", 5, nil, 20000) end)
+  end
+  utils.debug("[ztx] ready, %s squad combat",full and "full" or "light")
+end
+
+function on_unload()
+  if stop_campaign then stop_campaign() stop_campaign=nil end
+  for _, h in pairs(hooks or {}) do addons.unhook(h) end
+  for _, cb in ipairs(callbacks or {}) do UnregisterScriptCallback(cb[1], cb[2]) end
+  if token then event_bus.unsubscribe(token) end
+  if ctx and flags.fx then ctx.gw_hit_fx.detach() end
+  if ctx and ctx.relation_guard then ctx.relation_guard.stop() end
+  if restore_rules then restore_rules() end
+  if restore_menu then restore_menu() restore_menu=nil end
+  if gw_tactics then gw_tactics.mode = gw_mode end
+  if gw_support then gw_support.watch = gw_watch end
+  if ctx and flags.zombied then ctx.gw_zombied.reset_state() end
+  if ctx and flags.zombied and state_lib.states.wounded_zombie_rise == states then
+    state_lib.states.wounded_zombie_rise = nil
+    if state_mgr_animation_list.animations.wounded_zombie_rise == animations then
+      state_mgr_animation_list.animations.wounded_zombie_rise = nil
+    end
+  end
+  for _, name in ipairs(SHARED) do if ctx and _G[name] == ctx[name] then _G[name] = nil end end
+  sounds, started = {}, false
+  ctx, token, hooks, callbacks, restore_rules, gw_tactics, gw_support = nil, nil, nil, nil, nil, nil, nil
+end

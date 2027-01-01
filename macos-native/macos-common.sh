@@ -1,7 +1,7 @@
 #!/bin/bash
 # Shared by Start-Mac.command and Build-Mac.command. Compatible with macOS Bash 3.2.
 GW_REPOSITORY='https://github.com/ChugunovRoman/xray-16.git'
-GW_COMMIT='dc4d8a9ab9999ed4abc042946a214c8ff1cb7246'
+GW_COMMIT='b4f30e6411ff81b84ad4397ec08878122e36e2d7'
 
 gw_die() {
     printf '\nERROR: %s\n' "$*" >&2
@@ -106,7 +106,7 @@ gw_prepare_runtime() {
 
     [ -f "$GW_NATIVE_DIR/prebuilt/bin/xr_3da" ] || gw_die 'The native executable is missing. Run Build-Mac.command.'
     GW_PREBUILT_HASH="$(/usr/bin/shasum -a 256 "$GW_NATIVE_DIR/prebuilt/bin/xr_3da" | /usr/bin/awk '{print $1}')"
-    [ "$GW_PREBUILT_HASH" = 311f513a08026c618956b11b4928e1b916b179f897a32ae8886946d9aec4ee7e ] \
+    [ "$GW_PREBUILT_HASH" = 357c171d09e040fb8a6ae7705b052c789f6f9ebdd0a597fc0a054c55a04c3a94 ] \
         || gw_die 'The bundled native executable has an unexpected checksum.'
     GW_INSTALL_ENGINE=0
     if [ ! -f "$GW_RUNTIME_ROOT/bin/xr_3da" ]; then

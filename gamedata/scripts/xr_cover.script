@@ -1,5 +1,22 @@
 ------------------------------------------------------------------------------------
---    РЎС…РµРјР°: РїСЂСЏС‡РµРјСЃСЏ РІ РєР°РІРµСЂРµ
+--    Схема: прячемся в кавере
+------------------------------------------------------------------------------------
+
+-- W5-3: нативный action_cover плагина gw_npc. activate_scheme остаётся в Lua и передаёт
+-- плагину выбранный кавер; execute натив делает сам, condlist анимации берёт через native_anm
+local EXPORT_COVER_SETUP = "gw_npc.act_cover_setup"
+
+-- Передать плагину кавер текущей активации схемы (для любого режима: переключение в 1 застанет данные)
+local function push_native(npc, action, st)
+  -- Только НПС, которых берёт натив (нативный менеджер состояний)
+  local api = rawget(_G, "plugins")
+  if api == nil or not api.has(EXPORT_COVER_SETUP) or not state_mgr_native.is_native(npc:id()) then
+    return
+  end
+  api.call(EXPORT_COVER_SETUP, npc, action.cover_vertex_id, action.cover_position, st.sound_idle)
+end
+------------------------------------------------------------------------------------
+--    Схема: прячемся в кавере
 ------------------------------------------------------------------------------------
 class "evaluator_need_cover"(property_evaluator)
 function evaluator_need_cover:__init(storage, name)
@@ -15,6 +32,7 @@ class "action_cover"(action_base)
 function action_cover:__init(npc_name, action_name, storage)
   super(nil, action_name)
   self.st = storage
+  storage.__action = self -- native_pull находит здесь Lua-экшен НПС (как xr_camper)
 end
 function action_cover:initialize()
   action_base.initialize(self)
@@ -25,7 +43,7 @@ function action_cover:activate_scheme()
   self.sentry_until = nil
   self.__cov_far_run = nil
 
-  --' Р’С‹СЃС‡РёС‚С‹РІР°РµРј РєР°РІРµСЂ.
+  --' Высчитываем кавер.
   local base_point = nil
   if (self.st.path_center) then
     local path = patrol(self.st.path_center)
@@ -44,7 +62,7 @@ function action_cover:activate_scheme()
   end
   self.base_point = base_point
 
-  -- Р§Р°СЃРѕРІРѕР№ (СЂР°Р±РѕС‚С‹ sentry РёР· gulag_general): РїРѕСЃС‚ РІ СЃРІРѕС‘Рј СЃРµРєС‚РѕСЂРµ РІРѕРєСЂСѓРі С‚РѕС‡РєРё, Р»РёС†РѕРј РЅР°СЂСѓР¶Сѓ
+  -- Часовой (работы sentry из gulag_general): пост в своём секторе вокруг точки, лицом наружу
   if self.st.sector then
     if self:sentry_post() then
       return
@@ -58,8 +76,8 @@ function action_cover:activate_scheme()
     level.vertex_in_direction(base_point, direction_vector, math.random(self.st.radius_min, self.st.radius_max))
   local self_random_position = utils.level_vertex_position(base_vertex_id)
 
-  --' РџРѕР»СѓС‡Р°РµРј РІСЂР°РіР°, РѕС‚РЅРѕСЃРёС‚РµР»СЊРЅРѕ РєРѕС‚РѕСЂРѕРіРѕ РЅР°РґРѕ РёСЃРєР°С‚СЊ РєР°РІРµСЂ
-  self.enemy_random_position = self_random_position --' РґРµС„РѕР»С‚РѕРІР°СЏ РїРѕР·РёС†РёСЏ
+  --' Получаем врага, относительно которого надо искать кавер
+  self.enemy_random_position = self_random_position --' дефолтовая позиция
 
   local cover = nil
   local tcover = nil
@@ -140,6 +158,7 @@ function action_cover:activate_scheme()
 
   state_mgr.set_state(self.object, "assault")
   --printf("[%s]Setting cover %s", self.object:name(), self.cover_vertex_id)
+  push_native(self.object, self, self.st)
 end
 function action_cover:sentry_post()
   local vid, look =
@@ -176,7 +195,7 @@ function action_cover:sentry_post()
 end
 function action_cover:execute()
   --printf("[%s] dist %s to %s", self.object:name(), self.cover_position:distance_to_sqr(self.object:position()), vec_to_str(self.cover_position))
-  --' РџСЂРѕРІРµСЂСЏРµРј РїСЂРёС€Р»Рё Р»Рё РІ С‚РѕС‡РєСѓ.
+  --' Проверяем пришли ли в точку.
 
   if not (self.cover_position) then
     return
@@ -227,7 +246,7 @@ function action_cover:execute()
     local use_anm = alert_look and ((anm == "hide" or anm == "hide_na") and "hide_na" or "threat_na") or anm
     state_mgr.set_state(self.object, use_anm, nil, nil, look_tgt)
     if self.look_target and not alert_look then
-      -- С‡Р°СЃРѕРІРѕР№ РїРѕСЃС‚РѕСЏР» РЅР° РїРѕСЃС‚Сѓ - РїРµСЂРµС…РѕРґРёС‚ Рє РґСЂСѓРіРѕРјСѓ РІ СЃРІРѕС‘Рј СЃРµРєС‚РѕСЂРµ
+      -- часовой постоял на посту - переходит к другому в своём секторе
       if not self.sentry_until then
         self.sentry_until = tg + gw_squad_combat.sentry_stay()
       elseif tg > self.sentry_until then
@@ -348,13 +367,37 @@ function action_cover:finalize()
   self.__cov_far_run = nil
   action_base.finalize(self)
 end
---' Р’РѕР·РІСЂР°С‰Р°РµС‚ РґРѕСЃС‚РёРі Р»Рё РїРµСЂСЃРѕРЅР°Р¶ С‚РѕС‡РєРё РЅР°С‡Р°Р»Р° СЂР°Р±РѕС‚С‹ СЃС…РµРјС‹
+--' Возвращает достиг ли персонаж точки начала работы схемы
 function action_cover:position_riched()
   if self.cover_vertex_id ~= nil and self.object:level_vertex_id() == self.cover_vertex_id then
     return true
   end
   local d2 = self.cover_position:distance_to_sqr(self.object:position())
   return self.at_cover_post and d2 <= 1.44 or d2 <= 0.64
+end
+
+----------------------------------------------------------------------------------------------------------------------
+-- Вызовы из натива (gw_npc, ActCover)
+----------------------------------------------------------------------------------------------------------------------
+
+-- Анимация на кавере: condlist st.anm
+function native_anm(npc)
+  local entry = db.storage[npc:id()]
+  local st = entry and entry.cover
+  if not (st and st.anm) then
+    return nil
+  end
+  return xr_logic.pick_section_from_condlist(db.actor, npc, st.anm)
+end
+
+-- Повторно передать плагину кавер (у натива нет данных этой жизни НПС)
+function native_pull(npc)
+  local entry = db.storage[npc:id()]
+  local st = entry and entry.cover
+  local action = st and st.__action
+  if action and action.cover_position then
+    push_native(npc, action, action.st)
+  end
 end
 
 ----------------------------------------------------------------------------------------------------------------------
@@ -375,7 +418,9 @@ function add_to_binder(npc, ini, scheme, section, storage)
   -- evaluators
   manager:add_evaluator(properties["need_cover"], this.evaluator_need_cover(storage, "need_cover"))
 
-  local new_action = this.action_cover(npc, "action_cover", storage)
+  -- У НПС с нативным менеджером состояний экшен называется action_cover_shim: его берёт нативный экшен плагина
+  local action_name = state_mgr_native.is_native(npc:id()) and "action_cover_shim" or "action_cover"
+  local new_action = this.action_cover(npc, action_name, storage)
   new_action:add_precondition(world_property(stalker_ids.property_alive, true))
   new_action:add_precondition(world_property(stalker_ids.property_danger, false))
   new_action:add_precondition(world_property(stalker_ids.property_enemy, false))
@@ -389,14 +434,14 @@ function add_to_binder(npc, ini, scheme, section, storage)
   new_action:add_effect(world_property(properties["state_mgr_logic_active"], false))
   manager:add_action(operators["action_cover"], new_action)
 
-  -- Р—Р°СЂРµРіРёСЃС‚СЂРёСЂРѕРІР°С‚СЊ РІСЃРµ actions, РІ РєРѕС‚РѕСЂС‹С… РґРѕР»Р¶РµРЅ Р±С‹С‚СЊ РІС‹Р·РІР°РЅ РјРµС‚РѕРґ reset_scheme РїСЂРё РёР·РјРµРЅРµРЅРёРё РЅР°СЃС‚СЂРѕРµРє СЃС…РµРјС‹:
+  -- Зарегистрировать все actions, в которых должен быть вызван метод reset_scheme при изменении настроек схемы:
   xr_logic.subscribe_action_for_events(npc, storage, new_action)
 
   new_action = manager:action(xr_actions_id.alife)
   new_action:add_precondition(world_property(properties["need_cover"], false))
 end
 
--- Р’РєР»СЋС‡РµРЅРёРµ СЃС…РµРјС‹
+-- Включение схемы
 function set_scheme(npc, ini, scheme, section, gulag_name)
   local st = xr_logic.assign_storage_and_bind(npc, ini, scheme, section)
 
@@ -416,7 +461,7 @@ function set_scheme(npc, ini, scheme, section, gulag_name)
   st.radius_min = ini:r_float_ex(section, "radius_min") or 3
   st.radius_max = ini:r_float_ex(section, "radius_max") or 7
 
-  -- С‡Р°СЃРѕРІРѕР№: РЅРѕРјРµСЂ СЃРІРѕРµРіРѕ СЃРµРєС‚РѕСЂР° РєРѕР»СЊС†Р° radius_min..radius_max РІРѕРєСЂСѓРі С‚РѕС‡РєРё Рё С‡РёСЃР»Рѕ СЃРµРєС‚РѕСЂРѕРІ
+  -- часовой: номер своего сектора кольца radius_min..radius_max вокруг точки и число секторов
   st.sector = ini:r_float_ex(section, "sector")
   st.sectors = ini:r_float_ex(section, "sectors") or 1
 end

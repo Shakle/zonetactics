@@ -5,8 +5,9 @@ local NPC_UPDATE_MEDIUM_DIST_SQR = 80 * 80
 local NPC_DOORS_NEAR_INTERVAL = 250
 -- Intervals from npc_perf_motivator_* (user.ltx)
 local function perf_int(name, default)
-  if get_console() then
-    local v = get_console():get_integer(name)
+  -- the console is one object per process: the cached wrapper instead of a new get_console() userdata per read
+  if utils.get_console_cached() then
+    local v = utils.get_console_cached():get_integer(name)
     if v and v > 0 then
       return v
     end
@@ -114,6 +115,184 @@ local function should_run_callback(self, lane, object_id, in_combat)
   return is_bucket_due(self, "__npc_callback", object_id, interval)
 end
 
+-- Stage D, W3-1: the engine computes the lane and the due phases with the
+-- rules above and passes them as a mask (object:binder_phase_mask()); it also skips this update when nothing is
+-- due. Mask: bits 0..3 = medium, slow, switch, callback; bits 4..5 = lane; 2^30 = valid (GameObject.cpp).
+local GATE_ACTIVE = 1073741824 -- 2^30
+local GATE_LANES = {[0] = "near", [1] = "medium", [2] = "far"}
+local GATE_TIMER_KEYS = {"__npc_medium", "__npc_slow", "__npc_switch", "__npc_callback"}
+
+local function gate_bit(mask, bit_value)
+  return math.floor(mask / bit_value) % 2 == 1
+end
+
+-- Evaluator inputs (stage D, W2): the evaluators only read what these compute; each input has its own interval
+-- inside. Order (W3-5.0): the wound state first (danger reads it), then danger (the scanners and the post-combat
+-- timer read danger_flag), the friendly-fire flag before the kill_wounded scan (it reads rx_dont_shoot).
+-- mask: nil - all of them (the Lua binder); a number - only the inputs whose bit is set (the native schedule,
+-- bits in this order: 1 wound, 2 danger, 4 contact, 8 dont_shoot, 16 corpse, 32 gather, 64 help_wounded,
+-- 128 campfire, 256 kill_wounded, 512 post_combat, 1024 facer - gw_npc binder_body.h, BinderBody::Input;
+-- 2048 usability - the usability stage of the binder (xr_meet.process_npc_usability), NOT one of the inputs
+-- above: run_inputs answers that bit itself, after them, see USABILITY_INPUT_BIT).
+local function input_due(mask, bit_value)
+  return mask == nil or gate_bit(mask, bit_value)
+end
+
+local function run_evaluator_inputs(object, st, mask)
+  if input_due(mask, 1) then
+    local wound_profile = npc_update_profile_begin("motivator/wound_update")
+    xr_wounded.update_wound_state(object, st)
+    npc_update_profile_end(wound_profile)
+  end
+  if input_due(mask, 2) then
+    local danger_profile = npc_update_profile_begin("motivator/danger_update")
+    xr_danger.update_danger(object, st)
+    npc_update_profile_end(danger_profile)
+  end
+  if input_due(mask, 4) then
+    local contact_profile = npc_update_profile_begin("motivator/contact_update")
+    xr_meet.update_contact(object, st)
+    npc_update_profile_end(contact_profile)
+  end
+  if input_due(mask, 8) then
+    local ff_profile = npc_update_profile_begin("motivator/dont_shoot_update")
+    rx_ff.update_dont_shoot(object, st)
+    npc_update_profile_end(ff_profile)
+  end
+  -- target scanners (W2-4): choose and reserve the targets their evaluators only read
+  local scan_profile = npc_update_profile_begin("motivator/scan_update")
+  if input_due(mask, 16) then
+    xr_corpse_detection.update_scan(object, st)
+  end
+  if input_due(mask, 32) then
+    xr_gather_items.update_scan(object, st)
+  end
+  if input_due(mask, 64) then
+    xr_help_wounded.update_scan(object, st)
+  end
+  if input_due(mask, 128) then
+    axr_turn_on_campfire.update_scan(object, st)
+  end
+  if input_due(mask, 256) then
+    xrs_kill_wounded.update_scan(object, st)
+  end
+  npc_update_profile_end(scan_profile)
+  -- combat inputs (W2-6): post-combat timer, facer target
+  local combat_profile = npc_update_profile_begin("motivator/combat_inputs")
+  if input_due(mask, 512) then
+    post_combat_idle.update_combat_enemy(object, st)
+  end
+  if input_due(mask, 1024) then
+    xrs_facer.update_facer(object, st)
+  end
+  npc_update_profile_end(combat_profile)
+end
+
+-- The native schedule of the inputs (gw_npc binder_body, W3-5.1). The plugin renews the pulse a few times a second
+-- while the plugin is loaded; while it is fresh motivator_binder:update skips its own input block. A plugin that
+-- is off, crashed or unloaded stops renewing it, and the Lua binder takes the inputs back within hold_ms.
+native_inputs_until = nil
+
+function native_inputs_pulse(hold_ms)
+  native_inputs_until = time_global() + (hold_ms or 1000)
+end
+
+function native_inputs_stop()
+  native_inputs_until = nil
+end
+
+-- The native schedule of the usability step (gw_npc binder_body, the usability part). The plugin
+-- renews this pulse; while it is fresh motivator_binder:update skips its own usability
+-- step. The step is NOT one of the evaluator inputs: it has its own stage there and its own cadence (near - every
+-- binder tick, medium - the medium bucket, far - never), which the native schedule keeps.
+native_usability_until = nil
+
+function native_usability_pulse(hold_ms)
+  native_usability_until = time_global() + (hold_ms or 1000)
+end
+
+function native_usability_stop()
+  native_usability_until = nil
+end
+
+-- plans/lua_to_cpp/65-next-steps.md item 4 (plan 58 M6 + plan 59 N4): the native state manager of gw_npc
+-- mirrors into db.storage[id].state_mgr_skip_until (storage group, addon_storage.cpp,
+-- "state_mgr_skip_until") the time_global() until which StateManager::update predicted the next pass idle and
+-- safe to repeat (no set_state switch, no new look target, no due/pending timeout callback, not a fire or
+-- unstrapped-reequip state, medium/far lane only - see state_manager.cpp). While it is fresh this binder tick
+-- (below, the self.st.state_mgr block) skips calling state_mgr:update() - the Lua->plugin trip itself, which plan
+-- 59 N3 does not skip (that skip is the planner pass inside update(), still reached on every call). A state
+-- manager that stays in Lua never writes the key, and an engine without it never has the key
+-- registered (state_mgr_part.cpp logs this once): st.state_mgr_skip_until then stays nil/stale and this always
+-- answers false, so behaviour is unchanged in both cases - a plain table read, no call either way.
+local function native_medium_skip(st)
+  local until_time = st.state_mgr_skip_until
+  return until_time ~= nil and until_time ~= 0 and time_global() < until_time
+end
+
+-- The bit of the usability step in the mask of run_inputs (gw_npc binder_body.h, BinderBody::Usability): the
+-- stage runs after the evaluator inputs of the same call, the order the native schedule keeps for it (the Lua
+-- binder runs it before them; the fields they exchange, meet.__last_update and meet.gtfo, stay fresh across the
+-- swap - see the usability part of gw_npc).
+local USABILITY_INPUT_BIT = 2048
+
+-- Called by the plugin on the deadline of the inputs of one live NPC: runs the inputs of the mask.
+function run_inputs(npc, mask)
+  if not (npc and npc:alive()) then
+    return
+  end
+  local st = db.storage[npc:id()]
+  if not st then
+    return
+  end
+  local run_usability = type(mask) == "number" and gate_bit(mask, USABILITY_INPUT_BIT) or false
+  if run_usability then
+    mask = mask - USABILITY_INPUT_BIT
+  end
+  local profile = npc_update_profile_begin("motivator/native_inputs")
+  if mask == nil or mask > 0 then
+    run_evaluator_inputs(npc, st, mask)
+  end
+  if run_usability then
+    -- the usability step of the binder, on its own deadline (its own stage in motivator_binder:update)
+    local usability_profile = npc_update_profile_begin("motivator/usability")
+    xr_meet.process_npc_usability(npc)
+    npc_update_profile_end(usability_profile)
+  end
+  npc_update_profile_end(profile)
+end
+
+-- Плагин gw_npc перезагружен внутри игры (консоль plugin_reload): нативное состояние онлайн-НПС ушло вместе со
+-- старым экземпляром, а Lua-прокладки остались, и НПС стояли бы на месте до загрузки сейва. Для каждого живого
+-- онлайн-сталкера заново создаются нативный менеджер состояний и ядро движения, затем текущая секция логики
+-- перезапускается: схема при активации сама передаёт нативу пути и поля. Начатая анимация и точка пути теряются -
+-- НПС начинает текущую схему заново. Вызывает плагин gw_npc в первом кадре после загрузки внутри игры.
+-- Возвращает число НПС, у которых всё пересоздалось; про остальных - предупреждение в логе.
+function native_resync()
+  -- Копия списка: перезапуск схемы может вывести НПС из онлайна и поменять список
+  local ids = {}
+  for i = 1, #db.OnlineStalkers do
+    ids[i] = db.OnlineStalkers[i]
+  end
+  local done = 0
+  for i = 1, #ids do
+    local st = db.storage[ids[i]]
+    local npc = st and st.object
+    if npc and npc:alive() then
+      -- Сначала менеджер состояний: ядро движения создаётся только при нативном менеджере
+      local ok = state_mgr_native.recreate(npc, st.state_mgr)
+      ok = move_mgr.recreate(npc, st.move_mgr) and ok
+      xr_logic.restart_section(npc)
+      if ok then
+        done = done + 1
+      else
+        utils.warn("xr_motivator.native_resync: %s did not get its native managers back", npc:name())
+      end
+    end
+  end
+  return done
+end
+
 function AddToMotivator(npc)
   npc:bind_object(this.motivator_binder(npc))
 end
@@ -151,8 +330,17 @@ function motivator_binder:extrapolate_callback(cur_pt)
     end
   end
 
-  local ptr = self.object:patrol() and patrol(self.object:patrol())
-  if ptr and ptr:flags(cur_pt):get() == 0 then
+  -- W5-1: the patrol object of the current path is kept per path name (was a new one on every call: every stretch
+  -- of a patrol path built asks this at least twice)
+  local path_name = self.object:patrol()
+  if not (path_name) then
+    return false
+  end
+  if (self.__extrapolate_path_name ~= path_name) then
+    self.__extrapolate_path_name = path_name
+    self.__extrapolate_path = patrol(path_name)
+  end
+  if self.__extrapolate_path:flags(cur_pt):get() == 0 then
     return true
   end
   return false
@@ -164,6 +352,9 @@ function motivator_binder:reinit()
   object_binder.reinit(self)
 
   self.st = {}
+  -- старая запись снимается, чтобы присваивание прошло через __newindex карты и прокси зеркала встал (db.script):
+  -- номер объекта мог остаться за объектом, биндер которого не удалил запись
+  db.storage[self.object:id()] = nil
   db.storage[self.object:id()] = self.st
 
   self.object:enable_vision(false)
@@ -181,12 +372,15 @@ function motivator_binder:net_spawn(sobject)
   -- 	self.object:character_name(),
   -- 	self.object:get_visual_name()
   -- )
+  local phase = npc_update_profile_begin("script_net_spawn/common")
   if not object_binder.net_spawn(self, sobject) then
+    npc_update_profile_end(phase)
     return false
   end
 
   local se_obj = alife_object(self.object:id())
   if not (se_obj) then
+    npc_update_profile_end(phase)
     return false
   end
 
@@ -218,18 +412,23 @@ function motivator_binder:net_spawn(sobject)
   self.object:set_callback(callback.on_item_drop, self.on_item_drop, self)
 
   db.add_obj(self.object)
+  -- The trade state read by load_state (it runs before net_spawn, when the object is not in db yet and
+  -- trade_manager.load_state would skip it). Applied here, before the logic sets the trade up: trade_init keeps
+  -- a loaded state with the same config
+  if (self.__pending_trade) then
+    trade_manager.load_state(self.object:id(), {trade_manager = self.__pending_trade})
+    self.__pending_trade = nil
+  end
+  local common_us = npc_update_profile_end(phase)
   if not self.object:alive() then
+    phase = npc_update_profile_begin("script_net_spawn/dead")
     self.object:death_sound_enabled(false)
-    --alun_utils.debug_write(se_obj:name()..":net_spawn() Moving dead body...")
-    -- release_body_manager.get_release_body_manager():moving_dead_body(self.object, true)
-    --alun_utils.debug_write(se_obj:name()..":net_spawn() Moving dead body done")
-
     safe_release_manager.release(se_obj)
 
     if not (self.loaded) then
       local ini = self.object:spawn_ini()
       local filename = ini and ini:r_string_ex("logic", "cfg")
-      ini = filename and ini_file(filename) or ini
+      ini = filename and utils.ini_cached(filename) or ini -- P20: the file is only read, see utils.ini_cached
       if (ini) then
         xr_info.setup_known_info(self.object, ini, ini:r_string_ex("logic", "known_info"))
       end
@@ -238,25 +437,33 @@ function motivator_binder:net_spawn(sobject)
     -- fix for 'Invalid vertex for object'
     if not (se_obj.m_level_vertex_id < MAX_U32_TYPE_SIZE and self.object:accessible(se_obj.m_level_vertex_id)) then
       printf("npc %s has invalid spawning vertex, correcting", se_obj:name())
-      local ref_pos = utils.valid_vertex(se_obj.m_level_vertex_id) and utils.level_vertex_position(se_obj.m_level_vertex_id) or se_obj.position
+      local ref_pos = isValidVertex(se_obj.m_level_vertex_id) and utils.level_vertex_position(se_obj.m_level_vertex_id) or
+        se_obj.position
       local v_id = self.object:accessible_nearest(ref_pos, vector())
-      if utils.valid_vertex(v_id) then
+      if isValidVertex(v_id) then
         self.object:set_npc_position(utils.level_vertex_position(v_id))
       end
     end
 
     --xr_logic.initialize_obj(self.object, self.st, self.loaded, db.actor, modules.stype_stalker)
+    npc_update_profile_end(phase)
     return true
   end
 
+  phase = npc_update_profile_begin("script_net_spawn/state_mgr")
   self.st.state_mgr = state_mgr.bind_manager(self.object)
-  self.st.move_mgr = move_mgr.move_mgr(self.object)
-  self.st.move_mgr:initialize()
+  local state_us = npc_update_profile_end(phase)
+  phase = npc_update_profile_begin("script_net_spawn/move_mgr")
+  -- W5-4: the Lua move manager or the facade of the native one, initialized
+  self.st.move_mgr = move_mgr.create(self.object)
+  local move_us = npc_update_profile_end(phase)
+  phase = npc_update_profile_begin("script_net_spawn/callbacks_relations")
+  gw_command.bind(self.object)
 
   self.object:set_patrol_extrapolate_callback(motivator_binder.extrapolate_callback, self)
   self.object:set_callback(callback.hit, motivator_binder.hit_callback, self)
   self.object:set_callback(callback.death, motivator_binder.death_callback, self)
-  self.object:set_callback(callback.sound, motivator_binder.hear_callback, self)
+  -- callback.sound ставит xr_hear.reset_hear_callback, и только секциям с on_sound: остальным звук в Lua не нужен
   self.object:set_callback(callback.take_item_from_box, self.take_item_from_box, self)
 
   db.add_enemy(self.object)
@@ -271,13 +478,19 @@ function motivator_binder:net_spawn(sobject)
     game_relations.set_npc_sympathy(self.object, sympathy)
   end
 
+  local callbacks_us = npc_update_profile_end(phase)
+  phase = npc_update_profile_begin("script_net_spawn/sounds")
   sound_theme.init_npc_sound(self.object)
+  local sounds_us = npc_update_profile_end(phase)
+  phase = npc_update_profile_begin("script_net_spawn/reach_task")
 
   -- HACK! Not sure why this is needed now. If this isn't here then there will be
   -- Cannot build GAME path! error
   self.object:set_dest_game_vertex_id(self.object:game_vertex_id())
 
   xr_reach_task.add_reach_task_action(self.object)
+  local reach_us = npc_update_profile_end(phase)
+  phase = npc_update_profile_begin("script_net_spawn/logic")
 
   local squad = se_obj.group_id and se_obj.group_id ~= MAX_COUNT_ID_SIZE and alife_object(se_obj.group_id)
   if (squad and axr_companions.companion_squads[squad.id]) then
@@ -288,19 +501,32 @@ function motivator_binder:net_spawn(sobject)
     smart_terrain.setup_gulag_and_logic_on_spawn(self.object, self.st, se_obj, modules.stype_stalker, self.loaded)
   end
 
+  local logic_us = npc_update_profile_end(phase)
+  phase = npc_update_profile_begin("script_net_spawn/position_idle")
   local id = se_obj.id
   local force_set_position
 
   if (db.offline_objects[id] and db.offline_objects[id].level_vertex_id) then
-    local vid = db.offline_objects[id].level_vertex_id
-    if utils.valid_vertex(vid) then
-      force_set_position = utils.level_vertex_position(vid)
+    -- S1/43 §11.1: a vertex saved while the object was off the AI graph is 2^32 (isValidVertex now rejects it
+    -- correctly). Forcing the old vertex-0 position would teleport the npc to a random place; skip the forced
+    -- position instead and let it spawn where smart_terrain/alife put it.
+    if isValidVertex(db.offline_objects[id].level_vertex_id) then
+      force_set_position = utils.level_vertex_position(db.offline_objects[id].level_vertex_id)
+    else
+      utils.debug(
+        "xr_motivator: net_spawn, npc=[%s] offline level_vertex_id is off the AI graph, skip forced position",
+        se_obj:name()
+      )
     end
     db.offline_objects[id].level_vertex_id = nil
   elseif (db.spawned_vertex_by_id[id]) then
-    local vid = db.spawned_vertex_by_id[id]
-    if utils.valid_vertex(vid) then
-      force_set_position = utils.level_vertex_position(vid)
+    if isValidVertex(db.spawned_vertex_by_id[id]) then
+      force_set_position = utils.level_vertex_position(db.spawned_vertex_by_id[id])
+    else
+      utils.debug(
+        "xr_motivator: net_spawn, npc=[%s] spawned_vertex_by_id is off the AI graph, skip forced position",
+        se_obj:name()
+      )
     end
     db.spawned_vertex_by_id[id] = nil
   end
@@ -314,14 +540,21 @@ function motivator_binder:net_spawn(sobject)
   end
 
   self.object:group_throw_time_interval(2000)
-
-  -- start [Alundaio]
-  SendScriptCallback("npc_on_net_spawn", self.object, se_obj)
-  -- End [Alundaio]
+  local finish_us = npc_update_profile_end(phase)
+  if common_us then
+    local total = common_us + state_us + move_us + callbacks_us + sounds_us + reach_us + logic_us + finish_us
+    if total >= 5000 then
+      utils.debug(
+        "[script_net_spawn] %s id=%s us total=%.0f common=%.0f state=%.0f move=%.0f callbacks=%.0f sounds=%.0f reach=%.0f logic=%.0f finish=%.0f",
+        self.object:section(), id, total, common_us, state_us, move_us, callbacks_us, sounds_us, reach_us, logic_us, finish_us
+      )
+    end
+  end
 
   --alun_utils.debug_write(se_obj:name()..":net_spawn() end")
   return true
 end
+-- npc_on_item_take comes from the engine
 function motivator_binder:on_item_take(item)
   if not (self.object) then
     return
@@ -342,9 +575,6 @@ function motivator_binder:on_item_take(item)
       self.st.srlight_timer = nil
     end
   end
-  -- Alundaio
-  SendScriptCallback("npc_on_item_take", self.object, item)
-  -- End Alundaio
 end
 
 --Alundaio
@@ -356,13 +586,8 @@ function motivator_binder:take_item_from_box(box, item)
 end
 --Alundaio
 
+-- Nothing to do here, as on_item_take
 function motivator_binder:on_item_drop(item)
-  if not (self.object) then
-    return
-  end
-  -- Alundaio
-  SendScriptCallback("npc_on_item_drop", self.object, item)
-  -- End Alundaio
 end
 function motivator_binder:net_destroy()
   -- local dist = alife():actor().position:distance_to_sqr(self.object:position())
@@ -380,13 +605,11 @@ function motivator_binder:net_destroy()
   self.object:set_callback(callback.on_item_take, nil)
   self.object:set_callback(callback.on_item_drop, nil)
   self.object:set_patrol_extrapolate_callback(nil)
+  self.object:set_callback(callback.patrol_path_in_point, nil) -- W5-1: set by move_mgr:initialize, was never removed
   self.object:set_callback(callback.hit, nil)
   self.object:set_callback(callback.death, nil)
   self.object:set_callback(callback.sound, nil)
   self.object:set_callback(callback.take_item_from_box, nil)
-  -- start [Alundaio]
-  SendScriptCallback("npc_on_net_destroy", self.object)
-  -- end [Alundaio]
   xr_combat_ignore.fighting_with_actor_npcs[self.object:id()] = nil
 
   xr_sound.stop_sounds_by_id(self.object:id())
@@ -441,10 +664,8 @@ function motivator_binder:hit_callback(obj, amount, local_direction, who, bone_i
     return
   end
 
-  -- amount вЂ” СЃРёР»Р° РїРѕРїР°РґР°РЅРёСЏ * 100, Р° РЅРµ РїРѕС‚РµСЂСЏ HP. РЎС‚Р°СЂРѕРµ РїСЂРёСЃРІР°РёРІР°РЅРёРµ health=0.15
-  -- РґРѕР±Р°РІР»СЏР»Рѕ Р·РґРѕСЂРѕРІСЊРµ РґРѕ РєР°Р¶РґРѕРіРѕ Р±РѕР»СЊС€РѕРіРѕ РїРѕРїР°РґР°РЅРёСЏ Рё РјРµС€Р°Р»Рѕ С€С‚Р°С‚РЅС‹Рј СЂР°РЅРµРЅРёСЏРј.
-  -- РџРµСЂРµС…РІР°С‚ РѕС†РµРЅС‘РЅРЅРѕРіРѕ СЃРјРµСЂС‚РµР»СЊРЅРѕРіРѕ СѓСЂРѕРЅР° РѕС‚РґРµР»СЊРЅРѕ РѕРіСЂР°РЅРёС‡РµРЅ gw_combat_wounds.
-
+  -- who is nil for a death without a killer (the engine passes nil) and for the synthetic hit
+  -- death_callback sends then; db.actor is nil until the actor spawns
   if (who and db.actor and who:id() == db.actor:id()) then
     xr_statistic.set_best_weapon(amount)
   end
@@ -486,9 +707,6 @@ function motivator_binder:hit_callback(obj, amount, local_direction, who, bone_i
     end
   end
 
-  -- start [Alundaio]
-  SendScriptCallback("npc_on_hit_callback", obj, amount, local_direction, who, bone_index)
-  -- end [Alundaio]
 end
 
 function motivator_binder:death_callback(victim, who)
@@ -521,9 +739,9 @@ function motivator_binder:death_callback(victim, who)
   stalker_generic.remove_level_spot(victim, self.st)
 
   if (who and IsStalker(who) and who:alive()) then
-    local count = utils.load_var(who, "s_kill_count") or 0
-    if (count >= 255) then
-      count = 254
+    local count = (utils.load_var(who, "s_kill_count") or 0) + 1
+    if (count >= MAX_U8_TYPE_SIZE) then
+      count = MAX_U8_TYPE_SIZE - 1
     end
     utils.save_var(who, "s_kill_count", count)
 
@@ -538,7 +756,7 @@ function motivator_binder:death_callback(victim, who)
   end
 
   if (self.st.state_mgr) then
-    self.st.state_mgr.animation:set_state(nil, true)
+    state_mgr.set_animation_state(self.st.state_mgr, 0, nil, true)
     self.st.state_mgr = nil
   end
 
@@ -556,11 +774,10 @@ function motivator_binder:death_callback(victim, who)
 
   db.delete_enemy(victim)
 
-  -- release_body_manager.get_release_body_manager():moving_dead_body(victim)
   safe_release_manager.release(victim)
-  if (who and bone_index ~= "from_death_callback") and (IsStalker(who) or IsMonster(who)) then
+  -- the former check bone_index ~= "from_death_callback" read an undeclared global (always nil): dropped
+  if (who and (IsStalker(who) or IsMonster(who))) then
     -- Start [Alundaio]
-    SendScriptCallback("npc_on_death_callback", victim, who)
     db.storage[id].death_time = game.get_game_time()
     db.storage[id].death_by_id = who:id()
   -- End [Alundaio]
@@ -588,9 +805,6 @@ function motivator_binder:use_callback(obj, who)
   if (self.st.active_scheme) then
     xr_logic.issue_event(obj, self.st[self.st.active_scheme], "use_callback", obj, who)
   end
-  -- start [Alundaio]
-  SendScriptCallback("npc_on_use", obj, who)
-  -- end [Alundaio]
 end
 
 function motivator_binder:update(delta)
@@ -624,15 +838,39 @@ function motivator_binder:update(delta)
     return
   end
 
-  local best_enemy = object:best_enemy()
-  local in_combat = best_enemy ~= nil
+  -- 48-engine-lua-userdata: only the presence of the enemy is used (the debug info below asks best_enemy() itself)
+  local best_enemy = object:has_best_enemy()
+  local in_combat = best_enemy
   local combat_entered = in_combat and not self.__had_best_enemy
   self.__had_best_enemy = in_combat
-  local lane = get_update_lane(object, best_enemy)
-  local run_medium = should_run_medium(self, lane, id)
-  local run_slow = should_run_slow(self, lane, id)
-  local run_switch = should_run_switch(self, lane, id)
-  local run_callback = should_run_callback(self, lane, id, in_combat)
+  local lane, run_medium, run_slow, run_switch, run_callback
+  -- The squad combat needs its own rules of the lane and the callback (npc_on_update every 150 ms in a fight), the
+  -- engine gate knows only the stock ones. A binder that never reads the mask keeps every update and sends
+  -- npc_on_update itself (CGameObject::binder_gate_update).
+  local gate = 0
+  if gate >= GATE_ACTIVE then
+    local phases = gate % 16
+    lane = GATE_LANES[math.floor(gate / 16) % 4] or "far"
+    run_medium = gate_bit(phases, 1)
+    run_slow = gate_bit(phases, 2)
+    run_switch = gate_bit(phases, 4)
+    run_callback = gate_bit(phases, 8)
+    self.__gate_was_on = true
+  else
+    if self.__gate_was_on then
+      -- the gate was switched off: restart the Lua timers instead of catching up the time they missed
+      for _, key in ipairs(GATE_TIMER_KEYS) do
+        self[key .. "_interval"] = nil
+        self[key .. "_next"] = nil
+      end
+      self.__gate_was_on = nil
+    end
+    lane = get_update_lane(object, best_enemy)
+    run_medium = should_run_medium(self, lane, id)
+    run_slow = should_run_slow(self, lane, id)
+    run_switch = should_run_switch(self, lane, id)
+    run_callback = should_run_callback(self, lane, id, in_combat)
+  end
   if combat_entered then
     run_callback = true
     run_switch = true
@@ -644,9 +882,14 @@ function motivator_binder:update(delta)
   end
 
   if run_medium and lane ~= "far" then
-    local usability_profile = npc_update_profile_begin("motivator/usability")
-    xr_meet.process_npc_usability(object)
-    npc_update_profile_end(usability_profile)
+    -- W3-5: while the pulse of the native usability schedule is fresh the plugin runs the step itself, on its
+    -- own deadline (native_usability_pulse); with the plugin off the pulse never
+    -- comes and this block stays the only runner of the step, as before
+    if not (native_usability_until and time_global() < native_usability_until) then
+      local usability_profile = npc_update_profile_begin("motivator/usability")
+      xr_meet.process_npc_usability(object)
+      npc_update_profile_end(usability_profile)
+    end
   end
 
   if run_slow then
@@ -678,13 +921,13 @@ function motivator_binder:update(delta)
 
   local squad = nil
   if (run_slow or NPC_UPDATE_DEBUG_INFO) then
-    squad = get_object_squad(self.object)
+    squad = get_object_squad(object)
   end
   if run_slow and squad and squad:commander_id() == id then
     -- P6-opt: per-commander throttle ON TOP of run_slow.
-    -- NEAR commanders: squad updates at run_slow rate (~1000ms) вЂ” no extra cap.
+    -- NEAR commanders: squad updates at run_slow rate (~1000ms) — no extra cap.
     -- MEDIUM commanders: cap at 3000ms (run_slow_medium is now 2500ms, so small extra guard).
-    -- FAR commanders: cap at 7000ms вЂ” idle squads far from player need very rare updates.
+    -- FAR commanders: cap at 7000ms — idle squads far from player need very rare updates.
     local sq_now = time_global()
     local marching = squad.current_action == 0
     local sq_min_interval = (lane == "far") and (marching and 2000 or 5000) or
@@ -699,9 +942,23 @@ function motivator_binder:update(delta)
 
   if (self.st.state_mgr and run_medium) then
     self.st.__update_lane = lane -- P3-opt: state_mgr uses this for FAR planner throttle
-    local state_profile = npc_update_profile_begin("motivator/state_mgr")
-    self.st.state_mgr:update()
-    npc_update_profile_end(state_profile)
+    -- Plan 65 item 4 (M6 + N4): the native manager mirrors "no need to call me again yet" into storage; while
+    -- fresh this tick skips the call entirely instead of entering state_mgr:update() only to hit its own N3 skip
+    -- Review 3: the mirror is written on the medium/far lane only; a lane that turned near since then (an enemy,
+    -- a dialog, the actor came close - get_update_lane) keeps the full cadence of the near lane at once
+    if lane ~= "near" and native_medium_skip(self.st) then
+      npc_update_profile_count("motivator/phase/medium_native_skip")
+    else
+      local state_profile = npc_update_profile_begin("motivator/state_mgr")
+      self.st.state_mgr:update()
+      npc_update_profile_end(state_profile)
+    end
+  end
+
+  -- Evaluator inputs (stage D, W2): computed here unless the native schedule of gw_npc runs them (W3-5.1: while
+  -- its pulse is fresh, see run_inputs)
+  if not (native_inputs_until and time_global() < native_inputs_until) then
+    run_evaluator_inputs(object, self.st, nil)
   end
 
   if run_slow then
@@ -741,7 +998,8 @@ function motivator_binder:update(delta)
     xr_combat.set_combat_type(object, db.actor, self.st.combat)
   end
 
-  if run_callback then
+  -- with the engine gate on the engine sends npc_on_update itself on this phase (stage D, W3-2)
+  if run_callback and gate < GATE_ACTIVE then
     local callback_profile = npc_update_profile_begin("motivator/callback")
     SendScriptCallback("npc_on_update", object, db.storage[id])
     npc_update_profile_end(callback_profile)
@@ -770,8 +1028,9 @@ function motivator_binder:update(delta)
       else
         object:info_add("meet: (no binder)")
       end
-      if best_enemy then
-        object:info_add("enemy: " .. best_enemy:name())
+      local be = best_enemy and object:best_enemy()
+      if be then
+        object:info_add("enemy: " .. be:name())
       end
       local relation_to_actor = object:goodwill(db.actor)
       if relation_to_actor then
@@ -884,8 +1143,12 @@ function motivator_binder:save_state(m_data)
   state.xr_logic.activation_time = (st.activation_time or 0) - time_global()
   state.xr_logic.activation_game_time = st.activation_game_time
 
-  xr_sound.npc_save_state(id, m_data)
-  trade_manager.save_state(id, m_data)
+  -- The trade state goes into the state of this object, where load_state reads it (as bind_trader does). The sound
+  -- themes are shared by all NPCs and saved whole by the actor (xr_sound.actor_save_state): nothing per NPC.
+  -- The root keys the old code left in the save are dropped: nobody reads them.
+  trade_manager.save_state(id, state)
+  m_data.trade_manager = nil
+  m_data.xr_sound = nil
   db.storage[id].pstor = db.storage[id].pstor or {}
 end
 
@@ -908,8 +1171,9 @@ function motivator_binder:load_state()
     state.xr_logic.activation_time and state.xr_logic.activation_time + time_global() or time_global()
   st.activation_game_time = state.xr_logic.activation_game_time or game.get_game_time()
   state.xr_logic = nil
-  xr_sound.npc_load_state(id, state)
-  trade_manager.load_state(id, state)
+  -- The object is not in db yet (load runs before net_spawn): net_spawn applies the trade state
+  self.__pending_trade = state.trade_manager
+  state.trade_manager = nil
   if (state.pstor_all) then
     db.storage[id].pstor = state.pstor_all
     state.pstor_all = nil

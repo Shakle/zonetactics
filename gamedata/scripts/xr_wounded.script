@@ -1,5 +1,5 @@
---	РЎС…РµРјР° СЂР°РЅРµРЅРЅРѕРіРѕ
---	Р°РІС‚РѕСЂ: Р”РёРґРµРЅРєРѕ Р СѓСЃР»Р°РЅ (Stohe)
+--	Схема раненного
+--	автор: Диденко Руслан (Stohe)
 --	TODO:
 ----------------------------------------------------------------------------------------------------------------------
 
@@ -10,7 +10,7 @@ local tostring = tostring
 -- ownership because the engine saves the current start dialog even if the NPC recovers while offline.
 local help_dialog_key = "gw_wounded_start_dialog"
 function set_help_dialog(npc, wounded)
-  if not (wounded and wounded.enable_talk) then return end
+  if not (wounded and wounded.enable_talk) or wounded.gw_surrender_dialog_set then return end
   local id = wounded.help_start_dialog
   if id == nil and wounded.help_dialog and wounded.help_dialog ~= "nil" then
     id = "gw_help_wounded_dialog"
@@ -348,6 +348,21 @@ function action_wounded:initialize()
   self.__zomb_rise_at = nil
   self.__zomb_standup_started = nil
 end
+-- The surrender dialog belongs only to an NPC that surrendered to the actor and was not interrogated yet (a fix of the
+-- base): the answers (stash, PDA, money) can not be repeated.
+local function surrender_dialog(npc, storage, on)
+  if on and not storage.gw_surrender_dialog_set then
+    storage.gw_surrender_dialog_set = true
+    npc:set_start_dialog("dm_surrender_dialog")
+  elseif not on and storage.gw_surrender_dialog_set then
+    storage.gw_surrender_dialog_set = nil
+    npc:restore_default_start_dialog()
+    local st = db.storage[npc:id()]
+    local manager = st and st.meet and st.meet.meet_manager
+    if manager then manager.startdialog = nil end
+  end
+end
+
 function action_wounded:execute()
   action_base.execute(self)
   local npc = self.object
@@ -468,7 +483,7 @@ function action_wounded:execute()
     end
   end
 
-  -- РџСЂРѕРІРµСЂСЏРµРј РІРѕР·РјРѕР¶РЅРѕСЃС‚СЊ СЃРєСѓС€Р°С‚СЊ Р°РїС‚РµС‡РєСѓ.
+  -- Проверяем возможность скушать аптечку.
   if self.a.autoheal == true then
     if wound_manager.can_use_medkit ~= true then
       local begin_wounded = utils.load_var(self.object, "begin_wounded")
@@ -511,6 +526,8 @@ function action_wounded:execute()
   local pid = db.storage[id] and db.storage[id].victim_surrender
   local po = pid and pid < max_id and db.storage[pid] and db.storage[pid].object
   local target_state = wound_manager_state
+  surrender_dialog(npc, self.a, po ~= nil and db.actor ~= nil and pid == db.actor:id() and
+    utils.load_var(npc, "victim_surrender") ~= true)
   if po and not utils.load_var(npc, "victim_surrender") then
     target_state = "prisoner"
   else
@@ -626,6 +643,7 @@ function action_wounded:finalize()
   self.object:movement_enabled(true)
   utils.save_var(self.object, "begin_wounded", nil)
   restore_help_dialog(self.object)
+  surrender_dialog(self.object, self.a, false)
   local npc = self.object
   if npc and type(npc.alive) == "function" and npc:alive() then
     local id = type(npc.id) == "function" and npc:id() or nil
@@ -647,9 +665,10 @@ function Cwound_manager:__init(npc, storage)
   self.npc = npc
   self.a = storage
   self.can_use_medkit = false
+  storage.wound_state, storage.wound_fight = nil, nil
 end
 function Cwound_manager:update()
-  --' РђРІС‚РѕРІС‹Р»РµС‡РёРІР°РЅРёРµ СЂР°РЅРµРЅС‹С… РїРѕСЃР»Рµ Р±РѕСЏ
+  --' Автовылечивание раненых после боя
   --	if self.npc:best_enemy() == nil then
   --		self.npc.health = 1
   --	end
@@ -688,12 +707,12 @@ function Cwound_manager:update()
     self.cover = "false"
     self.victim = "nil"
   elseif self.state == "nil" and self.sound == "nil" then
-    -- РїСЂРѕРІРµСЂСЏРµРј РЅР° РѕР±С‹С‡РЅСѓСЋ СЂР°РЅРµРЅРѕСЃС‚СЊ
+    -- проверяем на обычную раненость
     self.state, self.sound = self:process_hp_wound(hp)
     self.fight = self:process_fight(hp)
     self.victim = self:process_victim(hp)
   else
-    -- СѓСЃС‚Р°РЅР°РІР»РёРІР°РµРј РїСЃРё СЂР°РЅРµРЅРѕСЃС‚СЊ
+    -- устанавливаем пси раненость
     self.fight = "false"
     self.cover = "false"
     self.victim = "nil"
@@ -705,6 +724,7 @@ function Cwound_manager:update()
   utils.save_var(self.npc, "wounded_sound", self.sound)
   utils.save_var(self.npc, "wounded_fight", self.fight)
   utils.save_var(self.npc, "wounded_victim", self.victim)
+  self.a.wound_state, self.a.wound_fight = self.state, self.fight
 end
 function Cwound_manager:unlock_medkit()
   self.can_use_medkit = true
@@ -932,7 +952,7 @@ function reset_generic_scheme(npc, scheme, section, stype, st)
     st.wounded.wound_manager:hit_callback()
   end
 end
--- Р¤СѓРЅРєС†РёСЏ С‡С‚РµРЅРёСЏ РЅР°СЃС‚СЂРѕРµРє. Р’ РЅРµРµ РїРµСЂРµРґР°РµС‚СЃСЏ СЃРµРєС†РёСЏ, РѕС‚РєСѓРґР° РёС… РЅСѓР¶РЅРѕ С‡РёС‚Р°С‚СЊ.
+-- Функция чтения настроек. В нее передается секция, откуда их нужно читать.
 local wounded_by_state = {
   [0] = "wounded_heavy",
   [1] = "wounded_heavy_2",
@@ -950,7 +970,7 @@ function init_wounded(npc, ini, section, st, scheme)
 
   local def = {}
   local npc_community = character_community(npc)
-  -- РїРѕСЂРѕРі СЂР°РЅРµРЅРѕРіРѕ (Р±С‹Р»Рѕ 20%): gw_squad_combat.wounded_health, РЅР°СЃС‚СЂРѕР№РєР° wounded_health РІ ai_tweaks\gw_squad_combat.ltx
+  -- порог раненого (было 20%): gw_squad_combat.wounded_health, настройка wounded_health в ai_tweaks\gw_squad_combat.ltx
   local hp = tostring(math.floor(gw_squad_combat.wounded_health()))
   if (npc_community == "monolith") then
     local state = wounded_by_state[math.mod(npc:id(), 3)]
@@ -997,7 +1017,7 @@ function init_wounded(npc, ini, section, st, scheme)
   end
 
   if tostring(section) == "nil" then
-    -- Р—Р°РіСЂСѓР¶Р°РµРј РґРµС„РѕР»С‚С‹!
+    -- Загружаем дефолты!
     st.hp_state = utils.parse_data(npc, def.hp_state)
     st.hp_state_see = utils.parse_data(npc, def.hp_state_see)
     st.psy_state = utils.parse_data(npc, def.psy_state)
@@ -1027,7 +1047,7 @@ function init_wounded(npc, ini, section, st, scheme)
     st.not_for_help = ini:r_bool_ex(section, "not_for_help", def.not_for_help)
   end
 
-  -- С„Р»Р°Р¶РѕРє, С‡С‚Рѕ С„СѓРЅРєС†РёСЏ С…РѕС‚СЏ Р±С‹ СЂР°Р· РІС‹Р·С‹РІР°Р»Р°СЃСЊ
+  -- флажок, что функция хотя бы раз вызывалась
   st.wounded_set = true
 end
 
@@ -1062,7 +1082,7 @@ function is_wounded(npc)
   return false
 end
 
-function hit_callback(npc_id) -- РўСѓС‚ РјРѕР¶РµС‚ РЅРµ Р±С‹С‚СЊ СЃС‚РѕСЂР°РґР¶Р°.
+function hit_callback(npc_id) -- Тут может не быть стораджа.
   if db.storage[npc_id] and db.storage[npc_id].wounded ~= nil then
     db.storage[npc_id].wounded.wound_manager:hit_callback()
   end
@@ -1083,4 +1103,9 @@ function is_psy_wounded_by_id(npc_id)
       db.storage[npc_id].wounded.wound_manager.state == "psycho_shoot"
   end
   return false
+end
+
+-- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
+-- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
+function update_wound_state(npc, st)
 end

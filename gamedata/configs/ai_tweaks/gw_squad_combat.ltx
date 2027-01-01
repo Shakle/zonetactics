@@ -6,7 +6,7 @@ enabled                  = true   ; master switch
 alert_enabled            = true   ; a fighter who knows where the enemy is shows it to his squad and to the garrison of his smart
 roles_enabled            = true   ; squad roles and the fire position scheme (squad_combat); false = engine combat as before
 reveal_attacker_on_hit   = true   ; an NPC hit by a hostile NPC (not the actor) learns where the shooter is
-debug                    = true   ; role changes, positions, stages and alerts to the log (enabled at runtime by QA scripts)
+debug                    = false  ; role changes, positions, stages and alerts to the log (enabled at runtime by QA scripts)
 
 ; --- alert ---
 alert_cooldown_ms        = 3000   ; one alert per reporter per this time
@@ -327,3 +327,17 @@ zombied_rising_finish_dist = 17   ; max distance at which a nearby fighter prior
 ensure_npc_medkits       = true   ; guarantee at least ensure_npc_medkits_min medkits on spawned living stalkers
 ensure_npc_medkits_min   = 1      ; minimum medkits carried by non-zombied, non-trader stalkers
 ensure_npc_medkits_keep_vanilla_loot = true ; remove unconsumed script-granted medkits on death to preserve vanilla corpse loot
+
+; --- the parts of Zone Tactics besides the squad combat ---
+ztx_wounds = true
+ztx_medkits = true
+ztx_zombied = true
+ztx_fx = true
+ztx_reports = true
+ztx_refill = true
+ztx_strategy = true
+ztx_campfires = true
+ztx_aim = true
+ztx_difficulty = true
+; The player hits a friend or a neutral by accident in a fight: relations suffer less (needs no other part)
+ztx_relations               = true

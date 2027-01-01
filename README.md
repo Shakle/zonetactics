@@ -5,78 +5,70 @@
 <h1 align="center">Global War — Тактика Зоны (Zone Tactics)</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.6--patch1-amber" alt="Version">
-  <img src="https://img.shields.io/badge/Global%20War-0.5.5%20%2B%20patch5-blue" alt="Global War">
+  <img src="https://img.shields.io/badge/version-1.0.7-amber" alt="Version">
+  <img src="https://img.shields.io/badge/Global%20War-2026.12.31--Dev-blue" alt="Global War">
   <img src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20ARM64-lightgrey" alt="Platforms">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
 </p>
 
-Неофициальный аддон-переработка боевого ИИ, отрядной тактики и стабильности движка для **S.T.A.L.K.E.R.: Global War 0.5.5**.  
-Репозиторий хранит **всё необходимое для разработки и восстановления проекта на новом устройстве** (кроме самой игры Global War и скомпилированных бинарников).
+Неофициальный аддон для **S.T.A.L.K.E.R.: Global War**, который перерабатывает боевой ИИ и отрядную тактику.
+
+## Какая версия вам нужна
+
+| Ваша Global War | Версия аддона | Где взять |
+| --- | --- | --- |
+| 2026.12.31-Dev и новее | **1.0.7** | Каталог аддонов в лаунчере игры или [релиз zone_tactics_extra](https://github.com/Global-War-Addons/zone_tactics_extra/releases/tag/v1.0.7). Исходники в ветке `main` |
+| 0.5.5 + patch5 | **1.0.6 - Патч 1** | [Релиз этого репозитория](https://github.com/Shakle/zonetactics/releases/tag/v1.0.6-patch1). Исходники в ветке [`release/1.0.6`](https://github.com/Shakle/zonetactics/tree/release/1.0.6) |
+
+Перед установкой 1.0.7 **выключите в лаунчере аддон `gw_npc`** (страница «Аддоны»): он сам управляет движением бойцов, и вместе они не работают. Сохранения Global War 0.5.5 к новой версии игры не подходят, нужна новая кампания.
+
+Версия 1.0.7 проверена в игре на macOS. На Windows она пока не проверялась.
 
 ## Что внутри
 
 - **Отрядная тактика и боевой ИИ:** общее оповещение о контакте, роли обороны и штурма (`hold` / `move` / `cover` / `storm`), фланговые обходы, дозачистка, оценка укрытий лучами и честная оптика.
-- **Укрытия, медицина и эффекты:** временные тактические `SmartCover` (не пишутся в `.scop`), шанс ранения вместо смерти, скриптовые аптечки с сохранением ванильного лута, эффекты попаданий (`gw_hit_fx`), орда зомбированных (`gw_zombied`).
-- **Правки движка OpenXRay:** изолированный Overlay VFS (`-addon_gamedata`), многоэтажная навигация, граф, клики по меткам в КПК, защита контроллеров мутантов и выход без зависаний.
-- **Безопасная установка:** всё изолировано в `addons/zonetactics/` — ванильные файлы игры и кастом из Редактора фракций не перезаписываются, сохранения совместимы в обе стороны.
+- **Укрытия, медицина и эффекты:** временные тактические укрытия, шанс ранения вместо смерти, аптечки у бойцов, эффекты попаданий, орда зомбированных.
+- **Жизнь на точках:** пополнение и смена гарнизонов, преследование противника, донесения в ПДА, судьба группировки после гибели лидера.
+- **Работа вместе с новой Global War:** личные приказы из режима командования важнее тактики отряда, переключатель «Полный бой отрядов» в настройках игры возвращает встроенную тактику.
+
+Офлайн-войну и движок на Windows в 1.0.7 даёт сама игра. Поэтому скриптов `sim_*` и правок движка для Windows здесь больше нет, они остались в `release/1.0.6`.
 
 ## Структура репозитория
 
 | Папка | Назначение |
 | --- | --- |
-| `gamedata/` | Чистая дельта скриптов и конфигов аддона (215 файлов) |
-| `macos-overlays/` | Шейдеры, шрифты и фиксы регистра для macOS |
-| `engine/` | Патч, оверлей и метаданные форка `ChugunovRoman/xray-16` (`dc4d8a9`) |
-| `launcher/` | Патч, оверлей и метаданные Tauri-лаунчера `ChugunovRoman/launcher-gw` (`cc3bbf9`) |
-| `macos-native/` | Скрипты запуска/сборки для macOS, доки, полный набор тестов и QA-стенд |
-| `tests/` | Автотесты аддона (LuaJIT) |
-| `tools/` | `workspace_sync.py`, `audit_delta.py`, `build_release.py`, `build_win64_local.ps1` |
-| `templates/` · `docs/` | Шаблоны пускачей, обложка, патч-ноуты и техническая документация |
+| `gamedata/`, `addon.ltx` | Аддон 1.0.7, те же файлы, что в релизе `zone_tactics_extra` |
+| `engine/` | Небольшой патч движка для macOS поверх `ChugunovRoman/xray-16` (`b4f30e6`) |
+| `macos-native/` | Запуск игры на macOS и подготовка её файлов |
+| `macos-overlays/` | Шейдеры и шрифты для macOS |
+| `tools/build_mac_engine.sh`, `tools/test_tree_107.py` | Сборка движка для Mac и запуск тестов для 1.0.7 |
 
-> **Не хранятся в git:** сам Global War 0.5.5 (`database/`, ванильная `gamedata/`, `patches-0.5.5/`), скомпилированные бинарники (`dist/`, `win64-bin/`, `prebuilt/`), бэкапы, логи и кеши.
+Эти части пока описывают и собирают версию 1.0.6: `docs/`, `launcher/`, остальные файлы в `tools/`, `templates/`, `AUDIT-SUMMARY.md`, `audit-report.json`. Пользуйтесь ими из ветки `release/1.0.6`.
 
-## Быстрое восстановление на новом устройстве
+> **Не хранятся в git:** сама Global War, собранные программы, бэкапы, логи и кеши.
 
-### 1. Клонировать репозиторий
+## Разработка
+
+**Аддон.** Положите `gamedata/` и `addon.ltx` в папку `addons/zone_tactics_extra` игры или укажите лаунчеру свою папку аддонов. 48 базовых скриптов NPC сведены со скриптами Global War 2026.12.31-Dev. После обновления игры их нужно свести заново.
+
+**Движок для Mac:**
 
 ```bash
-git clone https://github.com/Shakle/zonetactics.git
-cd zonetactics
+tools/build_mac_engine.sh <новая папка для сборки>
 ```
 
-### 2. Восстановить исходники движка, лаунчера и окружения
+**Тесты.** Они написаны для 1.0.6, поэтому для 1.0.7 сначала собирается отдельная папка. Что для неё нужно, написано в начале скрипта:
 
-**macOS (поверх чистого Global War 0.5.5):**
 ```bash
-python3 tools/workspace_sync.py restore --game-root "/path/to/Global-War-0.5.5"
+python3 tools/test_tree_107.py --base <скрипты игры> --old <версия 1.0.6> --engine <исходники движка> --out <новая папка>
+python3 <новая папка>/macos-native/tests/run_all.py
 ```
 
-**Windows (только движок для сборки):**
-```powershell
-python tools\workspace_sync.py restore --engine-only --engine-dir C:\gw-build\engine-src
-```
-
-Скрипт сам скачает нужные базовые коммиты, применит патчи `engine/` и `launcher/`, скопирует оверлеи, сабмодули, тесты, QA-стенд и `.command`-скрипты (игровая `gamedata/` и `database/` не затрагиваются).
-
-### 3. Сборка, тесты и синхронизация
-
-- **Windows движок (`xrEngine.exe` + DLL + `Start-ZT.exe`):** через `tools/build_win64_local.ps1` — подробно в [tools/BUILD-WIN64.md](tools/BUILD-WIN64.md).
-- **macOS движок и лаунчер:** флаги CMake см. в [`engine/overlay/.github/workflows/build-zt.yml`](engine/overlay/.github/workflows/build-zt.yml); сборка лаунчера — `bash "<game-root>/Build-Launcher-Mac.command"`.
-- **Тесты и аудит:**
-  ```bash
-  python3 macos-native/tests/run_all.py --game "/path/to/Global-War-Mac"
-  python3 tools/audit_delta.py --verify . --strict
-  ```
-- **Упаковка релизного архива:** `python3 tools/build_release.py --macos-bin <xr_3da> --win-bin-dir <win64-bin>`.
-- **Экспорт новых правок обратно в репо перед коммитом:**
-  ```bash
-  python3 tools/workspace_sync.py export --game-root "/path/to/Global-War-0.5.5"
-  ```
+12 тестов из 130 там не проходят. Это ожидаемо, причины перечислены в [Changelog](CHANGELOG.md).
 
 ## Документация
 
-- [Описание и патч-ноут](docs/PATCH-NOTES.md) · [Документация для разработчиков](docs/DEVELOPER-GUIDE.md) · [Changelog](CHANGELOG.md)
-- [Локальная сборка Win64](tools/BUILD-WIN64.md) · [Нативный QA-стенд macOS](macos-native/native-qa/README.md) · [Лицензия MIT](LICENSE)
+- [Changelog](CHANGELOG.md) · [Настройки и состав 1.0.7](https://github.com/Global-War-Addons/zone_tactics_extra#readme) · [Лицензия MIT](LICENSE)
+- Для 1.0.6: [описание и патч-ноут](docs/PATCH-NOTES.md) · [документация для разработчиков](docs/DEVELOPER-GUIDE.md) · [сборка Win64](tools/BUILD-WIN64.md)
 
 <p align="center"><sub>Неофициальная некоммерческая модификация, не связанная с GSC Game World. Оригинальные игровые ассеты не включены.</sub></p>

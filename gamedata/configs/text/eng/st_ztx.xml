@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<string_table>
+  <string id="st_sim_squad_refill_timer">
+    <text>Reinforcements in %d:%02d</text>
+  </string>
+  <string id="st_sim_squad_refill_combat">
+    <text>Reinforcements after combat</text>
+  </string>
+  <string id="st_sim_squad_refill_nearby">
+    <text>Reinforcements wait: troops do not appear within 40 m of the player</text>
+  </string>
+  <string id="st_sim_squad_refill_waiting">
+    <text>Ready for reinforcements, waiting for troops</text>
+  </string>
+  <string id="st_gw_report_sender">
+    <text>Squad "%s"</text>
+  </string>
+  <string id="st_gw_report_sender_unknown">
+    <text>Squad commander</text>
+  </string>
+  <string id="st_gw_report_status">
+    <text>Report</text>
+  </string>
+  <string id="st_gw_report_gather">
+    <text>Rallying before the attack on "%s".</text>
+  </string>
+  <string id="st_gw_report_gather_at">
+    <text>Rallying at "%s" before attacking "%s".</text>
+  </string>
+  <string id="st_gw_report_missing">
+    <text>Waiting for squad members: %s.</text>
+  </string>
+  <string id="st_gw_report_reinforcements">
+    <text>Waiting for reinforcements before attacking.</text>
+  </string>
+  <string id="st_gw_report_hold_order">
+    <text>Holding position and awaiting new orders.</text>
+  </string>
+  <string id="st_gw_report_allies">
+    <text>Waiting for the other squads to get ready.</text>
+  </string>
+  <string id="st_gw_report_attack">
+    <text>Moving to attack "%s".</text>
+  </string>
+  <string id="st_gw_report_engaged">
+    <text>Engaged in the fight for "%s".</text>
+  </string>
+  <string id="st_gw_report_withdraw">
+    <text>Breaking off the attack. Falling back to our point "%s".</text>
+  </string>
+  <string id="st_gw_report_captured">
+    <text>Point "%s" secured. Our squad lost %s during the attack.</text>
+  </string>
+  <string id="st_gw_report_captured_partial">
+    <text>Point "%s" secured. Confirmed losses in our squad: %s.</text>
+  </string>
+  <string id="st_ztx_menu_name">
+    <text>Zone Tactics</text>
+  </string>
+  <string id="st_ztx_gw_npc_conflict">
+    <text>The addon gw_npc is on. It does not work together with Zone Tactics: fighters may freeze or act wrongly. Close the game and turn gw_npc off in the launcher.</text>
+  </string>
+  <string id="ui_mm_zone_tactics_extra">
+    <text>Zone Tactics Extra</text>
+  </string>
+  <string id="ui_mm_ztx_full_combat">
+    <text>Full squad combat</text>
+  </string>
+  <string id="ui_mm_ztx_full_combat_hint">
+    <text>Squads fight by the rules of Zone Tactics: roles, assault and defence of points, cover, clearing buildings. The built-in tactics of Global War are off meanwhile. Clear the box to bring the built-in tactics back. Takes effect after loading a save or starting a new game.</text>
+  </string>
+</string_table>

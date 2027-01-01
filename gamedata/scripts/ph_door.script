@@ -1,9 +1,9 @@
 ----------------------------------------------------------------------------------------------------
 -- Physic door control
 ----------------------------------------------------------------------------------------------------
--- РСЃС…РѕРґРЅС‹Р№ СЃРєСЂРёРїС‚: Evgeniy Negrobov (Jon)
--- РџРµСЂРµРІРѕРґ РЅР° xr_logic: Andrey Fidrya (Zmey)
--- Р”РѕСЂР°Р±РѕС‚РєР°: Oleg Kreptul (Haron)
+-- Исходный скрипт: Evgeniy Negrobov (Jon)
+-- Перевод на xr_logic: Andrey Fidrya (Zmey)
+-- Доработка: Oleg Kreptul (Haron)
 ----------------------------------------------------------------------------------------------------
 
 -- Configurable closing & doorway policy (1-line switchable; overridable in unit tests)

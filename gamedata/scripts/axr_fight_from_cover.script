@@ -75,6 +75,59 @@ end
 --												EVALUATOR FIGHT FROM COVER
 --------------------------------------------------------------------------------------
 
+-- W2-7: the pstor value fight_from_point (the vertex a companion holds) is written by set_fight_from_point, which
+-- mirrors it into st.fight_from_cover.fight_from_point (false = none, nil = not mirrored yet, e.g. after a load)
+-- for the native evaluator of gw_npc (gw_npc_fight_from_cover). The native one checks all but the danger tail
+-- (relation, danger_in_radius with its condlist, is_enemy - which also writes st.enemy_id) and asks
+-- native_danger_check for it: only for an NPC with a point, no valid enemy and a danger.
+function set_fight_from_point(npc, lvid)
+  utils.save_var(npc, "fight_from_point", lvid)
+  local st = db.storage[npc:id()]
+  local fst = st and st.fight_from_cover
+  if (fst) then
+    fst.fight_from_point = lvid or false
+  end
+end
+
+-- For the native evaluator (script_call): the pstor value or false, mirrored on the way.
+function native_from_point(npc)
+  local lvid = utils.load_var(npc, "fight_from_point")
+  local st = db.storage[npc:id()]
+  local fst = st and st.fight_from_cover
+  if (fst) then
+    fst.fight_from_point = lvid or false
+  end
+  return lvid or false
+end
+
+-- The last branch of evaluator_fight_from_cover:evaluate: an enemy close by that the best danger shows.
+function danger_tail(npc, bd)
+  if not (bd) then
+    return false
+  end
+  if (bd:type() == danger_object.entity_corpse) then
+    return false
+  end
+  local bdo = bd:dependent_object() or bd:object()
+  if
+    (IsStalker(bdo) or IsMonster(bdo)) and
+      (npc:relation(bdo) >= game_object.enemy and xr_danger.danger_in_radius(npc, bd, bd:type()) and
+        xr_combat_ignore.is_enemy(npc, bdo, true))
+   then
+    return true
+  end
+  return false
+end
+
+-- For the native evaluator (script_call): danger_tail with the current best danger.
+function native_danger_check(npc)
+  return danger_tail(npc, npc:best_danger())
+end
+
+--------------------------------------------------------------------------------------
+--												EVALUATOR FIGHT FROM COVER
+--------------------------------------------------------------------------------------
+
 class "evaluator_fight_from_cover"(property_evaluator)
 function evaluator_fight_from_cover:__init(npc, name, storage)
   super(nil, name)
@@ -90,10 +143,8 @@ function evaluator_fight_from_cover:evaluate()
     return false
   end
 
-  if (IsWounded(npc)) then
-    return false
-  end
-
+  -- 44-lua-audit-b: the cheap checks (storage, pstor fight_from_point - false for most NPCs) go before IsWounded
+  -- (pstor reads and sometimes best_enemy()); all of them only read, the AND result is the same
   local st = db.storage[npc:id()]
   if
     (st) and
@@ -103,6 +154,10 @@ function evaluator_fight_from_cover:evaluate()
   end
 
   if not (utils.load_var(npc, "fight_from_point")) then -- or IsSniper(npc:best_weapon())) then
+    return false
+  end
+
+  if (IsWounded(npc)) then
     return false
   end
 
@@ -118,21 +173,7 @@ function evaluator_fight_from_cover:evaluate()
     return true
   end
 
-  if (bd) then
-    if (bd:type() == danger_object.entity_corpse) then
-      return false
-    end
-    local bdo = bd:dependent_object() or bd:object()
-    if
-      (IsStalker(bdo) or IsMonster(bdo)) and
-        (npc:relation(bdo) >= game_object.enemy and xr_danger.danger_in_radius(npc, bd, bd:type()) and
-          xr_combat_ignore.is_enemy(npc, bdo, true))
-     then
-      return true
-    end
-  end
-
-  return false
+  return danger_tail(npc, bd)
 end
 
 --------------------------------------------------------------------------------------
@@ -150,10 +191,7 @@ function action_fight_from_cover:initialize()
   local st = db.storage[npc:id()].state_mgr
   npc:clear_animations()
   st:set_state("idle", nil, nil, nil, {fast_set = true})
-  st.animation:set_state(nil, true)
-  st.animation:set_control()
-  st.animstate:set_state(nil, true)
-  st.animstate:set_control()
+  state_mgr.reset_animations(st)
   npc:set_desired_position()
   npc:set_desired_direction()
 end
@@ -217,7 +255,10 @@ function action_fight_from_cover:execute()
   end
 
   local see = enemy and npc:see(enemy)
-  local ene_pos = npc:position()
+  -- 44-lua-audit-b: one position() per execute for all reads below (the NPC does not move within the call);
+  -- ene_pos is never mutated (vector():sub writes into a new vector)
+  local npc_pos = npc:position()
+  local ene_pos = npc_pos
   if (enemy) then
     ene_pos = see and alun_utils.safe_bone_pos(enemy, "bip01_neck") or npc:memory_position(enemy) or enemy:position()
   end
@@ -235,7 +276,7 @@ function action_fight_from_cover:execute()
     local bw = npc:active_item() and npc:best_weapon()
 
     if (self.st.__keep_body_state_until == nil or tg > self.st.__keep_body_state_until) then
-      local dir = ene_pos and vector():sub(ene_pos, npc:position()) or npc:direction()
+      local dir = ene_pos and vector():sub(ene_pos, npc_pos) or npc:direction()
       self.st.__keep_body_state_until = tg + 5000
       if (npc:body_state() ~= move.crouch) then
         --printf("stand=%s",level.high_cover_in_direction(npc:level_vertex_id(),dir))
@@ -265,7 +306,7 @@ function action_fight_from_cover:execute()
       end
 
       if (see) then
-        local dir = ene_pos and vector():sub(ene_pos, npc:bone_position("bip01_r_finger02")) or nil
+        -- 44-lua-audit-b: removed an unused local dir (vector() + bone_position() every frame while seeing)
         state_mgr.set_state(npc, new_state, nil, nil, {look_object = enemy}, {fast_set = true})
       else
         state_mgr.set_state(npc, new_state, nil, nil, {look_position = ene_pos}, {fast_set = true})
@@ -283,7 +324,7 @@ function action_fight_from_cover:execute()
       if not (bw) then
         new_state = "sneak_run_no_wpn"
       else
-        local dist = npc:position():distance_to_sqr(ene_pos)
+        local dist = npc_pos:distance_to_sqr(ene_pos)
         if (dist < 400) then
           local is_sniper = IsSniper(bw)
           if (self.stand) then
@@ -301,7 +342,7 @@ function action_fight_from_cover:execute()
       end
 
       if (see) then
-        local dir = ene_pos and vector():sub(ene_pos, npc:bone_position("bip01_r_finger02")) or nil
+        -- 44-lua-audit-b: removed an unused local dir (vector() + bone_position() every frame while seeing)
         state_mgr.set_state(npc, new_state, nil, nil, {look_object = enemy}, {fast_set = true})
       else
         state_mgr.set_state(npc, new_state, nil, nil, {look_position = ene_pos}, {fast_set = true})

@@ -756,6 +756,12 @@ animations = {
     idle = {[0] = "hand_up_0"},
     rnd = nil
   },
+  gw_dead_pray = {
+    prop = {maxidle = 1, sumidle = 1, rnd = 0},
+    into = {[0] = {"gw_dead_pray_in"}},
+    idle = {[0] = "gw_dead_pray_loop"},
+    out = {[0] = {"gw_dead_pray_out"}}
+  },
   trans_0 = {
     prop = {
       maxidle = 1,

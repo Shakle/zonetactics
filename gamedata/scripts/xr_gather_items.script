@@ -266,7 +266,7 @@ local function get_defense_leash(npc)
   return home.position, leash_sqr
 end
 
--- РџСЂРѕРІРµСЂСЏРµС‚СЃСЏ РґРѕ TTL: Р±РѕР№ РЅРµ РґРѕР»Р¶РµРЅ Р¶РґР°С‚СЊ СЃС‚Р°СЂРѕРіРѕ РїРѕР»РѕР¶РёС‚РµР»СЊРЅРѕРіРѕ СЂРµС€РµРЅРёСЏ Рѕ СЃР±РѕСЂРµ.
+-- Проверяется до TTL: бой не должен ждать старого положительного решения о сборе.
 local function combat_blocks_loot(npc)
   if not gw_squad_combat then
     return false
@@ -565,7 +565,7 @@ function eva_gather_itm:find_valid_item()
   return false
 end
 
--- TTL РєСЌС€ (РјСЃ): npc_perf_gather_items_eval_ttl_ms (user.ltx)
+-- TTL кэш (мс): npc_perf_gather_items_eval_ttl_ms (user.ltx)
 function eva_gather_itm:evaluate()
   --alun_utils.debug_write("eva_gather_itm")
   if combat_blocks_loot(self.object) or is_service_or_explorer(self.object) or
@@ -811,6 +811,7 @@ function configure_actions(npc, ini, scheme, section, stype, temp)
   temp.action:add_precondition(wp(xr_evaluators_id.stohe_meet_base + 1, false))
   temp.action:add_precondition(wp(xr_evaluators_id.sidor_wounded_base, false))
   temp.action:add_precondition(wp(xr_evaluators_id.abuse_base, false))
+  gw_command.precondition(temp.action)
 
   local manager = npc:motivation_action_manager()
   local action
@@ -871,4 +872,9 @@ function is_under_gather_items(npc)
   end
 
   return mgr:current_action_id() == actid
+end
+
+-- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
+-- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
+function update_scan(npc, st)
 end

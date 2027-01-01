@@ -13,7 +13,8 @@ function eva_state_mgr_animstate:evaluate()
     return ttl.result
   end
   local ttl_ms = 120
-  if get_console() then local v = get_console():get_integer("npc_perf_state_mgr_animstate_ttl_ms"); if v and v > 0 then ttl_ms = v end end
+  -- the console is one object per process: the cached wrapper instead of a new get_console() userdata per read
+  if utils.get_console_cached() then local v = utils.get_console_cached():get_integer("npc_perf_state_mgr_animstate_ttl_ms"); if v and v > 0 then ttl_ms = v end end
   local result = state_lib.states[self.st.target_state].animstate == self.st.animstate.states.current_state
   self.st.__animstate_eval_ttl = { result = result, expire = tg + ttl_ms }
   return result

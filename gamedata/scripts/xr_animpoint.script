@@ -217,7 +217,6 @@ local function active_animpoint_yield(npc, st, tg)
   end
   return gw_squad_combat.nav_check_yield(npc, tg or (type(time_global) == "function" and time_global() or 0))
 end
-
 --------------------------------------------------------------------------------
 -- Animated Point
 --------------------------------------------------------------------------------
@@ -240,7 +239,8 @@ function evaluator_reach_animpoint:evaluate()
   if animpoint_blocked(self.object, self.st) then
     return false
   end
-  return self.st.animpoint:position_riched() == true
+  -- pure since W2-7: the turn to the point (set_state) is done by action_reach_animpoint:execute
+  return self.st.animpoint:is_reached() == true
 end
 --------------------------------------------------------------------------------
 class "action_reach_animpoint"(action_base)
@@ -254,6 +254,9 @@ function action_reach_animpoint:initialize()
 end
 function action_reach_animpoint:execute()
   action_base.execute(self)
+  -- the side effect the evaluator had (W2-7): the turn to the point once it is within reach, first in the tick as
+  -- before (the evaluator ran at the solve right before this), so the set_state below still follows it
+  self.st.animpoint:update_reach()
 
   if not isValidVertex(self.st.animpoint.position_vertex) then
     return
@@ -422,26 +425,28 @@ function action_animpoint:finalize()
   action_base.finalize(self)
 end
 --------------------------------------------------------------------------------
--- РљР»Р°СЃСЃ РѕС‚С‹РіСЂС‹РІР°РЅРёСЏ СЂР°Р·РЅС‹С… РЅРёС€С‚СЏРєРѕРІ РЅР° С‚РѕС‡РєРµ
+-- Класс отыгрывания разных ништяков на точке
 --------------------------------------------------------------------------------
 class "animpoint"
 function animpoint:__init(npc, storage)
   self.npc_id = npc:id()
   self.st = storage
 end
--- Р’С‹Р·С‹РІР°РµС‚СЃСЏ РїСЂРё Р°РєС‚РёРІР°С†РёРё СЃС…РµРјС‹
+-- Вызывается при активации схемы
 function animpoint:initialize()
   self.camp = nil
   self.st.base_action = nil
-  self.current_action = nil
+  self:set_current_action(nil)
   self.vertex_position = nil
   self.position = nil
+  self.st.point_x, self.st.point_y, self.st.point_z = nil, nil, nil
   self.smart_direction = nil
   self.look_position = nil
   self.avail_actions = {}
   self.st.approved_actions = {}
   self.st.description = nil
   self.started = false
+  self.st.started = false
   self.cover_name = nil
 end
 
@@ -469,8 +474,8 @@ function animpoint:activate_scheme(loading, npc, switching_scheme)
     self:calculate_position()
   end
 
-  if self.started == true then -- РЅРµ СЃС‚РѕРїР°С‚СЊ, РµСЃР»Рё РЅСѓР¶РЅРѕ РѕС‚С‹РіСЂР°С‚СЊ С‚РѕС‚ Р¶Рµ СЃРјР°СЂС‚РєР°РІРµСЂ Рё С‚РѕС‚ Р¶Рµ СЌРєС€РЅ. (РљРµС€РёСЂРѕРІР°С‚СЊ РІ :start())
-    -- Р’РѕР·РјРѕР¶РЅРѕ self.current_action - С‚Рѕ, С‡С‚Рѕ РЅР°РґРѕ
+  if self.started == true then -- не стопать, если нужно отыграть тот же смарткавер и тот же экшн. (Кешировать в :start())
+    -- Возможно self.current_action - то, что надо
     if not self.st.use_camp and self.cover_name == self.st.cover_name then
       self:fill_approved_actions()
 
@@ -483,9 +488,9 @@ function animpoint:activate_scheme(loading, npc, switching_scheme)
 
       if current_st_animstate == target_st_animstate then
         --printf("NO ANIMPOINT STOP %s", npc:name())
-        -- Р•СЃР»Рё Сѓ РЅР°СЃ РѕРґРёРЅР°РєРѕРІРѕРµ СЃРѕСЃС‚РѕСЏРЅРёРµ С‚РµР»Р°, РЅРѕ СЃР°РјРё РґРµСЃРєСЂРёРїС‚РѕСЂС‹ Р°РЅРёРјР°С†РёР№ СЂР°Р·РЅС‹Рµ, РЅСѓР¶РЅРѕ РїРµСЂРµРІС‹Р±СЂР°С‚СЊ С‚РµРєСѓС‰РµРµ РґРµР№СЃС‚РІРёРµ
+        -- Если у нас одинаковое состояние тела, но сами дескрипторы анимаций разные, нужно перевыбрать текущее действие
         if target_action ~= self.current_action then
-          self.current_action = self.st.approved_actions[math.random(#self.st.approved_actions)].name
+          self:set_current_action(self.st.approved_actions[math.random(#self.st.approved_actions)].name)
         end
 
         return
@@ -494,7 +499,7 @@ function animpoint:activate_scheme(loading, npc, switching_scheme)
     self:stop()
   end
 end
---' Р Р°СЃСЃС‡РёС‚С‹РІР°РµС‚ РїРѕР·РёС†РёСЋ, РєСѓРґР° РёРґС‚Рё
+--' Рассчитывает позицию, куда идти
 function animpoint:calculate_position()
   --alun_utils.debug_write("animpoint:calculate_position")
 
@@ -505,7 +510,31 @@ function animpoint:calculate_position()
   end
 
   self.position = smartcover.position
+  -- mirrored for the native evaluator of gw_npc (gw_npc_animpoint_reach)
+  self.st.point_x, self.st.point_y, self.st.point_z = self.position.x, self.position.y, self.position.z
+  -- the generation of the point (W5-2): the native side reads the smart direction again when it changes
+  self.st.point_gen = (self.st.point_gen or 0) + 1
   self.position_vertex = level.vertex_id(self.position)
+  if not isValidVertex(self.position_vertex) then
+    -- S1/43 §11.1: isValidVertex now correctly rejects an off-graph smart cover position (2^32) instead of
+    -- silently accepting it as vertex 0. calculate_position() is also called directly from
+    -- action_reach_animpoint:initialize()/native_reach_init(), outside the activate_scheme() check above, so it
+    -- must defend itself too. Clear the point fields: the same "no point" state animpoint:initialize() sets,
+    -- already handled downstream (e.g. native_reach_init() / is_reached() treat a nil self.position as "nothing to
+    -- reach"). review3: the mirror st.point_* goes too - the native evaluator gw_npc_animpoint_reach reads only the
+    -- mirror and would otherwise still see a point Lua has dropped.
+    utils.debug(
+      "xr_animpoint: calculate_position, smart_cover=[%s] position is off the AI graph, vertex=[%s]",
+      self.st.cover_name,
+      self.position_vertex
+    )
+    self.st.point_x, self.st.point_y, self.st.point_z = nil, nil, nil
+    self.position = nil
+    self.vertex_position = nil
+    self.smart_direction = nil
+    self.look_position = nil
+    return
+  end
   self.vertex_position = utils.level_vertex_position(self.position_vertex)
   self.smart_direction = self.st.direction or angle_to_direction(smartcover.angle)
 
@@ -517,7 +546,7 @@ function animpoint:calculate_position()
     self.vertex_position.z + 10 * look_dir.z
   )
 
-  -- РўР°РєР¶Рµ РїРѕР»СѓС‡Р°РµРј РґРµСЃРєСЂРёРїС‚РѕСЂ РїРѕР·РёС†РёРё, Рё С„РѕСЂРјРёСЂСѓРµРј СЃРїРёСЃРѕРє РґРѕСЃС‚СѓРїРЅС‹С… РґРµР№СЃС‚РІРёР№.
+  -- Также получаем дескриптор позиции, и формируем список доступных действий.
   local description_name = smartcover:description()
   if xr_animpoint_predicates.associations[description_name] == nil then
     if self.st.avail_animations == nil then
@@ -533,65 +562,74 @@ function animpoint:calculate_position()
   self.avail_actions = xr_animpoint_predicates.associations[description_name]
   self.st.approved_actions = {}
 end
---' Р’РѕР·РІСЂР°С‰Р°РµС‚ РґРѕСЃС‚РёРі Р»Рё РїРµСЂСЃРѕРЅР°Р¶ С‚РѕС‡РєРё РЅР°С‡Р°Р»Р° СЂР°Р±РѕС‚С‹ СЃС…РµРјС‹
-function animpoint:position_riched()
+-- W2-7: current_action is mirrored into st.current_action for the native evaluator of gw_npc
+function animpoint:set_current_action(action)
+  self.current_action = action
+  self.st.current_action = action
+end
+-- The squared distance from the NPC to the point, nil without the NPC or the point
+function animpoint:distance_sqr()
   local npc = db.storage[self.npc_id] and db.storage[self.npc_id].object
-  if not (npc) then
-    return false
+  if not (npc) or not (self.position) then
+    return nil, npc
   end
-  if animpoint_blocked(npc, self.st) then
+  return npc:position():distance_to_sqr(self.position), npc
+end
+-- Pure (evaluator_reach_animpoint): the NPC is at the point and either plays an action or has turned to it
+function animpoint:is_reached()
+  local dist, npc = self:distance_sqr()
+  if npc and (animpoint_blocked(npc, self.st) or active_animpoint_yield(npc, self.st) ~= nil) then
     self.st.am_i_reached = false
     return false
   end
-  if active_animpoint_yield(npc, self.st) ~= nil then
-    self.st.am_i_reached = false
+  if not (dist) or dist > self.st.reach_distance then
     return false
   end
-  if not (self.position) then
-    return false
-  end
-  local dist = npc:position():distance_to_sqr(self.position)
-  if (self.current_action and dist <= self.st.reach_distance) then
+  if (self.current_action) then
     return true
   end
+  return self.st.am_i_reached == true
+end
+-- The side effects of the former position_riched (action_reach_animpoint:execute): within reach and not playing -
+-- the turn to the point (turn_end_func sets am_i_reached); out of reach - am_i_reached is dropped
+function animpoint:update_reach()
+  local dist, npc = self:distance_sqr()
+  if npc and (animpoint_blocked(npc, self.st) or active_animpoint_yield(npc, self.st) ~= nil) then
+    self.st.am_i_reached = false
+    return
+  end
+  if not (dist) then
+    return
+  end
   if (dist <= self.st.reach_distance) then
-    if not is_animpoint_goap_action(npc) then
-      return false
+    if (self.current_action) or not is_animpoint_goap_action(npc) then
+      return
     end
     local dir1 = vector():set(self.smart_direction)
-    --local dir2 = vector():set(npc:direction())
-    --npc:set_desired_direction()
-    --npc:set_sight(look.direction, dir1:normalize(), true)
-    state_mgr.set_state(
-      npc,
-      "animpoint_reach",
-      {
-        turn_end_func = function()
-          self.st.am_i_reached = true
-          return
-        end
-      },
-      nil,
-      {look_dir = dir1}
-    )
-    --[[
-		local v1 = -math.deg(math.atan2(dir1.x, dir1.z))
-		local v2 = -math.deg(math.atan2(dir2.x, dir2.z))
-		local rot_y = math.abs(math.min(math.abs(v1-v2), 360-math.abs(v1)-math.abs(v2)))
-		if (rot_y <= 30) then
-			return true
-		end
-		--]]
-    return self.st.am_i_reached
+    -- one closure per animpoint object (was a new one on every tick); the callback table stays per call: the
+    -- state manager clears turn_end_func of the table it fired
+    local turn_end = self.__turn_end_func
+    if not (turn_end) then
+      turn_end = function()
+        self.st.am_i_reached = true
+        return
+      end
+      self.__turn_end_func = turn_end
+    end
+    state_mgr.set_state(npc, "animpoint_reach", {turn_end_func = turn_end}, nil, {look_dir = dir1})
   else
     self.st.am_i_reached = false
   end
-  return false
+end
+--' Возвращает достиг ли персонаж точки начала работы схемы
+function animpoint:position_riched()
+  self:update_reach()
+  return self:is_reached()
 end
 function animpoint:fill_approved_actions()
   local is_in_camp = self.camp ~= nil
 
-  -- Р•СЃР»Рё Р·Р°РґР°РЅ Р°РІРµРёР» Р°РЅРёРјРµР№С€РЅР·, С‚Рѕ РјС‹ РёРіРЅРѕСЂРёРј Р°СЃСЃРѕС†РёР°С†РёРё СЃ РЅР°С€РёРј СЃРјР°СЂС‚РєР°РІРµСЂРѕРј.
+  -- Если задан авеил анимейшнз, то мы игнорим ассоциации с нашим смарткавером.
   if self.st.avail_animations ~= nil then
     -- animations are set from custom_data?
     for k, v in pairs(self.st.avail_animations) do
@@ -605,7 +643,7 @@ function animpoint:fill_approved_actions()
   else
     if self.avail_actions ~= nil then
       for k, v in pairs(self.avail_actions) do
-        -- РЈР±РёСЂР°РµРј С‚Рµ РґРµР№СЃС‚РІРёСЏ, РєРѕС‚РѕСЂС‹Рµ РЅРµ РїРѕРґС…РѕРґСЏС‚ РїРѕ РїСЂРµРєРѕРЅРґРёС€РЅСѓ
+        -- Убираем те действия, которые не подходят по прекондишну
         --printf("checking approved actions %s", self.npc_id)
         if v.predicate(self.npc_id, is_in_camp) == true then
           self.st.approved_actions[#self.st.approved_actions+1] = v
@@ -614,7 +652,7 @@ function animpoint:fill_approved_actions()
     end
   end
 end
--- Р§СѓРІР°Рє РґРѕС€РµР» РґРѕ С‚РѕС‡РєРё Рё РјРѕР¶РµС‚ РЅР°С‡РёРЅР°С‚СЊ СЂР°Р±РѕС‚Р°С‚СЊ
+-- Чувак дошел до точки и может начинать работать
 function animpoint:start()
   local npc = db.storage[self.npc_id] and db.storage[self.npc_id].object
   if not (npc) then
@@ -644,38 +682,57 @@ function animpoint:start()
 
   self:fill_approved_actions()
 
-  -- РџРѕР»СѓС‡Р°РµРј СЃРёРіРЅР°Р», РєР°РєРѕРµ РґРµР№СЃС‚РІРёРµ РјС‹ РјРѕР¶РµРј РѕС‚С‹РіСЂР°С‚СЊ:
+  -- Получаем сигнал, какое действие мы можем отыграть:
   if self.camp ~= nil then
+    local seat = self.st.description
+    if self.st.use_camp and seat and seat:match("^animpoint_sit_") and gw_dead_rest.member(npc) then
+      local floor_seat = seat == "animpoint_sit_ass" or seat == "animpoint_sit_knee"
+      self.rest = self.rest or gw_dead_rest.choose(npc, self.position, self.look_position, floor_seat, seat)
+      self:set_current_action(self.rest)
+    end
     self.camp:register_npc(self.npc_id)
   else
     if (self.st.approved_actions and #self.st.approved_actions > 0) then
-      self.current_action = self.st.approved_actions[math.random(#self.st.approved_actions)].name
+      self:set_current_action(self.st.approved_actions[math.random(#self.st.approved_actions)].name)
     else
       if not (self.st.avail_animations) then
         return
       end
-      self.current_action = self.st.avail_animations[1]
+      self:set_current_action(self.st.avail_animations[1])
     end
   end
 
   self.started = true
+  self.st.started = true -- mirrored (W5-2)
   self.cover_name = self.st.cover_name
 end
--- Р§СѓРІР°Рє СѓС€РµР» СЃ С‚РѕС‡РєРё
+-- Чувак ушел с точки
 function animpoint:stop()
+  if self.rest then
+    local st = db.storage[self.npc_id]
+    if st then gw_dead_rest.finish(st.object, self.rest) end
+    self.rest = nil
+  end
   if self.camp ~= nil then
     self.camp:unregister_npc(self.npc_id)
   end
   self.started = false
-  self.current_action = nil
+  self.st.started = false -- mirrored (W5-2): the native action point starts only when not started
+  self:set_current_action(nil)
+  -- The old position_riched dropped the flag on every solve outside the radius; now update_reach does it from the
+  -- reach action, so a stopped animpoint forgets it here: the NPC turns to the point again before sitting down
   self.st.am_i_reached = false
 end
--- Р’РѕР·РІСЂР°С‰Р°РµС‚, С‡С‚Рѕ РЅР°РґРѕ РґРµР»Р°С‚СЊ
+-- Возвращает, что надо делать
 function animpoint:get_action()
   return self.current_action
 end
 
 function animpoint:update()
+  if self.rest then
+    self:set_current_action(self.rest)
+    return
+  end
   local math_random = math.random
   if not (self.vertex_position) then
     return
@@ -707,7 +764,7 @@ function animpoint:update()
       end
     end
 
-    self.current_action = tmp_actions[math_random(#tmp_actions)]
+    self:set_current_action(tmp_actions[math_random(#tmp_actions)])
     return
   end
 
@@ -757,7 +814,7 @@ function animpoint:update()
   local rnd = math_random(#tmp_actions)
   local action = tmp_actions[rnd]
 
-  --action - РІС‹Р±СЂР°РЅРЅС‹Р№ СЌРєС€РЅ РёР· РґРѕСЃС‚СѓРїРЅС‹С…
+  --action - выбранный экшн из доступных
   if (self.st.base_action) then
     if (self.st.base_action == descr .. "_weapon") then
       action = descr .. "_weapon"
@@ -776,7 +833,7 @@ function animpoint:update()
       self.st.base_action = descr
     end
   end
-  self.current_action = action
+  self:set_current_action(action)
   npc = db.storage[self.npc_id] and db.storage[self.npc_id].object
   if npc and not animpoint_blocked(npc, self.st) and is_animpoint_goap_action(npc) then
     state_mgr.set_state(
@@ -787,6 +844,65 @@ function animpoint:update()
       {look_position = self.look_position},
       {animation_position = self.position, animation_direction = self.smart_direction}
     )
+  end
+end
+
+--------------------------------------------------------------------------------
+-- W5-2: the seams of the native actions of gw_npc (gw_npc_act_animpoint). The native steps run the tick (the
+-- distances, the destination, the path type, set_state straight in the native state manager); the Lua object keeps
+-- the smart cover data, the camp and the choice of the action, and serves them here, called by script_call only on
+-- an initialize, a change of the point or a missing action.
+--------------------------------------------------------------------------------
+local function native_storage(npc)
+  local st = db.storage[npc:id()]
+  return st and st.animpoint
+end
+
+-- initialize of action_reach_animpoint: animpoint:calculate_position() (mirrors the point), the smart direction
+-- back (normalized by calculate_position), nil without a point
+function native_reach_init(npc)
+  local st = native_storage(npc)
+  local a = st and st.animpoint
+  if not (a) then
+    return nil
+  end
+  a:calculate_position()
+  return a.position and a.smart_direction or nil
+end
+
+-- The smart direction of the current point (the native side asks after the point changed), nil without one
+function native_smart_direction(npc)
+  local st = native_storage(npc)
+  local a = st and st.animpoint
+  return a and a.position and a.smart_direction or nil
+end
+
+-- The condlist reach_movement of the scheme, as action_reach_animpoint:execute picks it
+function native_reach_movement(npc)
+  local st = native_storage(npc)
+  return st and xr_logic.pick_section_from_condlist(db.actor, nil, st.reach_movement) or nil
+end
+
+-- action_animpoint: start() - always (initialize) or when not started (the "zatychka" of execute); the current
+-- action back (nil: none, the step sets no state, as set_state(nil) in Lua)
+function native_animpoint_start(npc, always)
+  local st = native_storage(npc)
+  local a = st and st.animpoint
+  if not (a) then
+    return nil
+  end
+  if (always or not a.started) then
+    a:start()
+  end
+  return a:get_action()
+end
+
+-- finalize of action_animpoint: stop()
+function native_animpoint_stop(npc)
+  local st = native_storage(npc)
+  local a = st and st.animpoint
+  if (a) then
+    a:stop()
   end
 end
 
@@ -808,10 +924,14 @@ function add_to_binder(npc, ini, scheme, section, storage)
 
   storage.animpoint = animpoint(npc, storage)
 
-  -- Р—Р°СЂРµРіРёСЃС‚СЂРёСЂРѕРІР°С‚СЊ РІСЃРµ actions, РІ РєРѕС‚РѕСЂС‹С… РґРѕР»Р¶РµРЅ Р±С‹С‚СЊ РІС‹Р·РІР°РЅ РјРµС‚РѕРґ reset_scheme РїСЂРё РёР·РјРµРЅРµРЅРёРё РЅР°СЃС‚СЂРѕРµРє СЃС…РµРјС‹:
+  -- Зарегистрировать все actions, в которых должен быть вызван метод reset_scheme при изменении настроек схемы:
   xr_logic.subscribe_action_for_events(npc, storage, storage.animpoint)
 
-  local new_action = this.action_reach_animpoint(npc, "action_reach_animpoint", storage)
+  -- W5-2: the native actions of gw_npc (gw_npc_act_animpoint) take only the actions named "<name>_shim", which
+  -- they are for an NPC of the native state manager: the native steps set the state straight in that manager. An NPC
+  -- of the Lua manager keeps the Lua actions
+  local native_suffix = state_mgr_native.is_native and state_mgr_native.is_native(npc:id()) and "_shim" or ""
+  local new_action = this.action_reach_animpoint(npc, "action_reach_animpoint" .. native_suffix, storage)
   new_action:add_precondition(world_property(stalker_ids.property_alive, true))
   new_action:add_precondition(world_property(stalker_ids.property_anomaly, false))
   new_action:add_precondition(world_property(stalker_ids.property_enemy, false))
@@ -824,7 +944,7 @@ function add_to_binder(npc, ini, scheme, section, storage)
   manager:add_action(xr_actions_id.animpoint_action + 2, new_action)
   xr_logic.subscribe_action_for_events(npc, storage, new_action)
 
-  new_action = this.action_animpoint(npc, "action_animpoint", storage)
+  new_action = this.action_animpoint(npc, "action_animpoint" .. native_suffix, storage)
   new_action:add_precondition(world_property(stalker_ids.property_alive, true))
   new_action:add_precondition(world_property(stalker_ids.property_anomaly, false))
   new_action:add_precondition(world_property(stalker_ids.property_enemy, false))

@@ -4,7 +4,7 @@ local dist_run = 2500
 local walk_min_time = 3000
 local run_min_time = 2000
 
-local keep_state_min_time = 1500 -- РїРµСЂРµРєР»СЋС‡РёРІС€РёСЃСЊ РІ СЃРѕСЃС‚РѕСЏРЅРёРµ (Р±РµРі, С…РѕРґСЊР±Р°, СЃРїСЂРёРЅС‚), РЅРµ РїРµСЂРµРєР»СЋС‡Р°С‚СЊСЃСЏ РІ РґСЂСѓРіРѕРµ N ms
+local keep_state_min_time = 1500 -- переключившись в состояние (бег, ходьба, спринт), не переключаться в другое N ms
 
 local default_wait_time = 10000
 local default_state_standing = "guard"
@@ -28,9 +28,9 @@ end
 local sync = {}
 -------------------------------------------------------------------------------------------------------------------------
 function choose_look_point(patrol_look, path_look_info, search_for)
-  local this_val  -- Р·РЅР°С‡РµРЅРёРµ С„Р»Р°РіРѕРІ С‚РµРєСѓС‰РµР№ С‚РѕС‡РєРё
-  local pts_found_total_weight = 0 -- РєРѕР»РёС‡РµСЃС‚РІРѕ РЅР°Р№РґРµРЅРЅС‹С… С‚РѕС‡РµРє (СЃ РЅСѓР¶РЅС‹РјРё С„Р»Р°РіР°РјРё)
-  local pt_chosen_idx = nil -- РёРЅРґРµРєСЃ РІС‹Р±СЂР°РЅРЅРѕР№ С‚РѕС‡РєРё
+  local this_val  -- значение флагов текущей точки
+  local pts_found_total_weight = 0 -- количество найденных точек (с нужными флагами)
+  local pt_chosen_idx = nil -- индекс выбранной точки
   local r
   local num_equal_pts = 0
   local point_look_weight
@@ -38,14 +38,14 @@ function choose_look_point(patrol_look, path_look_info, search_for)
     this_val = path_look_info[look_idx].flags
     if this_val:equal(search_for) then
       num_equal_pts = num_equal_pts + 1
-      -- РќР°С€Р»Рё С‚РѕС‡РєСѓ СЃ РЅСѓР¶РЅС‹РјРё С„Р»Р°РіР°РјРё, РЅРѕ РїРѕСЃРєРѕР»СЊРєСѓ РІ РїСѓС‚Рё РјРѕРіСѓС‚ Р±С‹С‚СЊ РµС‰Рµ С‚Р°РєРёРµ-Р¶Рµ
-      -- С‚РѕС‡РєРё, РІРѕР·СЊРјРµРј С‚РµРєСѓС‰СѓСЋ С‚РѕР»СЊРєРѕ СЃ РЅРµРєРѕС‚РѕСЂРѕР№ РІРµСЂРѕСЏС‚РЅРѕСЃС‚СЊСЋ:
-      -- РЁР°РЅСЃ, СЃ РєРѕС‚РѕСЂС‹Рј РЅР° С‚РѕС‡РєСѓ РїРѕСЃРјРѕС‚СЂРёС‚ РїРµСЂСЃРѕРЅР°Р¶:
+      -- Нашли точку с нужными флагами, но поскольку в пути могут быть еще такие-же
+      -- точки, возьмем текущую только с некоторой вероятностью:
+      -- Шанс, с которым на точку посмотрит персонаж:
       point_look_weight = path_look_info[look_idx]["p"]
       if point_look_weight then
         point_look_weight = tonumber(point_look_weight)
       else
-        point_look_weight = 100 -- РїРѕ СѓРјРѕР»С‡Р°РЅРёСЋ Сѓ РІСЃРµС… С‚РѕС‡РµРє РІРµСЃ = 100
+        point_look_weight = 100 -- по умолчанию у всех точек вес = 100
       end
       pts_found_total_weight = pts_found_total_weight + point_look_weight
       r = math.random(1, pts_found_total_weight)
@@ -66,14 +66,14 @@ function move_mgr:__init(npc)
   self.object = npc
 end
 
--- 2026-12-29. РџРѕРєР° Р±РѕР№С†Р° РІРµРґС‘С‚ Р±РѕР№ РѕС‚СЂСЏРґР°, РїРѕСЃС‚ РёРј РЅРµ СЂР°СЃРїРѕСЂСЏР¶Р°РµС‚СЃСЏ: РµРіРѕ РєР°СЂР°СѓР»СЊРЅР°СЏ РїРѕР·Р° Рё РїР°С‚СЂСѓР»СЊРЅС‹Р№ РїСѓС‚СЊ РїРµСЂРµР±РёРІР°Р»Рё
--- РїСЂРёРєР°Р·С‹ Р±РѕСЏ. reset Р·Р°РїРѕРјРёРЅР°РµС‚ РЅРѕРІС‹Р№ РїСѓС‚СЊ, Р° Р·Р°СЃС‚СѓРїР°РµС‚ Р±РѕРµС†, РєРѕРіРґР° СЃС…РµРјР° РїРѕСЃС‚Р° СЃРЅРѕРІР° СЃС‚Р°РЅРµС‚ С‚РµРєСѓС‰РµР№: РѕРЅР° РЅР°С‡РёРЅР°РµС‚ СЃ reset
+-- 2026-12-29. Пока бойца ведёт бой отряда, пост им не распоряжается: его караульная поза и патрульный путь перебивали
+-- приказы боя. reset запоминает новый путь, а заступает боец, когда схема поста снова станет текущей: она начинает с reset
 function move_mgr:led_by_squad()
   return gw_squad_combat and type(gw_squad_combat.refuses) == "function" and gw_squad_combat.refuses(self.object, "of the post") or false
 end
 
--- 2026-12-30. Р’С‹Р»РµС‚ РІ 1.0.6: РїРѕРєР° Р±РѕР№С†Р° РІРµРґС‘С‚ РѕС‚СЂСЏРґ, reset Р·Р°РїРѕРјРёРЅР°РµС‚ РїСѓС‚СЊ РЅРѕРІРѕРіРѕ РїРѕСЃС‚Р°, Р° РґРІРёР¶РѕРє РѕСЃС‚Р°С‘С‚СЃСЏ РЅР° РїСЂРµР¶РЅРµРј Рё
--- СЃРѕРѕР±С‰Р°РµС‚ РЅРѕРјРµСЂР° РµРіРѕ С‚РѕС‡РµРє. РќР° РЅРѕРІРѕРј РїСѓС‚Рё С‚Р°РєРѕР№ С‚РѕС‡РєРё РјРѕР¶РµС‚ РЅРµ Р±С‹С‚СЊ (Сѓ РїР°С‚СЂСѓР»СЏ РёС… 7-11, Сѓ С‡Р°СЃРѕРІРѕРіРѕ РѕРґРЅР°)
+-- 2026-12-30. Вылет в 1.0.6: пока бойца ведёт отряд, reset запоминает путь нового поста, а движок остаётся на прежнем и
+-- сообщает номера его точек. На новом пути такой точки может не быть (у патруля их 7-11, у часового одна)
 function move_mgr:engine_on_path()
   return self.object:patrol() == self.path_walk
 end
@@ -90,7 +90,7 @@ function move_mgr:disable()
   self.__disable = true
 end
 
---' РЈРґРѕСЃС‚РѕРІРµСЂСЏРµС‚СЃСЏ, С‡С‚Рѕ РїСѓС‚Рё Рё С„Р»Р°Р¶РєРё РЅР° РЅРёС… РїСЂРѕСЃС‚Р°РІР»РµРЅС‹ РєРѕСЂСЂРµРєС‚РЅРѕ
+--' Удостоверяется, что пути и флажки на них проставлены корректно
 function move_mgr:validate_paths()
   if self.no_validation then
     return
@@ -126,15 +126,15 @@ function move_mgr:standing_on_terminal_waypoint()
   return false
 end
 
---' РњРѕР¶РµС‚ Р±С‹С‚СЊ РІС‹Р·РІР°РЅРѕ РІРЅРµС€РЅРёРј СЃРєСЂРёРїС‚РѕРј РїРѕСЃР»Рµ РІС‹Р·РѕРІР° reset() Рё РґРѕ РІС‹Р·РѕРІР° finalize()
---' Р’РѕР·РІСЂР°С‰Р°РµС‚ true, РµСЃР»Рё РїРµСЂСЃРѕРЅР°Р¶ РїСЂРёР±С‹Р» РІ РєРѕРЅРµС‡РЅСѓСЋ С‚РѕС‡РєСѓ РїСѓС‚Рё
+--' Может быть вызвано внешним скриптом после вызова reset() и до вызова finalize()
+--' Возвращает true, если персонаж прибыл в конечную точку пути
 function move_mgr:at_terminal_waypoint()
   return self.at_terminal_waypoint_flag
 end
 
---' РР· move_cb РІРµСЂРЅСѓС‚СЊ true, С‡С‚РѕР±С‹ РїСЂРёРѕСЃС‚Р°РЅРѕРІРёС‚СЊ СЂР°Р±РѕС‚Сѓ СЃС…РµРјС‹. Р§С‚РѕР±С‹ РїСЂРѕРґРѕР»Р¶РёС‚СЊ РґРІРёР¶РµРЅРёРµ,
---' РЅСѓР¶РЅРѕ РІС‹Р·РІР°С‚СЊ РјРµС‚РѕРґ set_movement_state, РєРѕС‚РѕСЂС‹Р№ РІРєР»СЋС‡РёС‚ РїРµСЂРµРјРµС‰РµРЅРёРµ РїРѕ РІРµР№РїРѕРёРЅС‚Р°Рј СЃ РЅСѓР¶РЅРѕР№
---' СЃРєРѕСЂРѕСЃС‚СЊСЋ.
+--' Из move_cb вернуть true, чтобы приостановить работу схемы. Чтобы продолжить движение,
+--' нужно вызвать метод set_movement_state, который включит перемещение по вейпоинтам с нужной
+--' скоростью.
 function move_mgr:reset(
   path_walk,
   path_walk_info,
@@ -160,13 +160,13 @@ function move_mgr:reset(
     return
   end
 
-  --' СЃРєРѕР»СЊРєРѕ Р¶РґР°С‚СЊ РІ С‚РѕС‡РєРµ, РіРґРµ РёРіСЂР°РµРј Р°РЅРёРјР°С†РёСЋ
+  --' сколько ждать в точке, где играем анимацию
   self.pt_wait_time = not self.pt_wait_time and default_wait_time or self.pt_wait_time
 
-  --' Р—Р°РїРѕРјРёРЅР°РµРј РјР°СЃСЃРёРІ С†РµР»РёРєРѕРј РЅР° СЃР»СѓС‡Р°Р№, РµСЃР»Рё РїСЂРёРґРµС‚СЃСЏ СЃРµР±СЏ СЃР±СЂРѕСЃРёС‚СЊ, РїРѕРІС‚РѕСЂРЅРѕ
-  --' РІС‹Р·РІР°РІ reset():
+  --' Запоминаем массив целиком на случай, если придется себя сбросить, повторно
+  --' вызвав reset():
   self.suggested_state = suggested_state
-  --' РџРѕСЃР»Рµ СЌС‚РѕРіРѕ СЂР°СЃРїР°СЂСЃРёРІР°РµРј РјР°СЃСЃРёРІ:
+  --' После этого распарсиваем массив:
   if not suggested_state then
     self.default_state_standing = default_state_standing
     self.default_state_moving1 = default_state_moving1
@@ -191,16 +191,16 @@ function move_mgr:reset(
   self.default_state_moving2 = xr_logic.parse_condlist(self.object, "move_mgr", "def_state", self.default_state_moving2)
   self.default_state_moving3 = xr_logic.parse_condlist(self.object, "move_mgr", "def_state", self.default_state_moving3)
 
-  --' РЎ РјРѕРјРµРЅС‚Р° РІРєР»СЋС‡РµРЅРёСЏ СЃС…РµРјС‹ РґРѕР»Р¶РЅР° РїСЂРѕР№С‚Рё РєР°Рє РјРёРЅРёРјСѓРј СЃРµРєСѓРЅРґР°, РїСЂРµР¶РґРµ С‡РµРј
-  --' РїСЂРѕРІРµСЂСЏС‚СЊ СЃРѕСЃС‚РѕСЏРЅРёРµ СЃРёРЅС…СЂРѕРЅРёР·Р°С†РёРё СЃ РґСЂСѓРіРёРјРё СЃС‚Р°Р»РєРµСЂР°РјРё (РёРЅР°С‡Рµ РїРѕСЃР»Рµ Р»РѕР°РґР°
-  --' РѕРЅРё РјРѕРіСѓС‚ РЅРµ СѓСЃРїРµС‚СЊ Р·Р°СЃРїР°РІРЅРёС‚СЊСЃСЏ).
+  --' С момента включения схемы должна пройти как минимум секунда, прежде чем
+  --' проверять состояние синхронизации с другими сталкерами (иначе после лоада
+  --' они могут не успеть заспавниться).
   self.syn_signal_set_tm = time_global() + 1000
   self.syn_signal = nil
 
   self.move_cb_info = move_cb_info
 
-  --' Р’РѕР·РјРѕР¶РЅС‹Рµ РёР·РјРµРЅРµРЅРёСЏ
-  --' РР·РјРµРЅРёР»Р°СЃСЊ РєРѕРјР°РЅРґР°
+  --' Возможные изменения
+  --' Изменилась команда
   if team ~= self.team then
     self.team = team
     if self.team then
@@ -213,7 +213,7 @@ function move_mgr:reset(
     end
   end
 
-  --' РР·РјРµРЅРёР»РёСЃСЊ РїСѓС‚Рё
+  --' Изменились пути
   if self.path_walk ~= path_walk or self.path_look ~= path_look then
     self.no_validation = no_validation
 
@@ -283,8 +283,8 @@ function move_mgr:reset(
     self.retval_after_rotation = nil
     self.sound_after_anim_start = nil
 
-    --' РџРѕРєР° СЌС‚РѕС‚ С„Р»Р°Рі РЅРµ СЃС‚Р°РЅРµС‚ true (РѕРЅ Р±СѓРґРµС‚ СѓСЃС‚Р°РЅРѕРІР»РµРЅ РІ extrapolate_callback), РЅРµР»СЊР·СЏ РёСЃРїРѕР»СЊР·РѕРІР°С‚СЊ
-    --' Р·РЅР°С‡РµРЅРёРµ, РєРѕС‚РѕСЂРѕРµ РІРѕР·РІСЂР°С‰Р°РµС‚ get_current_point_index().
+    --' Пока этот флаг не станет true (он будет установлен в extrapolate_callback), нельзя использовать
+    --' значение, которое возвращает get_current_point_index().
     self.can_use_get_current_point_index = false
     self.current_point_index = nil
     self.walk_until = time_global() + walk_min_time
@@ -301,8 +301,8 @@ function move_mgr:reset(
   self:setup_movement_by_patrol_path()
 end
 
---' РїСЂРѕРґРѕР»Р¶РёС‚СЊ РґРІРёР¶РµРЅРёРµ СЃРѕ СЃР»РµРґСѓСЋС‰РµР№ С‚РѕС‡РєРё, Р° РЅРµ СЃ Р±Р»РёР¶Р°Р№С€РµР№.
---' СЃРѕСЃС‚РѕСЏРЅРёРµ move manager-a РЅРµ СЃР±СЂР°СЃС‹РІР°РµС‚СЃСЏ.
+--' продолжить движение со следующей точки, а не с ближайшей.
+--' состояние move manager-a не сбрасывается.
 function move_mgr:continue()
   if (self.__disable) or self.__ladder_restore or self.__yield_restore then
     return
@@ -334,10 +334,10 @@ function move_mgr:setup_movement_by_patrol_path()
   local is_term, idx = self:standing_on_terminal_waypoint()
   if is_term then
     --printf("_bp: object '%s': TERMINAL WAYPOINT", self.object:name())
-    -- РЎС‚РѕРёРј РЅР° С‚РµСЂРјРёРЅР°Р»СЊРЅРѕР№ РІРµСЂС€РёРЅРµ РїСѓС‚Рё  - СЃСЂР°Р·Сѓ РёРјРјРёС‚РёСЂРѕРІР°С‚СЊ РїСЂРёР±С‹С‚РёРµ
+    -- Стоим на терминальной вершине пути  - сразу иммитировать прибытие
     self:waypoint_callback(self.object, nil, idx)
   else
-    -- Р РµР°Р»СЊРЅРѕ РёРґРµРј РІ РІРµСЂС€РёРЅСѓ
+    -- Реально идем в вершину
     self:update_movement_state()
   end
 end
@@ -346,8 +346,8 @@ function move_mgr:arrived_to_first_waypoint()
   return self.last_index ~= nil
 end
 
---' РџСЂРѕРІРµСЂРєР° СЃРёРЅС…СЂРѕРЅРёР·Р°С†РёРё СЃ РѕСЃС‚Р°Р»СЊРЅС‹РјРё СЃРѕР»РґР°С‚Р°РјРё РЅР° РїСѓС‚Рё.
---' Р’РѕР·РІСЂР°С‰Р°РµС‚ true, РµСЃР»Рё РґР°Р»СЊРЅРµР№С€РµРµ РґРІРёР¶РµРЅРёРµ СЂР°Р·СЂРµС€РµРЅРѕ.
+--' Проверка синхронизации с остальными солдатами на пути.
+--' Возвращает true, если дальнейшее движение разрешено.
 function move_mgr:sync_ok()
   if self.team then
     local s = sync[self.team]
@@ -481,8 +481,8 @@ function move_mgr:update()
       self.keep_state_until = tg + keep_state_min_time
 
       local cur_pt = self.current_point_index
-      -- self.patrol_walk Р·РґРµСЃСЊ РїРѕ РёРґРµРµ С‚Рѕ Р¶Рµ СЃР°РјРѕРµ, С‡С‚Рѕ РІРµСЂРЅРµС‚ patrol(self.object:patrol()),
-      -- РїРѕСЌС‚РѕРјСѓ РёСЃРїРѕР»СЊР·СѓСЋ РµРіРѕ РґР»СЏ РѕРїС‚РёРјРёР·Р°С†РёРё.
+      -- self.patrol_walk здесь по идее то же самое, что вернет patrol(self.object:patrol()),
+      -- поэтому использую его для оптимизации.
       local dist = self.object:position():distance_to(self.patrol_walk:point(cur_pt))
       --printf("_bp: move_mgr: distance to destination waypoint: %d", dist)
       if dist <= dist_walk or tg < self.walk_until then
@@ -543,7 +543,7 @@ function move_mgr:finalize(npc)
   self.__ladder_restore, self.__yield_restore, self.__urgent_run = nil, nil, nil
   self.__nav_pos, self.__nav_at, self.__nav_seen, self.__nav_req_at = nil, nil, nil, nil
   self.__disable = nil
-  -- С‡С‚РѕР±С‹ РёР·Р±РµР¶Р°С‚СЊ РґР°Р»СЊРЅРµР№С€РµРіРѕ РґРІРёР¶РµРЅРёСЏ РїРѕ РїСѓС‚Рё РїСЂРё СѓСЃС‚Р°РЅРѕРІРєРµ СЂРµСЃС‚СЂРёРєС‚РѕСЂРѕРІ
+  -- чтобы избежать дальнейшего движения по пути при установке рестрикторов
   self.object:set_path_type(game_object.level_path)
 end
 
@@ -617,22 +617,22 @@ function move_mgr:time_callback()
   if sigtm then
     self:scheme_set_signal(sigtm)
   end
-  --' Р•СЃР»Рё РЅРµС‚ Р°РєС‚РёРІРЅРѕР№ СЃС…РµРјС‹ - РёРіРЅРѕСЂРёСЂРѕРІР°С‚СЊ.
+  --' Если нет активной схемы - игнорировать.
   if db.storage[self.object:id()].active_scheme == nil then
     return
   end
   if self.last_index and self.patrol_walk:terminal(self.last_index) then
     if utils.stalker_at_waypoint(self.object, self.patrol_walk, self.last_index) then
-      --' Р•СЃР»Рё СЃС‚РѕРёРј РЅР° РєРѕРЅРµС‡РЅРѕР№ С‚РѕС‡РєРµ РїСѓС‚Рё Рё СЃ РЅРµРµ РЅРёРєСѓРґР° РЅРµ СЃРґРІРёРЅСѓР»РёСЃСЊ,
-      --' СЃСЂР°Р·Сѓ РёРјРјРёС‚РёСЂСѓРµРј callback РЅР° РїСЂРёР±С‹С‚РёРµ, С‡С‚РѕР±С‹ РІРєР»СЋС‡РёС‚СЊ look.
+      --' Если стоим на конечной точке пути и с нее никуда не сдвинулись,
+      --' сразу иммитируем callback на прибытие, чтобы включить look.
       self:waypoint_callback(self.object, nil, self.last_index)
       return
     end
-    --' РЎС‚РѕРёРј РЅР° РєРѕРЅРµС‡РЅРѕР№ С‚РѕС‡РєРµ РїСѓС‚Рё, РЅРѕ РЅРµС‚РѕС‡РЅРѕ. Р§С‚РѕР±С‹ РІРµСЂРЅСѓС‚СЊСЃСЏ РЅР° Р±Р»РёР¶Р°Р№С€СѓСЋ
-    --' С‚РѕС‡РєСѓ РїСѓС‚Рё, СЃР±СЂР°СЃС‹РІР°РµРј СЃС…РµРјСѓ. РћР±СЂР°С‚РёС‚Рµ РІРЅРёРјР°РёРЅРµ, С‡С‚Рѕ Р·РґРµСЃСЊ РЅРµР»СЊР·СЏ
-    --' РїСЂРѕСЃС‚Рѕ РІС‹Р·РІР°С‚СЊ update_movement_state, РїРѕС‚РѕРјСѓ С‡С‚Рѕ РјС‹ РЈР–Р• Р±С‹Р»Рё РІ
-    --' РєРѕРЅРµС‡РЅРѕР№ С‚РѕС‡РєРµ РїСѓС‚Рё Рё РґР°Р»СЊС€Рµ РёРґС‚Рё РЅРµРєСѓРґР°, Р° reset_scheme СЃР±СЂРѕСЃРёС‚
-    --' РЅР°СЃС‚СЂРѕР№РєРё movement manager-Р° Рё РІС‹Р±РµСЂРµС‚ Р±Р»РёР¶Р°Р№С€СѓСЋ С‚РѕС‡РєСѓ, РєСѓРґР° Рё РїРѕР№РґРµС‚.
+    --' Стоим на конечной точке пути, но неточно. Чтобы вернуться на ближайшую
+    --' точку пути, сбрасываем схему. Обратите внимаине, что здесь нельзя
+    --' просто вызвать update_movement_state, потому что мы УЖЕ были в
+    --' конечной точке пути и дальше идти некуда, а reset_scheme сбросит
+    --' настройки movement manager-а и выберет ближайшую точку, куда и пойдет.
     self:reset(
       self.path_walk,
       self.path_walk_info,
@@ -644,7 +644,7 @@ function move_mgr:time_callback()
       self.no_validation
     )
   else
-    self:update_movement_state() -- РёРґС‚Рё РґР°Р»СЊС€Рµ
+    self:update_movement_state() -- идти дальше
     local syn =
       self.path_look_info and self.path_look_info[self.last_look_index] and
       self.path_look_info[self.last_look_index]["syn"]
@@ -681,7 +681,7 @@ function move_mgr:turn_end_callback()
       printf("object '%s': path_look '%s': syn flag uset without sig flag", self.object:name(), self.path_look)
     end
 
-    -- РћС‚РјРµС‚РёС‚СЊ, С‡С‚Рѕ РјС‹ СЃР°РјРё СѓР¶Рµ РїСЂРёР±С‹Р»Рё РІ С‚РѕС‡РєСѓ СЃРёРЅС…СЂРѕРЅРёР·Р°С†РёРё:
+    -- Отметить, что мы сами уже прибыли в точку синхронизации:
     if self.team then
       sync[self.team][self.object:id()] = true
     end
@@ -698,7 +698,7 @@ function move_mgr:turn_end_callback()
 
   local anim_synced_snd = nil
   if self.sound_after_anim_start then
-    -- РџСЂРѕРёРіСЂР°С‚СЊ Р·РІСѓРє СЃСЂР°Р·Сѓ РїРѕСЃР»Рµ РѕРєРѕРЅС‡Р°РЅРёСЏ РїРѕРІРѕСЂРѕС‚Р°:
+    -- Проиграть звук сразу после окончания поворота:
     anim_synced_snd = self.sound_after_anim_start
     self.sound_after_anim_start = nil
   end
@@ -712,16 +712,16 @@ function move_mgr:turn_end_callback()
         self.path_look
       )
     end
-    --' РћС‚РєР»СЋС‡Р°РµРј С‚Р°Р№РјРµСЂ РїСѓС‚РµРј СѓСЃС‚Р°РЅРѕРІРєРё С‚РѕРіРѕ Р¶Рµ СЃР°РјРѕРіРѕ СЃРѕСЃС‚РѕСЏРЅРёСЏ, РЅРѕ Р±РµР· С‚Р°Р№РјРµСЂР°,
-    --' Р·Р°С‚РµРј РІС‹Р·С‹РІР°РµРј callback.
-    --' Р•СЃР»Рё callback РІРµСЂРЅСѓР» false, С‚.Рµ. СЂРµС€РёР» РЅРµ РІРјРµС€РёРІР°С‚СЊСЃСЏ РІ РїРµСЂРµРјРµС‰РµРЅРёРµ,
-    --' С‚Рѕ РІРєР»СЋС‡Р°РµРј РѕРїСЏС‚СЊ С‚Р°Р№РјРµСЂ.
-    --' Р•СЃР»Рё callback РІРµСЂРЅСѓР» true - РЅРµ РІРѕСЃСЃС‚Р°РЅР°РІР»РёРІР°РµРј С‚Р°Р№РјРµСЂ С‚.Рє. СЌС‚Рѕ РјРѕРіР»Рё СЃРґРµР»Р°С‚СЊ РІ
-    --' СЃР°РјРѕРј callback-Рµ.
+    --' Отключаем таймер путем установки того же самого состояния, но без таймера,
+    --' затем вызываем callback.
+    --' Если callback вернул false, т.е. решил не вмешиваться в перемещение,
+    --' то включаем опять таймер.
+    --' Если callback вернул true - не восстанавливаем таймер т.к. это могли сделать в
+    --' самом callback-е.
 
-    --' 1) РћС‚РєР»СЋС‡Р°РµРј С‚Р°Р№РјРµСЂ
+    --' 1) Отключаем таймер
     state_mgr.set_state(self.object, self.cur_state_standing, nil, nil, nil)
-    --' 2) Р’С‹Р·С‹РІР°РµРј callback
+    --' 2) Вызываем callback
     if not self.move_cb_info then
       printf(
         "object '%s': path_look '%s': ret flag is set, but " ..
@@ -739,10 +739,10 @@ function move_mgr:turn_end_callback()
         self.last_index
       )
      then
-      --' Callback СЂРµС€РёР» РїРµСЂРµС…РІР°С‚РёС‚СЊ СѓРїСЂР°РІР»РµРЅРёРµ РїРµСЂРµРјРµС‰РµРЅРёРµРј, РЅРµ РІРѕСЃСЃС‚Р°РЅР°РІР»РёРІР°РµРј С‚Р°Р№РјРµСЂ
+      --' Callback решил перехватить управление перемещением, не восстанавливаем таймер
       return
     end
-    --' Callback РЅРµ РїРµСЂРµС…РІР°С‚РёР» СѓРїСЂР°РІР»РµРЅРёРµ, РЅСѓР¶РЅРѕ РІРѕСЃСЃС‚Р°РЅРѕРІРёС‚СЊ С‚Р°Р№РјРµСЂ:
+    --' Callback не перехватил управление, нужно восстановить таймер:
     local look_pos = self.patrol_look:point(self.last_look_index)
     self:update_standing_state(look_pos, anim_synced_snd)
   end
@@ -762,7 +762,7 @@ function move_mgr:waypoint_callback(obj, action_type, index)
     return
   end
 
-  -- action_type РµСЃС‚СЊ С‚РѕР»СЊРєРѕ Сѓ РІС‹Р·РѕРІР° РёР· РґРІРёР¶РєР°, СЃРІРѕРё РІС‹Р·РѕРІС‹ Р±РµСЂСѓС‚ РЅРѕРјРµСЂ СЃ РїСѓС‚Рё РїРѕСЃС‚Р°
+  -- action_type есть только у вызова из движка, свои вызовы берут номер с пути поста
   if action_type ~= nil and not self:engine_on_path() then
     return
   end
@@ -816,7 +816,7 @@ function move_mgr:waypoint_callback(obj, action_type, index)
   if not (path_end) then
     local stop_probability = self.path_walk_info[index]["p"]
     if (stop_probability == nil or g_tonumber(stop_probability) < math.random(1, 100)) then
-      self:update_movement_state() --' РёРґС‚Рё РґР°Р»СЊС€Рµ
+      self:update_movement_state() --' идти дальше
       return
     end
   end
@@ -829,7 +829,7 @@ function move_mgr:waypoint_callback(obj, action_type, index)
     return
   end
 
-  -- Р—РЅР°С‡РµРЅРёРµ С„Р»Р°РіРѕРІ С‚РѕС‡РєРё, РєРѕС‚РѕСЂСѓСЋ Р±СѓРґРµРј РёСЃРєР°С‚СЊ:
+  -- Значение флагов точки, которую будем искать:
   local search_for = self.path_walk_info[index].flags
   if search_for:get() == 0 then
     self.cur_state_standing = self:resolve_state_condlist("default_state_standing", self.default_state_standing, 250)
@@ -875,8 +875,8 @@ function move_mgr:waypoint_callback(obj, action_type, index)
 
     self.state = state_standing
 
-    --' РЎСЂР°Р·Сѓ Р¶Рµ СЃС‚Р°СЂС‚РѕРІР°С‚СЊ update, РЅРµ Р¶РґР°С‚СЊ execute. РўРѕРіРґР°, РµСЃР»Рё РјС‹ СѓР¶Рµ СЃРјРѕС‚СЂРёРј
-    --' РІ РЅСѓР¶РЅСѓСЋ СЃС‚РѕСЂРѕРЅСѓ - РЅРµ Р±СѓРґРµС‚ РїР°СѓР·С‹ РІ РЅРµСЃРєРѕР»СЊРєРѕ РјРёР»Р»РёСЃРµРєСѓРЅРґ РЅР° РїРѕРІРѕСЂРѕС‚.
+    --' Сразу же стартовать update, не ждать execute. Тогда, если мы уже смотрим
+    --' в нужную сторону - не будет паузы в несколько миллисекунд на поворот.
     self:update()
   else
     self.cur_state_standing = self:resolve_state_condlist("default_state_standing", self.default_state_standing, 250)
@@ -884,4 +884,17 @@ function move_mgr:waypoint_callback(obj, action_type, index)
     self.state = state_standing
     self:update()
   end
+end
+
+-- The move manager of an NPC (xr_motivator, net_spawn). GW may give a native one here (plugin gw_npc); the squad combat
+-- leads the NPC through this Lua class, so it is always this one.
+function create(npc)
+  local mgr = move_mgr(npc)
+  mgr:initialize()
+  return mgr
+end
+
+-- GW calls it after plugin_reload of gw_npc: a Lua manager has nothing to create again.
+function recreate(npc, mgr)
+  return true
 end

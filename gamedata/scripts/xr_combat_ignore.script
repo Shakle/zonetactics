@@ -220,7 +220,8 @@ function is_enemy(obj, enemy, no_memory)
   if IsMonster(enemy) and IsStalker(obj) then
     local comm = obj:character_community()
     local base_comm = get_base_faction(comm)
-    if faction_mutant_alliance[base_comm] == true then
+    if faction_mutant_alliance[base_comm] == true and
+        not (utils.is_mutant_evolution() and enemy:section() == "gw_evolution_rat_companion") then
       return false
     end
   end
@@ -269,7 +270,7 @@ function is_enemy(obj, enemy, no_memory)
     end
   end
 
-  if (DEV_DEBUG) then
+  if (IS_SPAWNER_ENABLED or DEV_DEBUG) then
     if (xrs_debug_tools and xrs_debug_tools.debug_invis and ene_id == 0) then
       return false
     end
@@ -420,10 +421,10 @@ function is_enemy(obj, enemy, no_memory)
       end
       if (dist > 3600) then
         -- limit combat range to 60m during heavy rain, surges or if they are story related
-        -- 2026-12-28: Ñƒ Ð¸Ð³Ñ€Ð¾ÐºÐ° Ñ‚Ð¾Ð¶Ðµ ÐµÑÑ‚ÑŒ story id ("actor", se_actor.script), Ð¸ Ð´Ð°Ð»ÑŒÑˆÐµ 60 Ð¼ Ð¾Ð½ Ð½Ðµ Ð±Ñ‹Ð» Ð²Ñ€Ð°Ð³Ð¾Ð¼, Ð´Ð°Ð¶Ðµ
-        -- Ñ€Ð°ÑÑÑ‚Ñ€ÐµÐ»Ð¸Ð²Ð°Ñ Ð±Ð¾Ð¹Ñ†Ð°. ÐŸÐ¾ÐºÐ° Ð¾Ð½ ÑÑ‚Ñ€ÐµÐ»ÑÐµÑ‚ Ð¿Ð¾ Ð±Ð¾Ð¹Ñ†Ñƒ, ÐµÐ³Ð¾ Ð¾Ñ‚Ñ€ÑÐ´Ñƒ Ð¸Ð»Ð¸ Ñ‚Ð¾Ñ‡ÐºÐµ (incoming), story id Ð¸Ð³Ñ€Ð¾ÐºÐ° Ð½Ðµ ÑÑ‡Ð¸Ñ‚Ð°ÐµÑ‚ÑÑ;
-        -- Ð¸Ð³Ñ€Ð¾Ðº, ÐºÐ¾Ñ‚Ð¾Ñ€Ñ‹Ð¹ Ð½Ðµ ÑÑ‚Ñ€ÐµÐ»ÑÐµÑ‚, Ð¿Ð¾-Ð¿Ñ€ÐµÐ¶Ð½ÐµÐ¼Ñƒ Ð½Ðµ Ð²Ñ€Ð°Ð³ Ð´Ð°Ð»ÑŒÑˆÐµ 60 Ð¼. Ð£Ð¶Ðµ Ð½Ð°Ñ‡Ð°Ñ‚Ñ‹Ð¹ Ð±Ð¾Ð¹ Ð¾Ñ‚Ñ€ÑÐ´, ÐºÐ°Ðº Ð¸ Ñ€Ð°Ð½ÑŒÑˆÐµ, Ð²ÐµÐ´Ñ‘Ñ‚, Ð¿Ð¾ÐºÐ°
-        -- Ð²Ð¸Ð´Ð¸Ñ‚ Ñ†ÐµÐ»ÑŒ (gw_squad_combat, FIGHT.allowed_target).
+        -- 2026-12-28: ó èãðîêà òîæå åñòü story id ("actor", se_actor.script), è äàëüøå 60 ì îí íå áûë âðàãîì, äàæå
+        -- ðàññòðåëèâàÿ áîéöà. Ïîêà îí ñòðåëÿåò ïî áîéöó, åãî îòðÿäó èëè òî÷êå (incoming), story id èãðîêà íå ñ÷èòàåòñÿ;
+        -- èãðîê, êîòîðûé íå ñòðåëÿåò, ïî-ïðåæíåìó íå âðàã äàëüøå 60 ì. Óæå íà÷àòûé áîé îòðÿä, êàê è ðàíüøå, âåä¸ò, ïîêà
+        -- âèäèò öåëü (gw_squad_combat, FIGHT.allowed_target).
         if
           ((xr_conditions.surge_started and xr_conditions.surge_started()) or
             (psi_storm_manager and psi_storm_manager.is_started and psi_storm_manager.is_started()) or
@@ -440,26 +441,26 @@ function is_enemy(obj, enemy, no_memory)
     end
   end
 
-  -- Ð˜Ð³Ñ€Ð¾Ðº - Ð¿Ð¾ÑÐ»ÐµÐ´Ð½ÑÑ Ñ†ÐµÐ»ÑŒ: Ð¿Ð¾ÐºÐ° Ñƒ NPC ÐµÑÑ‚ÑŒ Ð´Ñ€ÑƒÐ³Ð¸Ðµ Ð²Ñ€Ð°Ð³Ð¸, Ð¸Ð³Ñ€Ð¾Ðº ÐµÐ¼Ñƒ Ð½Ðµ Ñ†ÐµÐ»ÑŒ, ÐµÑÐ»Ð¸ Ð½Ðµ ÑÑ‚Ð¾Ð¸Ñ‚ Ð²Ð¿Ð»Ð¾Ñ‚Ð½ÑƒÑŽ Ð¸ Ð½Ðµ
-  -- ÑÑ‚Ñ€ÐµÐ»ÑÐµÑ‚ Ð² Ð½ÐµÐ³Ð¾ (gw_squad_combat.actor_ignored)
+  -- Èãðîê - ïîñëåäíÿÿ öåëü: ïîêà ó NPC åñòü äðóãèå âðàãè, èãðîê åìó íå öåëü, åñëè íå ñòîèò âïëîòíóþ è íå
+  -- ñòðåëÿåò â íåãî (gw_squad_combat.actor_ignored)
   if (ene_id == 0 and obj_is_stalker and gw_squad_combat.actor_ignored(obj, enemy)) then
     return false
   end
 
-  -- ÐŸÑ€Ð¾Ñ‚Ð¸Ð²Ð½Ð¸Ðº, Ð¾ ÐºÐ¾Ñ‚Ð¾Ñ€Ð¾Ð¼ Ð¾Ñ‚Ñ€ÑÐ´ Ð´Ð°Ð²Ð½Ð¾ Ð½Ð¸Ñ‡ÐµÐ³Ð¾ Ð½Ðµ Ð·Ð½Ð°ÐµÑ‚ (Ð½Ðµ Ð²Ð¸Ð´ÐµÐ»Ð¸, Ð½Ðµ ÑÑ‚Ñ€ÐµÐ»ÑÐ», Ð½Ðµ Ð¿Ð¾Ð¿Ð°Ð´Ð°Ð»), Ð·Ð°Ð±Ñ‹Ñ‚: Ð¾Ñ‚Ñ€ÑÐ´ Ð²ÐµÑ€Ð½ÑƒÐ»ÑÑ Ðº
-  -- ÑÐ²Ð¾ÐµÐ¹ Ð·Ð°Ð´Ð°Ñ‡Ðµ; Ð½Ð¾Ð²Ð¾Ðµ ÑÐ²ÐµÐ´ÐµÐ½Ð¸Ðµ ÑÐ½Ð¾Ð²Ð° Ð´ÐµÐ»Ð°ÐµÑ‚ ÐµÐ³Ð¾ Ð²Ñ€Ð°Ð³Ð¾Ð¼ (gw_squad_combat.enemy_forgotten)
+  -- Ïðîòèâíèê, î êîòîðîì îòðÿä äàâíî íè÷åãî íå çíàåò (íå âèäåëè, íå ñòðåëÿë, íå ïîïàäàë), çàáûò: îòðÿä âåðíóëñÿ ê
+  -- ñâîåé çàäà÷å; íîâîå ñâåäåíèå ñíîâà äåëàåò åãî âðàãîì (gw_squad_combat.enemy_forgotten)
   if (obj_is_stalker and gw_squad_combat.enemy_forgotten(obj, enemy)) then
     return false
   end
 
-  -- ÐŸÑ€Ð¾Ñ‚Ð¸Ð²Ð½Ð¸Ðº Ð²Ð½Ðµ Ð·Ð°Ð´Ð°Ñ‡Ð¸ Ð¾Ñ‚Ñ€ÑÐ´Ð° (Ð´Ð°Ð»ÐµÐºÐ¾ Ð¾Ñ‚ ÐµÐ³Ð¾ Ñ‚Ð¾Ñ‡ÐºÐ¸, Ð² ÑÑ‚Ð¾Ñ€Ð¾Ð½Ðµ Ð¾Ñ‚ Ð¼Ð°Ñ€ÑˆÑ€ÑƒÑ‚Ð°) Ð½Ðµ Ð²Ñ€Ð°Ð³, Ð¿Ð¾ÐºÐ° Ð½Ðµ ÑÑ‚Ñ€ÐµÐ»ÑÐµÑ‚ Ð¿Ð¾ Ð½ÐµÐ¼Ñƒ:
-  -- Ñ‡ÑƒÐ¶Ð°Ñ Ð¿ÐµÑ€ÐµÑÑ‚Ñ€ÐµÐ»ÐºÐ° Ð½Ðµ ÑƒÐ²Ð¾Ð´Ð¸Ñ‚ Ð³Ð°Ñ€Ð½Ð¸Ð·Ð¾Ð½ Ñ Ñ‚Ð¾Ñ‡ÐºÐ¸ Ð¸ Ð¾Ñ‚Ñ€ÑÐ´ Ñ Ð´Ð¾Ñ€Ð¾Ð³Ð¸ (gw_squad_combat.task_ignores)
+  -- Ïðîòèâíèê âíå çàäà÷è îòðÿäà (äàëåêî îò åãî òî÷êè, â ñòîðîíå îò ìàðøðóòà) íå âðàã, ïîêà íå ñòðåëÿåò ïî íåìó:
+  -- ÷óæàÿ ïåðåñòðåëêà íå óâîäèò ãàðíèçîí ñ òî÷êè è îòðÿä ñ äîðîãè (gw_squad_combat.task_ignores)
   if (obj_is_stalker and gw_squad_combat.task_ignores(obj, enemy)) then
     return false
   end
 
-  -- Ð Ð°Ð½ÐµÐ½Ð¾Ð³Ð¾ Ð¸Ð»Ð¸ ÑÐ´Ð°Ð²ÑˆÐµÐ³Ð¾ÑÑ Ð²Ñ€Ð°Ð³Ð° Ð´Ð¾Ð±Ð¸Ð²Ð°ÐµÑ‚ Ð¾Ð´Ð¸Ð½ Ð¾Ñ‚Ñ€ÑÐ´, Ð¾ÑÑ‚Ð°Ð»ÑŒÐ½Ñ‹Ðµ Ð¾ÑÑ‚Ð°ÑŽÑ‚ÑÑ Ð¿Ñ€Ð¸ ÑÐ²Ð¾ÐµÐ¹ Ð·Ð°Ð´Ð°Ñ‡Ðµ, Ð° Ð½Ðµ Ð±ÐµÐ³ÑƒÑ‚ Ðº Ð½ÐµÐ¼Ñƒ
-  -- Ð²ÑÐµÐ¹ Ñ‚Ð¾Ð»Ð¿Ð¾Ð¹ (gw_squad_combat.wounded_taken)
+  -- Ðàíåíîãî èëè ñäàâøåãîñÿ âðàãà äîáèâàåò îäèí îòðÿä, îñòàëüíûå îñòàþòñÿ ïðè ñâîåé çàäà÷å, à íå áåãóò ê íåìó
+  -- âñåé òîëïîé (gw_squad_combat.wounded_taken)
   if (ene_id ~= 0 and obj_is_stalker and gw_squad_combat.wounded_taken(obj, enemy)) then
     return false
   end
@@ -508,8 +509,8 @@ function is_enemy(obj, enemy, no_memory)
   return true
 end
 
--- Ð£Ñ‡Ð¸Ñ‚Ñ‹Ð²Ð°ÐµÑ‚ combat_ignore_cond Ð¸Ð· Ð°ÐºÑ‚Ð¸Ð²Ð½Ð¾Ð¹ ÑÐµÐºÑ†Ð¸Ð¸ Ð»Ð¾Ð³Ð¸ÐºÐ¸ (db.storage.overrides).
--- Ð’Ð¾Ð·Ð²Ñ€Ð°Ñ‰Ð°ÐµÑ‚ true, ÐµÑÐ»Ð¸ ÑÑ‚Ð¾Ð³Ð¾ Ð¿Ñ€Ð¾Ñ‚Ð¸Ð²Ð½Ð¸ÐºÐ° Ð½ÑƒÐ¶Ð½Ð¾ Ð¸Ð³Ð½Ð¾Ñ€Ð¸Ñ€Ð¾Ð²Ð°Ñ‚ÑŒ (ÐºÐ°Ðº Ð² Ð¾Ñ‚Ð»Ð°Ð´Ñ‡Ð¸ÐºÐµ: pick_section(enemy, npc, condlist)).
+-- Ó÷èòûâàåò combat_ignore_cond èç àêòèâíîé ñåêöèè ëîãèêè (db.storage.overrides).
+-- Âîçâðàùàåò true, åñëè ýòîãî ïðîòèâíèêà íóæíî èãíîðèðîâàòü (êàê â îòëàä÷èêå: pick_section(enemy, npc, condlist)).
 function ignore_enemy_by_overrides(obj, enemy, no_check_job)
   if not (obj and enemy and (type(IsStalker) ~= "function" or IsStalker(obj))) then
     return false
@@ -556,6 +557,7 @@ function action_process_enemy:trader_enemy_callback(obj, enemy)
 end
 
 function action_process_enemy:enemy_callback(npc, enemy)
+  if not gw_game_modes.combat_enemy_allowed(npc, enemy) then return false end -- the rule of a game mode of the base
   --alun_utils.debug_write(strformat("action_process_enemy:enemy_callback"))
   local id = npc:id()
   local ene_id = enemy:id()
@@ -639,9 +641,9 @@ function action_process_enemy:hit_callback(obj, amount, local_direction, who, bo
     return
   end
 
-  -- ÐŸÐ¾Ð¿Ð°Ð´Ð°Ð½Ð¸Ðµ Ð¾Ñ‚ Ð²Ñ€Ð°Ð¶ÐµÑÐºÐ¾Ð³Ð¾ ÐÐŸÐ¡/Ð¼ÑƒÑ‚Ð°Ð½Ñ‚Ð°:
-  -- Ð´Ð»Ñ ÑÐµÑ€Ð²Ð¸ÑÐ½Ñ‹Ñ… ÐÐŸÐ¡ â€” Ð²Ñ€ÐµÐ¼ÐµÐ½Ð½Ð°Ñ ÑÐ°Ð¼Ð¾Ð¾Ð±Ð¾Ñ€Ð¾Ð½Ð° Ð¿Ñ€Ð¾Ñ‚Ð¸Ð² ÐºÐ¾Ð½ÐºÑ€ÐµÑ‚Ð½Ð¾Ð³Ð¾ Ð°Ñ‚Ð°ÐºÑƒÑŽÑ‰ÐµÐ³Ð¾ (Ð±ÐµÐ· Ð·Ð°Ð¿Ð¸ÑÐ¸ Ð² pstor),
-  -- Ð´Ð»Ñ Ð¾ÑÑ‚Ð°Ð»ÑŒÐ½Ñ‹Ñ… â€” Ð¿Ñ€ÐµÐ¶Ð½ÐµÐµ ÑÐ½ÑÑ‚Ð¸Ðµ Ð¸Ð³Ð½Ð¾Ñ€Ð° Ð±Ð¾Ñ.
+  -- Ïîïàäàíèå îò âðàæåñêîãî ÍÏÑ/ìóòàíòà:
+  -- äëÿ ñåðâèñíûõ ÍÏÑ — âðåìåííàÿ ñàìîîáîðîíà ïðîòèâ êîíêðåòíîãî àòàêóþùåãî (áåç çàïèñè â pstor),
+  -- äëÿ îñòàëüíûõ — ïðåæíåå ñíÿòèå èãíîðà áîÿ.
   if (IsStalker(who) or IsMonster(who)) and obj:relation(who) >= game_object.enemy then
     if is_svc then
       local overrides = db.storage[obj:id()] and db.storage[obj:id()].overrides

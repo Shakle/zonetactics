@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<string_table>
+  <string id="st_sim_squad_refill_timer">
+    <text>Пополнение через %d:%02d</text>
+  </string>
+  <string id="st_sim_squad_refill_combat">
+    <text>Пополнение после боя</text>
+  </string>
+  <string id="st_sim_squad_refill_nearby">
+    <text>Пополнение ждёт: бойцы не появляются ближе 40 м от игрока</text>
+  </string>
+  <string id="st_sim_squad_refill_waiting">
+    <text>Пополнение готово, ждём бойцов</text>
+  </string>
+  <string id="st_gw_report_sender">
+    <text>Отряд «%s»</text>
+  </string>
+  <string id="st_gw_report_sender_unknown">
+    <text>Командир отряда</text>
+  </string>
+  <string id="st_gw_report_status">
+    <text>Доклад</text>
+  </string>
+  <string id="st_gw_report_gather">
+    <text>Собираемся перед атакой точки «%s».</text>
+  </string>
+  <string id="st_gw_report_gather_at">
+    <text>Собираемся у точки «%s» перед атакой «%s».</text>
+  </string>
+  <string id="st_gw_report_missing">
+    <text>Ждём бойцов своего отряда: %s.</text>
+  </string>
+  <string id="st_gw_report_reinforcements">
+    <text>Ждём подкрепления перед атакой.</text>
+  </string>
+  <string id="st_gw_report_hold_order">
+    <text>Удерживаем позицию и ждём нового приказа.</text>
+  </string>
+  <string id="st_gw_report_allies">
+    <text>Ждём готовности остальных отрядов.</text>
+  </string>
+  <string id="st_gw_report_attack">
+    <text>Пошли в атаку на точку «%s».</text>
+  </string>
+  <string id="st_gw_report_engaged">
+    <text>Вступили в бой за точку «%s».</text>
+  </string>
+  <string id="st_gw_report_withdraw">
+    <text>Прекращаем атаку. Отходим к своей точке «%s».</text>
+  </string>
+  <string id="st_gw_report_captured">
+    <text>Точка «%s» взята. Потери нашего отряда за атаку: %s.</text>
+  </string>
+  <string id="st_gw_report_captured_partial">
+    <text>Точка «%s» взята. Подтверждённые потери нашего отряда: %s.</text>
+  </string>
+  <string id="st_ztx_menu_name">
+    <text>Тактика Зоны</text>
+  </string>
+  <string id="st_ztx_gw_npc_conflict">
+    <text>Включён аддон gw_npc. Вместе с «Тактикой Зоны» он не работает: бойцы могут застывать и ошибаться. Закройте игру и выключите gw_npc в лаунчере.</text>
+  </string>
+  <string id="ui_mm_zone_tactics_extra">
+    <text>Тактика Зоны — Extra</text>
+  </string>
+  <string id="ui_mm_ztx_full_combat">
+    <text>Полный бой отрядов</text>
+  </string>
+  <string id="ui_mm_ztx_full_combat_hint">
+    <text>Отряды воюют по правилам Zone Tactics: роли, штурм и оборона точек, укрытия, зачистка зданий. Встроенная тактика Global War при этом выключена. Если снять галочку, вернётся встроенная тактика. Действует после загрузки сохранения или новой игры.</text>
+  </string>
+</string_table>

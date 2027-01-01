@@ -4,7 +4,7 @@
 	Original concept: Chugai
 --]]
 ----------------------------------------------------------------------------------------------------------------------
---	РЎС…РµРјР° РїР°С‚СЂСѓР»СЊ РґР»СЏ reach_task_location.
+--	Схема патруль для reach_task_location.
 ----------------------------------------------------------------------------------------------------------------------
 local formations = {
   {vector():set(0.85, 0, -0.5), 2.2},
@@ -22,9 +22,9 @@ local formations = {
   {vector():set(0.70, 0, -1.0), 11.8},
   {vector():set(-0.70, 0, -1.0), 11.8}
 }
--- РћС‚СЃС‚Р°РІС€РёРµ: РґР°Р»СЊС€Рµ LAG.sprint РѕС‚ СЃС‚СЂРѕСЏ Р±РѕРµС† Р±РµР¶РёС‚ СЃРїСЂРёРЅС‚РѕРј (run/panic);
--- РІСЃС‚Р°С‘С‚ РІРјРµСЃС‚Рµ СЃ РєРѕРјР°РЅРґРёСЂРѕРј С‚РѕР»СЊРєРѕ СЂСЏРґРѕРј СЃ РЅРёРј (LAG.stand); РїРѕРєР° РєС‚Рѕ-С‚Рѕ РёР· РѕС‚СЂСЏРґР° РѕС‚СЃС‚Р°Р» РЅР°
--- LAG.min..LAG.max РјРµС‚СЂРѕРІ (РґРѕ РІРѕР·РІСЂР°С‚Р° <= LAG.exit), РєРѕРјР°РЅРґРёСЂ РёРґС‘С‚ С€Р°РіРѕРј - РЅРµ РґРѕР»СЊС€Рµ LAG.slow_ms РїРѕРґСЂСЏРґ.
+-- Отставшие: дальше LAG.sprint от строя боец бежит спринтом (run/panic);
+-- встаёт вместе с командиром только рядом с ним (LAG.stand); пока кто-то из отряда отстал на
+-- LAG.min..LAG.max метров (до возврата <= LAG.exit), командир идёт шагом - не дольше LAG.slow_ms подряд.
 local LAG = {
   sprint = 20,
   sprint_exit = 12,
@@ -768,8 +768,8 @@ local function march_lag(squad, commander, approach)
   return s.lagging and "walk" or false, wide_gap, fighting_tail
 end
 
--- РќР° РјР°СЂС€Рµ run/free вЂ” С‚СЂСѓСЃС†Р° 3 Рј/СЃ; РїСЂРёРіРЅСѓРІС€РёСЃСЊ run/danger вЂ” 2,5 Рј/СЃ.
--- Р‘РѕРµРІС‹Рµ СЂС‹РІРєРё Рё РїР°РЅРёС‡РµСЃРєРёР№ СЃРїСЂРёРЅС‚ Р·Р°РґР°СЋС‚СЃСЏ РѕС‚РґРµР»СЊРЅРѕ, РїСЂРѕС„РёР»СЊ СЃРєРѕСЂРѕСЃС‚РµР№ РЅРµ РјРµРЅСЏРµРј.
+-- На марше run/free — трусца 3 м/с; пригнувшись run/danger — 2,5 м/с.
+-- Боевые рывки и панический спринт задаются отдельно, профиль скоростей не меняем.
 local function attack_pace(npc, crouch, squad, keep_danger)
   local id = type(npc.id) == "function" and npc:id() or nil
   local tg = type(time_global) == "function" and time_global() or 0
@@ -1045,7 +1045,7 @@ local function set_task_destination(npc, target, caller)
   end
 end
 
--- РџРѕРґРєСЂРµРїР»РµРЅРёРµ РёРґС‘С‚ Р±РµРіРѕРј РЅР° СЃРІРѕСЋ С‚РѕС‡РєСѓ; СЃРєРѕСЂРѕСЃС‚СЊ Р°С‚Р°РєРё РЅРµ Р±РµСЂС‘С‚СЃСЏ РёР· С‡СѓР¶РѕРіРѕ РѕС‚СЂСЏРґР°.
+-- Подкрепление идёт бегом на свою точку; скорость атаки не берётся из чужого отряда.
 function reinforcing_target(squad, target)
   local comm = squad and (type(squad.get_squad_community) == "function" and squad:get_squad_community() or squad.player_id)
   if not (squad and IsSmart(target) and comm and target.owning_faction) then return false end
@@ -1666,7 +1666,7 @@ function action_reach_task_location:single_execute(se_obj)
   local smart =
     se_obj.m_smart_terrain_id and se_obj.m_smart_terrain_id ~= MAX_COUNT_ID_SIZE and
     alife_object(se_obj.m_smart_terrain_id)
-  if (smart == nil or LAG.should_hold_for_talk(npc)) then
+  if (not smart or LAG.should_hold_for_talk(npc)) then
     npc:set_movement_type(move.stand)
     return
   end
@@ -1885,7 +1885,7 @@ function action_reach_task_location:commander_execute(squad)
       db.storage[npc:id()].surge_timer = nil
     end
 
-    -- С‚РѕС‡РєР° СЃ РІСЂР°РіРѕРј СЂСЏРґРѕРј (gw_squad_combat): СЃРЅР°С‡Р°Р»Р° СЃРѕР±СЂР°С‚СЊ РѕС‚СЂСЏРґ, РїРѕС‚РѕРј Р°С‚Р°РєРѕРІР°С‚СЊ
+    -- точка с врагом рядом (gw_squad_combat): сначала собрать отряд, потом атаковать
     if (approach) then
       local lad_c = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now(npc) ~= nil
       npc:set_mental_state(anim.danger)
@@ -1961,14 +1961,14 @@ function action_reach_task_location:commander_execute(squad)
 
   local evade = human and gw_squad_combat and gw_squad_combat.march_evade_info and
     gw_squad_combat.march_evade_info(squad, time_global())
-  -- РѕС‚СЂСЏРґ РЅРµРґР°РІРЅРѕ РІРѕРµРІР°Р» (gw_squad_combat): РґР°Р»СЊС€Рµ РёРґС‚Рё РЅР°С‡РµРєСѓ, СЃ РѕСЂСѓР¶РёРµРј РЅР°РіРѕС‚РѕРІРµ
+  -- отряд недавно воевал (gw_squad_combat): дальше идти начеку, с оружием наготове
   if human and evade then
     attack_pace(npc, evade.strong == true, squad, true)
   elseif human and (gw_squad_combat.recent_contact(squad.id)) then
     npc:set_mental_state(anim.danger)
   end
 
-  -- РєС‚Рѕ-С‚Рѕ РёР· РѕС‚СЂСЏРґР° РґР°Р»РµРєРѕ РїРѕР·Р°РґРё: С€Р°РіРѕРј РёР»Рё РѕСЃС‚Р°РЅРѕРІРєРѕР№ РїРµСЂРµРґ Р±РѕРµРј, РїРѕРєР° РѕРЅ РґРѕРіРѕРЅСЏРµС‚ СЃРїСЂРёРЅС‚РѕРј
+  -- кто-то из отряда далеко позади: шагом или остановкой перед боем, пока он догоняет спринтом
   if human then
     local on_lad = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now(npc) ~= nil
     local lag, wide_gap, fighting_tail = march_lag(squad, npc)
@@ -2032,7 +2032,7 @@ function action_reach_task_location:soldier_execute(squad)
   local cmd_mv = effective_movement_type(commander)
   local cmd_halted = (cmd_mv == move.stand)
 
-  -- СЃР±РѕСЂ РїРµСЂРµРґ Р°С‚Р°РєРѕР№ Рё Р°С‚Р°РєР° С†РµРїСЊСЋ (gw_squad_combat): СЃРІРѕС‘ РјРµСЃС‚Рѕ СЃР»РµРІР° РёР»Рё СЃРїСЂР°РІР° РѕС‚ РєРѕРјР°РЅРґРёСЂР°
+  -- сбор перед атакой и атака цепью (gw_squad_combat): своё место слева или справа от командира
   local assigned = resolve_assigned_target(squad)
   local slot, approach
   if human and not reinforcing_target(squad, assigned) then slot, approach = gw_squad_combat.approach_slot(squad, npc, commander) end
@@ -2066,7 +2066,7 @@ function action_reach_task_location:soldier_execute(squad)
       local cr = (not lad_s) and approach.phase ~= "gather" and approach.crouch and catch_dist <= 10
       if cr then self.st.want_crouch = true end
       attack_pace(npc, cr, squad, true)
-      -- Рє РјРµСЃС‚Сѓ СЃР±РѕСЂР° РёР»Рё РїСЂРё СЃРёР»СЊРЅРѕРј РѕС‚СЃС‚Р°РІР°РЅРёРё РѕС‚ РєРѕРјР°РЅРґРёСЂР° Р±РѕРµС† РґРѕРіРѕРЅСЏРµС‚ СЃС‚СЂРѕР№ СЃРїСЂРёРЅС‚РѕРј
+      -- к месту сбора или при сильном отставании от командира боец догоняет строй спринтом
       if human and update_catchup_sprint(self.st, human, approach_sprint_dist, cmd_dist, tg) then
         self.st._catchup_sprint = true
         self.st._approach_catchup = true
@@ -2111,7 +2111,7 @@ function action_reach_task_location:soldier_execute(squad)
   end
 
   local lad_sol = gw_squad_combat and type(gw_squad_combat.on_ladder_now) == "function" and gw_squad_combat.on_ladder_now(npc) ~= nil
-  -- РєРѕРјР°РЅРґРёСЂ СЃС‚РѕРёС‚ - РІСЃС‚Р°С‘С‚ Рё Р±РѕРµС†, РЅРѕ С‚РѕР»СЊРєРѕ СЂСЏРґРѕРј СЃ РЅРёРј (Рё РЅР° С‚РѕРј Р¶Рµ СЌС‚Р°Р¶Рµ), РµСЃР»Рё РЅРµ СЃС‚РѕРёС‚ СЃР°Рј РЅР° Р»РµСЃС‚РЅРёС†Рµ/РІ РїСЂРѕС…РѕРґРµ
+  -- командир стоит - встаёт и боец, но только рядом с ним (и на том же этаже), если не стоит сам на лестнице/в проходе
   if (cmd_halted and not lad_sol and not is_bottleneck(npc:level_vertex_id()) and
       not steep_vertical(commander:position().x - npc:position().x, commander:position().y - npc:position().y, commander:position().z - npc:position().z, 2.3) and
       commander:position():distance_to_sqr(npc:position()) <= LAG.stand ^ 2) then
@@ -2241,11 +2241,11 @@ function action_reach_task_location:soldier_execute(squad)
   end
 
   if human and update_catchup_sprint(self.st, human, sprint_dist, cmd_dist, tg) then
-    -- РґР°Р»РµРєРѕ РѕС‚СЃС‚Р°Р»: СЃРїСЂРёРЅС‚РѕРј, РїРѕРєР° РЅРµ РґРѕРіРѕРЅРёС‚
+    -- далеко отстал: спринтом, пока не догонит
     self.st._catchup_sprint = true
     npc:set_mental_state(anim.panic)
   elseif human and (gw_squad_combat.recent_contact(squad.id)) then
-    -- РѕС‚СЂСЏРґ РЅРµРґР°РІРЅРѕ РІРѕРµРІР°Р» (gw_squad_combat): РЅР°С‡РµРєСѓ Рё С‚РѕС‚, РєС‚Рѕ РґРѕРіРѕРЅСЏРµС‚ СЃС‚СЂРѕР№
+    -- отряд недавно воевал (gw_squad_combat): начеку и тот, кто догоняет строй
     npc:set_mental_state(anim.danger)
   end
 end

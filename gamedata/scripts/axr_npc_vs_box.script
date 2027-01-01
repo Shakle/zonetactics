@@ -83,8 +83,15 @@ function evaluator_npc_vs_box:__init(npc, name, storage)
   self.st = storage
 end
 
--- TTL РґР»СЏ РєРµС€Р°: 500ms (СЏС‰РёРєРё СЂСЏРґРѕРј СЃ РќРџРЎ РјРµРЅСЏСЋС‚СЃСЏ СЂРµРґРєРѕ)
+-- TTL для кеша: 500ms (ящики рядом с НПС меняются редко)
 local EVAL_CACHE_TTL = 500
+
+-- 44-lua-audit-b: was a closure made on every cache miss of the evaluator; the storage and time are passed
+local function set_eval_cache(st, tg, val)
+  st.eval_result = val
+  st.eval_expire = tg + EVAL_CACHE_TTL
+  return val
+end
 
 local function is_service_pattern(str)
   if type(str) ~= "string" then
@@ -191,47 +198,41 @@ function evaluator_npc_vs_box:evaluate()
     return false
   end
 
-  -- РљРµС€ Р±РµР· СЃРѕР·РґР°РЅРёСЏ С‚Р°Р±Р»РёС†С‹ вЂ” flat-РїРѕР»СЏ РґР»СЏ РјРёРЅРёРјРёР·Р°С†РёРё GC-РґР°РІР»РµРЅРёСЏ
+  -- Кеш без создания таблицы — flat-поля для минимизации GC-давления
   if st.eval_expire and tg < st.eval_expire then
     return st.eval_result
   end
 
-  local function set_cache(val)
-    st.eval_result = val
-    st.eval_expire = tg + EVAL_CACHE_TTL
-    return val
-  end
-
   if not (npc:alive()) then
-    return set_cache(false)
+    return set_eval_cache(st, tg, false)
   end
 
   if (IsWounded(npc)) then
-    return set_cache(false)
+    return set_eval_cache(st, tg, false)
   end
 
   if not (npc:active_item()) then
-    return set_cache(false)
+    return set_eval_cache(st, tg, false)
   end
 
   if type(npc.best_enemy) == "function" and npc:best_enemy() ~= nil then
-    return set_cache(false)
+    return set_eval_cache(st, tg, false)
   end
   if gw_squad_combat ~= nil and (
       (type(gw_squad_combat.combat_active) == "function" and gw_squad_combat.combat_active(npc)) or
       (type(gw_squad_combat.player_order_active) == "function" and gw_squad_combat.player_order_active(npc)) or
       (type(gw_squad_combat.assault_march_active) == "function" and gw_squad_combat.assault_march_active(npc)) or
       (type(gw_squad_combat.transit_march_active) == "function" and gw_squad_combat.transit_march_active(npc))) then
-    return set_cache(false)
+    return set_eval_cache(st, tg, false)
   end
 
   local nid = type(npc.id) == "function" and npc:id() or nil
   if is_camp_or_service_npc(npc, nid) then
-    return set_cache(false)
+    return set_eval_cache(st, tg, false)
   end
 
   local target_obj = find_box_target(npc, st, tg)
-  return set_cache(target_obj ~= nil)
+  return set_eval_cache(st, tg, target_obj ~= nil)
 end
 
 -----------------------------------------------------------------------------------------
@@ -346,10 +347,7 @@ function action_npc_vs_box:execute()
   local st = storage.state_mgr
   self.object:clear_animations()
   st:set_state("idle", nil, nil, nil, {fast_set = true})
-  st.animation:set_state(nil, true)
-  st.animation:set_control()
-  st.animstate:set_state(nil, true)
-  st.animstate:set_control()
+  state_mgr.reset_animations(st)
 
   self.object:set_mental_state(anim.danger)
   self.object:set_body_state(move.crouch)

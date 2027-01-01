@@ -72,7 +72,7 @@ no_idle_alife_ids = {
 -- ============================================================================
 -- EVALUATOR CACHING HELPERS
 -- ============================================================================
--- РљСЌС€РёСЂСѓРµРј СЂРµР·СѓР»СЊС‚Р°С‚С‹ РїСЂРѕРІРµСЂРѕРє С‡С‚РѕР±С‹ РёР·Р±РµР¶Р°С‚СЊ РїРѕРІС‚РѕСЂРЅС‹С… РІС‹Р·РѕРІРѕРІ API
+-- Кэшируем результаты проверок чтобы избежать повторных вызовов API
 -- ============================================================================
 
 local EVALUATOR_CACHE_ENABLED = true
@@ -112,7 +112,7 @@ end
 
 state_mgr.cached_eval = cached_eval
 
--- РљСЌС€РёСЂРѕРІР°РЅРёРµ С‡Р°СЃС‚Рѕ РёСЃРїРѕР»СЊР·СѓРµРјС‹С… API РІС‹Р·РѕРІРѕРІ
+-- Кэширование часто используемых API вызовов
 local function cached_api_call(self, key, func, ...)
   if not EVALUATOR_CACHE_ENABLED then
     return func(...)
@@ -132,7 +132,7 @@ end
 
 -- Should be faster than mgr.planner:action(id):evaluate() right?
 
--- РљСЌС€РёСЂСѓРµРј С‡Р°СЃС‚Рѕ РёСЃРїРѕР»СЊР·СѓРµРјС‹Рµ Р·РЅР°С‡РµРЅРёСЏ РґР»СЏ СѓРјРµРЅСЊС€РµРЅРёСЏ РІС‹Р·РѕРІРѕРІ API
+-- Кэшируем часто используемые значения для уменьшения вызовов API
 local state_lib_states = state_lib.states
 
 local function eval_movement(mgr, npc)
@@ -212,7 +212,7 @@ end
 
 --' ,   .
 --'      idle
--- TTL РєСЌС€ (РјСЃ): npc_perf_state_mgr_idle_combat_ttl_ms (user.ltx)
+-- TTL кэш (мс): npc_perf_state_mgr_idle_combat_ttl_ms (user.ltx)
 class "evaluator_state_mgr_idle"(property_evaluator)
 function evaluator_state_mgr_idle:__init(name, state_manager)
   super(nil, name)
@@ -447,7 +447,7 @@ function eva_state_mgr_end:__init(name, st)
   self.st = st
 end
 
--- TTL РґР»СЏ РєСЌС€Р° state_mgr_end (РјСЃ): npc_perf_state_mgr_end_ttl_ms (user.ltx)
+-- TTL для кэша state_mgr_end (мс): npc_perf_state_mgr_end_ttl_ms (user.ltx)
 function eva_state_mgr_end:evaluate()
   --alun_utils.debug_write("eva_state_mgr_end")
   local npc = self.object
@@ -516,8 +516,8 @@ function eva_state_mgr_locked:evaluate()
     return true
   end
 
-  -- Р’ СЃС‚СЂРµР»РєРѕРІРѕРј СЃРѕСЃС‚РѕСЏРЅРёРё РЅР°РІРѕРґРєСѓ РєРѕРЅС‚СЂРѕР»РёСЂСѓРµС‚ РїСЂРѕРІРµСЂРєР° РїРµСЂРµРґ РІС‹СЃС‚СЂРµР»РѕРј, РЅРµ Р±Р»РѕРєРёСЂСѓРµРј РїР»Р°РЅРёСЂРѕРІС‰РёРє;
-  -- РїРµСЂРµС…РѕРґ stand -> walk/run СЂР°Р·СЂРµС€Р°РµРј СЃСЂР°Р·Сѓ, РЅРѕ РїРѕСЃР»Рµ РІРєР»СЋС‡РµРЅРёСЏ Р±РµРіР°/С€Р°РіР° СЃРѕС…СЂР°РЅСЏРµРј С€С‚Р°С‚РЅСѓСЋ РїР°СѓР·Сѓ РЅР° РїРѕРІРѕСЂРѕС‚
+  -- В стрелковом состоянии наводку контролирует проверка перед выстрелом, не блокируем планировщик;
+  -- переход stand -> walk/run разрешаем сразу, но после включения бега/шага сохраняем штатную паузу на поворот
   local need_move_start = move ~= nil and sd ~= nil and
     (sd.movement == move.run or sd.movement == move.walk) and
     type(npc.target_movement_type) == "function" and npc:target_movement_type() ~= sd.movement
@@ -623,8 +623,8 @@ local function compute_fire_aim_dot(npc, st)
   return dot, dlen_sqr, pitch_err
 end
 
--- РџРѕРєР° Р±РѕРµС† СЂР°Р·РІРѕСЂР°С‡РёРІР°РµС‚СЃСЏ РЅР° РґР°Р»С‘РєСѓСЋ РёР»Рё Р±Р»РёР·РєСѓСЋ С†РµР»СЊ (РїРѕ РєСѓСЂСЃСѓ Р РїРѕ СѓРіР»Сѓ РјРµСЃС‚Р°),
--- РЅРµ Р·Р°РїСЂРµС‰Р°РµРј РїР»Р°РЅРёСЂРѕРІС‰РёРєСѓ РјРµРЅСЏС‚СЊ СЃРѕСЃС‚РѕСЏРЅРёРµ, Р° РїСЂРёРґРµСЂР¶РёРІР°РµРј РѕРіРѕРЅСЊ РґРѕ СЃС…РѕР¶РґРµРЅРёСЏ СЃС‚РІРѕР»Р°.
+-- Пока боец разворачивается на далёкую или близкую цель (по курсу И по углу места),
+-- не запрещаем планировщику менять состояние, а придерживаем огонь до схождения ствола.
 local function is_fire_aim_ready(npc, st)
   if not npc then
     return true
@@ -898,7 +898,7 @@ function act_state_mgr_end:execute()
           fw.finalized_at = nil
           local threshold = 1800
           if tg - fw.since >= threshold and tg >= (fw.last_reset_at or 0) + 2000 then
-            -- РљСЂР°С‚РєРѕРІСЂРµРјРµРЅРЅС‹Р№ СЃР±СЂРѕСЃ РІ object.idle СЃРЅРёРјР°РµС‚ Р·Р°Р»РёРїС€РёР№ bWorking РЅР° РѕСЂСѓР¶РёРё NPC
+            -- Кратковременный сброс в object.idle снимает залипший bWorking на оружии NPC
             self.st._fire_reset_until = tg + 120
             fw.last_reset_at = tg
             fw.since = tg
@@ -1078,7 +1078,7 @@ function act_state_mgr_locked:execute()
       local active = type(self.object.active_item) == "function" and self.object:active_item() or nil
       if active and IsWeapon(active) and type(active.get_state) == "function" then
         local ws = active:get_state()
-        -- РџСЂРё Р±Р»РѕРєРёСЂРѕРІРєРµ РїРѕРІРѕСЂРѕС‚РѕРј РІ РЅРµСЃС‚СЂРµР»СЏСЋС‰РµРј СЃРѕСЃС‚РѕСЏРЅРёРё РіР»СѓС€РёРј Р°РєС‚РёРІРЅС‹Р№ eFire/eFire2
+        -- При блокировке поворотом в нестреляющем состоянии глушим активный eFire/eFire2
         if ws == 12 or ws == 13 then
           self.object:set_item(object.idle, active)
         end
@@ -1353,11 +1353,11 @@ end
 -- OPTIMIZATIONS
 -- ============================================================================
 
--- Planner throttling: РѕР±РЅРѕРІР»СЏРµРј РїР»Р°РЅРёСЂРѕРІС‰РёРє РЅРµ С‡Р°С‰Рµ 28 СЂР°Р· РІ СЃРµРєСѓРЅРґСѓ (35ms)
--- Р­С‚Рѕ СЃРЅРёР¶Р°РµС‚ РЅР°РіСЂСѓР·РєСѓ РЅР° ~30% РїРѕ СЃСЂР°РІРЅРµРЅРёСЋ СЃ 60 FPS Р±РµР· Р·Р°РјРµС‚РЅРѕР№ РїРѕС‚РµСЂРё РєР°С‡РµСЃС‚РІР° AI
+-- Planner throttling: обновляем планировщик не чаще 28 раз в секунду (35ms)
+-- Это снижает нагрузку на ~30% по сравнению с 60 FPS без заметной потери качества AI
 -- Planner intervals from npc_perf_planner_update_min_interval_ms / _far (user.ltx)
 
--- Evaluator caching: РєСЌС€РёСЂСѓРµРј СЂРµР·СѓР»СЊС‚Р°С‚С‹ РїСЂРѕРІРµСЂРѕРє РЅР° 1 РєР°РґСЂ (РѕР±СЉСЏРІР»РµРЅ РІС‹С€Рµ sync_eval_frame_cache).
+-- Evaluator caching: кэшируем результаты проверок на 1 кадр (объявлен выше sync_eval_frame_cache).
 
 function state_manager:update()
   local profile = type(npc_update_profile_begin) == "function" and npc_update_profile_begin("state_mgr/update") or nil
@@ -1401,7 +1401,7 @@ function state_manager:update()
   self.__last_planner_update = current_time
 
   -- Optimization 2: evaluator result caching
-  -- РљСЌС€РёСЂСѓРµРј СЂРµР·СѓР»СЊС‚Р°С‚С‹ РїСЂРѕРІРµСЂРѕРє С‡С‚РѕР±С‹ planner РЅРµ РІС‹Р·С‹РІР°Р» evaluator РєР°Р¶РґС‹Р№ СЂР°Р·
+  -- Кэшируем результаты проверок чтобы planner не вызывал evaluator каждый раз
   if EVALUATOR_CACHE_ENABLED then
     self.__eval_cache_frame = self.__eval_cache_frame or 0
     self.__eval_cache = self.__eval_cache or {}
@@ -1410,7 +1410,7 @@ function state_manager:update()
     local current_frame = dev and dev.frame or 0
 
     if self.__eval_cache_frame ~= current_frame then
-      -- РќРѕРІС‹Р№ РєР°РґСЂ - СЃР±СЂР°СЃС‹РІР°РµРј РєСЌС€
+      -- Новый кадр - сбрасываем кэш
       self.__eval_cache_frame = current_frame
       self.__eval_cache = {}
       self.__api_cache = {}
@@ -1539,7 +1539,7 @@ function set_state(npc, state_name, callback, timeout, target, extra)
     return
   end
   if st.state_mgr then
-    -- Р±РѕР№С†Р° РІРµРґС‘С‚ Р±РѕР№ РѕС‚СЂСЏРґР°: РїРѕР·Сѓ РѕС‚ РґСЂСѓРіРѕРіРѕ СЃРєСЂРёРїС‚Р° (РїРѕСЃС‚, СЂР°Р±РѕС‚Р° С‚РѕС‡РєРё) РЅРµ РёСЃРїРѕР»РЅСЏРµРј
+    -- бойца ведёт бой отряда: позу от другого скрипта (пост, работа точки) не исполняем
     if st.squad_combat and st.squad_combat.active and gw_squad_combat and type(gw_squad_combat.refuses) == "function" and
         gw_squad_combat.refuses(npc, state_name) then
       return
@@ -1558,6 +1558,106 @@ function get_state(npc)
     return st.state_mgr:get_state()
   end
   return nil
+end
+
+-- Шаблоны внешних скриптов над автоматами анимации менеджера (W1-5): у нативного менеджера - один вызов плагина
+-- (st - прокладка, у неё npc_id), у Lua-менеджера - те же вызовы, что скрипты делали сами.
+-- which: 0 или nil - st.animation, 1 - st.animstate.
+
+-- Id НПС прокладки, когда у плагина есть экспорт; nil - Lua-менеджер (или старый плагин без экспорта).
+-- Lua-менеджер - экземпляр luabind-класса (userdata): rawget на нём бросает ошибку, поэтому сначала тип
+local function native_anim(st, export)
+  local npc_id = type(st) == "table" and rawget(st, "npc_id") or nil
+  if not npc_id then
+    return nil
+  end
+  local bridge = rawget(_G, "plugins")
+  if bridge and bridge.has(export) then
+    return npc_id, bridge
+  end
+  return nil
+end
+
+local function automaton(st, which)
+  return which == 1 and st.animstate or st.animation
+end
+
+-- Сброс анимаций в idle: шаблон из xr_danger / xr_effects / axr_fight_from_cover / axr_npc_vs_box
+-- (set_state(nil, true) + set_control обоих автоматов). У нативного менеджера это один вызов плагина вместо
+-- четырех пересечений моста (экспорт gw_npc.state_anim_reset, W1-5); у Lua-менеджера - те же четыре вызова.
+function reset_animations(st)
+  local npc_id, bridge = native_anim(st, "gw_npc.state_anim_reset")
+  if npc_id then
+    bridge.call("gw_npc.state_anim_reset", npc_id)
+    return
+  end
+  st.animation:set_state(nil, true)
+  st.animation:set_control()
+  st.animstate:set_state(nil, true)
+  st.animstate:set_control()
+end
+
+-- set_state(nil, true) + set_control одного автомата. Аргумент which у state_anim_reset появился вместе с
+-- state_anim_play: по нему и проверка (старый плагин сбросил бы оба автомата)
+function reset_animation(st, which)
+  local npc_id, bridge = native_anim(st, "gw_npc.state_anim_play")
+  if npc_id then
+    bridge.call("gw_npc.state_anim_reset", npc_id, which or 0)
+    return
+  end
+  local anim = automaton(st, which)
+  anim:set_state(nil, true)
+  anim:set_control()
+end
+
+-- set_state(state, fast_set) одного автомата
+function set_animation_state(st, which, state, fast_set)
+  local npc_id, bridge = native_anim(st, "gw_npc.state_anim_set_state")
+  if npc_id then
+    bridge.call("gw_npc.state_anim_set_state", npc_id, which or 0, state, fast_set)
+    return
+  end
+  automaton(st, which):set_state(state, fast_set)
+end
+
+-- set_state(nil) обоих автоматов без fast_set (axr_beh); маркер st.animation после этого (nil - анимация кончилась)
+function stop_animations(st, interrupt_idle)
+  local npc_id, bridge = native_anim(st, "gw_npc.state_anim_stop")
+  if npc_id then
+    return bridge.call("gw_npc.state_anim_stop", npc_id, interrupt_idle==true)
+  end
+  st.animation:set_state(nil)
+  st.animstate:set_state(nil)
+  -- Match the native mode-local idle cancellation, retaining the normal OUT
+  -- animation instead of fast-setting a seated NPC straight into locomotion.
+  if interrupt_idle and gw_command.active() then
+    local owner=st.animation.states.anim_marker==3 and st.animation or
+      st.animstate.states.anim_marker==3 and st.animstate or nil
+    if owner then st.npc:clear_animations();owner:animation_callback() end
+  end
+  return st.animation.states.anim_marker
+end
+
+-- Жёсткий запуск анимации st.animation (катсцены xr_effects): set_state(nil, true), set_state(state), set_control
+function play_animation(st, state)
+  local npc_id, bridge = native_anim(st, "gw_npc.state_anim_play")
+  if npc_id then
+    bridge.call("gw_npc.state_anim_play", npc_id, 0, state)
+    return
+  end
+  st.animation:set_state(nil, true)
+  st.animation:set_state(state)
+  st.animation:set_control()
+end
+
+-- Поле states автомата (current_state, target_state, anim_marker, ...): у Lua-класса animation они все лежат в
+-- self.states, натив отдаёт те же поля
+function animation_field(st, which, field)
+  local npc_id, bridge = native_anim(st, "gw_npc.state_anim_field")
+  if npc_id then
+    return bridge.call("gw_npc.state_anim_field", npc_id, which or 0, field)
+  end
+  return automaton(st, which).states[field]
 end
 
 function bind_manager(object)

@@ -23,6 +23,10 @@ local SurrenderMaxTriggerTimer = ini:r_float_ex("settings", "surrender_max_timer
 local KillWoundedSoundChance = ini:r_float_ex("settings", "chance_to_play_sound") or 0.25
 local SurrenderChance = ini:r_float_ex("settings", "chance_to_play_surrender") or 0.25
 local CauseSurrenderCommunities = alun_utils.parse_list(ini, "settings", "cause_surrender_communities", true)
+local NeverSurrenderCommunities = alun_utils.parse_list(ini, "settings", "never_surrender_communities", true)
+if next(NeverSurrenderCommunities) == nil and not ini:line_exist("settings", "never_surrender_communities") then
+  NeverSurrenderCommunities = {zombied = true, monolith = true}
+end
 ini = nil
 
 ----------------------------
@@ -50,6 +54,13 @@ local function npc_on_update(npc, st)
 
   if not st.actor_surrender_attempted and
       (st.victim_surrender == nil or st.victim_surrender == MAX_COUNT_ID_SIZE) then -- override NPC roll
+    -- GW: an NPC already interrogated by the actor (pstor flag) never surrenders again, and an addon may veto
+    -- the surrender of an NPC with st.gw_no_surrender (gwd_prisoners: Monolith chance, fake surrender). Without
+    -- these checks the MAX value written back by xr_wounded / addons made the roll repeat and the
+    -- "enemies_surrendered" counter grow on every update.
+    if (st.gw_no_surrender or utils.load_var(npc, "victim_surrender") == true) then
+      return
+    end
     if not (db.actor) then
       return
     end
@@ -58,12 +69,10 @@ local function npc_on_update(npc, st)
       return
     end
 
-    -- TODO: Р’СЂРµРјРµРЅРЅС‹Р№ РєРѕСЃС‚С‹Р»СЊ. РЈР±СЂР°С‚СЊ character_community(npc) == sim_brain.actor_faction
-    -- РєРѕРіРґР° РґРёР°Р»РѕРі СЃРґР°С‡Сѓ РІ РїР»РµРЅ Р±СѓРґРµС‚ РёР·РјРµРЅСЏС‚СЊСЃСЏ РґРёРЅР°РјРёС‡РµСЃРєРё РїСЂРё СЃРјРµРЅРµ РѕС‚РЅРѕС€РµРЅРёР№
-    if
-      (npc:character_community() == "zombied" or character_community(npc) == "monolith" or
-        character_community(npc) == sim_brain.actor_faction)
-     then
+    -- TODO: Временный костыль. Убрать character_community(npc) == sim_brain.actor_faction
+    -- когда диалог сдачу в плен будет изменяться динамически при смене отношений
+    -- GW: the "never surrender" list now lives in ai_tweaks\xrs_kill_wounded.ltx (never_surrender_communities)
+    if (NeverSurrenderCommunities[npc:character_community()] or character_community(npc) == sim_brain.actor_faction) then
       return
     end
 
@@ -137,7 +146,7 @@ local function validate(npc, vid)
   return false
 end
 
--- РџСЂРѕРІРµСЂСЏРµРј, РЅРµ Р·Р°РєСЂРµРїР»РµРЅР° Р»Рё СѓР¶Рµ СЌС‚Р° СЂР°РЅРµРЅР°СЏ С†РµР»СЊ Р·Р° РґРѕР±РёРІР°СЋС‰РёРј РёР· gw_squad_combat
+-- Проверяем, не закреплена ли уже эта раненая цель за добивающим из gw_squad_combat
 local function is_finish_claimed(npc, vo)
   return vo ~= nil and gw_squad_combat ~= nil and type(gw_squad_combat.finish_claimed) == "function" and
     gw_squad_combat.finish_claimed(vo:id(), npc:id()) == true
@@ -389,8 +398,8 @@ function eva_kill_wounded:evaluate()
     return false
   end
 
-  -- 2026-11-14: СЂР°РЅРµРЅРѕРіРѕ СѓР¶Рµ РґРѕР±РёРІР°РµС‚ СЃС…РµРјР° РѕС‚СЂСЏРґР° (gw_squad_combat); Р°РєС‚РёРІРЅС‹Р№ Р±РѕРµС† РѕС‚СЂСЏРґР° РЅРµ РґРѕР»Р¶РµРЅ
-  -- Р±СЂРѕСЃР°С‚СЊ Р¶РёРІС‹С… РІСЂР°РіРѕРІ СЂР°РґРё РґРѕР±РёРІР°РЅРёСЏ С‡РµСЂРµР· СЃС‚РѕСЂРѕРЅРЅСЋСЋ СЃС…РµРјСѓ (РёСЃРєР»СЋС‡РµРЅРёРµ С‚РѕР»СЊРєРѕ СЂРѕР»СЊ free / РІРЅРµ Р±РѕСЏ)
+  -- 2026-11-14: раненого уже добивает схема отряда (gw_squad_combat); активный боец отряда не должен
+  -- бросать живых врагов ради добивания через стороннюю схему (исключение только роль free / вне боя)
   local gw_role = gw_squad_combat and gw_squad_combat.get_role and gw_squad_combat.get_role(npc:id())
   if (gw_role and gw_role ~= "free" and gw_role ~= "watch") then
     self:reset_target()
@@ -740,4 +749,9 @@ function is_under_kill_wounded(npc)
   end
   local current_action_id = mgr:current_action_id()
   return current_action_id == actid
+end
+
+-- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
+-- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
+function update_scan(npc, st)
 end

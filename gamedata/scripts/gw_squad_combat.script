@@ -70,8 +70,9 @@ local function cfg_range(key, def_min, def_max)
   return {def_min, def_max}
 end
 
-local ENABLED = cfg_bool("enabled", true)
-local DEBUG = cfg_bool("debug", false)
+-- The switch in the options menu, zone_tactics_extra_main sets it before the first load of this file
+local ENABLED = cfg_bool("enabled", true) and rawget(_G, "ztx_full_combat") ~= false
+local DEBUG = cfg_bool("debug", false) or type(utils.debug_enabled) == "function" and utils.debug_enabled() == true
 
 
 local UPDATE_INTERVAL = cfg_float("update_interval_ms", 1500)
@@ -744,7 +745,7 @@ end
 function FIGHT.frame_budget_left()
   local dev = type(device) == "function" and device() or nil
   local fr = dev and dev.frame or nil
-  if not fr or not FIGHT.frame_start or not (os and type(os.clock) == "function") then return true end
+  if not fr or not FIGHT.frame_start then return true end
   if FIGHT.upd_frame ~= fr and FIGHT.search_frame ~= fr then return true end
   return (os.clock() - FIGHT.frame_start) < 0.012
 end
@@ -756,12 +757,12 @@ function FIGHT.heavy_search_ok(cap)
   if FIGHT.search_frame ~= fr then
     FIGHT.search_frame, FIGHT.search_count = fr, 0
     if FIGHT.upd_frame ~= fr then
-      FIGHT.frame_start = (os and type(os.clock) == "function") and os.clock() or nil
+      FIGHT.frame_start = os.clock()
     end
   end
   local used = FIGHT.search_count or 0
   if used >= (cap or 3) then return false end
-  if used >= 1 and os and type(os.clock) == "function" and FIGHT.frame_start and
+  if used >= 1 and FIGHT.frame_start and
       (os.clock() - FIGHT.frame_start) >= 0.012 then
     return false
   end
@@ -830,8 +831,13 @@ end
 -- HELPERS
 --------------------------------------------------------------------------------------------------------------------
 
+-- The player leads this fighter by hand in the command mode of Global War
+function FIGHT.commanded(npc)
+  return gw_command ~= nil and gw_command.active() and gw_command.manual(npc:id())
+end
+
 local function is_companion(npc)
-  return npc:has_info("npcx_is_companion")
+  return npc:has_info("npcx_is_companion") or FIGHT.commanded(npc)
 end
 
 function FIGHT.hired(id)
@@ -16573,7 +16579,7 @@ local function update_squad(squad, tg)
     if FIGHT.upd_frame ~= fr then
       FIGHT.upd_frame, FIGHT.upd_count = fr, 0
       if FIGHT.search_frame ~= fr or not FIGHT.frame_start then
-        FIGHT.frame_start = (os and type(os.clock) == "function") and os.clock() or nil
+        FIGHT.frame_start = os.clock()
       end
     end
     if FIGHT.upd_count >= 2 or
@@ -18140,7 +18146,7 @@ function FIGHT.try_grenade(g, fighters, info, ctx, tg)
     end
     pick_r.grenade_until, pick_r.grenade_target = tg + 7500, pick_enemy:id()
     g.next_grenade_at = tg + 14000
-    FIGHT.say(pick_npc, "grenade_ready", tg)
+    FIGHT.say(pick_npc, "zone_tactics_extra_grenade_ready", tg)
     dbg("%s: flushing hidden enemy with hand grenade at %sm", pick_npc:name(), math.floor(pick_d + 0.5))
   end
 end
@@ -22623,6 +22629,7 @@ function configure_actions(npc, ini, scheme, section, stype, temp)
     return
   end
   local wp = world_property
+  if gw_command then gw_command.precondition(temp.action) end
   temp.action:add_precondition(wp(xr_evaluators_id.sidor_wounded_base, false))
   temp.action:add_precondition(wp(xr_evaluators_id.wounded_exist, false))
   -- rx_ff is evaluated inside action_squad_combat:initialize()/execute() so friendly-fire
@@ -22687,6 +22694,13 @@ local function npc_on_update(npc, st)
     return
   end
   if native_cover then native_cover.maintain_npc(npc, tg) end
+  if FIGHT.commanded(npc) then
+    if roles[id] then
+      roles[id] = nil
+      tactics.disengage(id)
+    end
+    return
+  end
   tactics.track(npc, tg, true)
   local enemy = FIGHT.native_enemy(npc)
   if enemy or roles[id] then tactics.sample(npc, tg) end
@@ -22862,7 +22876,7 @@ local function npc_on_update(npc, st)
           ((not cur_role or cur_role.role == "free") and FIGHT.nav.on_ladder_now(npc))) then
         FIGHT.arm_wakeup(g, tg)
       end
-      if DEBUG and (not g or tg >= g.next_update) and os and type(os.clock) == "function" then
+      if DEBUG and (not g or tg >= g.next_update) then
         -- os.clock измеряет CPU Lua-потока, а не время ожидания системы.
         local started = os.clock()
         update_squad(squad, tg)

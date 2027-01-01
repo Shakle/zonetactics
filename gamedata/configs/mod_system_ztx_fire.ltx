@@ -1,0 +1,146 @@
+; NPC shooting balance of Zone Tactics: spread, burst length and pauses, the effect of rank. It works only while the
+; addon is on. To keep the shooting of GlobalWar rename this file to .disabled before the start.
+![stalker]
+disp_walk_stand = 3.5
+disp_walk_crouch = 2.0
+disp_run_stand = 6.5
+disp_run_crouch = 3.8
+disp_stand_stand = 2.5
+disp_stand_crouch = 1.5
+disp_stand_stand_zoom = 1.5
+disp_stand_crouch_zoom = 0.9
+disp_scope_k = 0.65
+disp_pistol_k = 0.7
+
+![fire_queue_params]
+pstl_max_queue_size_far = 2
+pstl_min_queue_interval_far = 300
+pstl_max_queue_interval_far = 520
+pstl_min_queue_size_medium = 2
+pstl_max_queue_size_medium = 3
+pstl_min_queue_interval_medium = 180
+pstl_max_queue_interval_medium = 320
+pstl_min_queue_size_close = 2
+pstl_max_queue_size_close = 4
+pstl_min_queue_interval_close = 120
+pstl_max_queue_interval_close = 200
+shtg_max_queue_size_far = 2
+shtg_min_queue_interval_far = 320
+shtg_max_queue_interval_far = 500
+shtg_min_queue_interval_medium = 200
+shtg_max_queue_interval_medium = 350
+shtg_max_queue_size_close = 2
+shtg_min_queue_interval_close = 120
+shtg_max_queue_interval_close = 200
+snp_min_queue_interval_far = 850
+snp_max_queue_interval_far = 1400
+snp_min_queue_interval_medium = 500
+snp_max_queue_interval_medium = 850
+snp_min_queue_interval_close = 250
+snp_max_queue_interval_close = 420
+auto_min_queue_size_far = 4
+auto_max_queue_size_far = 7
+auto_min_queue_interval_far = 170
+auto_max_queue_interval_far = 300
+auto_min_queue_size_medium = 5
+auto_max_queue_size_medium = 8
+auto_min_queue_interval_medium = 130
+auto_max_queue_interval_medium = 220
+auto_min_queue_size_close = 6
+auto_max_queue_size_close = 10
+auto_min_queue_interval_close = 90
+auto_max_queue_interval_close = 160
+mchg_min_queue_size_far = 6
+mchg_max_queue_size_far = 11
+mchg_min_queue_interval_far = 150
+mchg_max_queue_interval_far = 260
+mchg_min_queue_size_medium = 8
+mchg_max_queue_size_medium = 14
+mchg_min_queue_interval_medium = 120
+mchg_max_queue_interval_medium = 200
+mchg_min_queue_size_close = 10
+mchg_max_queue_size_close = 18
+mchg_min_queue_interval_close = 90
+mchg_max_queue_interval_close = 150
+
+![stalker_zombied]
+fire_queue_section = fire_queue_params_zombied
+disp_walk_stand = 7.2
+disp_walk_crouch = 5.8
+disp_run_stand = 11.0
+disp_run_crouch = 8.8
+disp_stand_stand = 5.2
+disp_stand_crouch = 4.0
+disp_stand_stand_zoom = 3.8
+disp_stand_crouch_zoom = 2.8
+disp_scope_k = 1.0
+disp_pistol_k = 1.0
+
+![stalker_fresh_zombied]
+disp_walk_stand = 6.2
+disp_walk_crouch = 4.9
+disp_run_stand = 9.8
+disp_run_crouch = 7.6
+disp_stand_stand = 4.5
+disp_stand_crouch = 3.4
+disp_stand_stand_zoom = 3.2
+disp_stand_crouch_zoom = 2.3
+
+![fire_queue_params_zombied]
+pstl_max_queue_size_far = 2
+pstl_min_queue_interval_far = 500
+pstl_max_queue_interval_far = 850
+pstl_min_queue_size_medium = 2
+pstl_max_queue_size_medium = 3
+pstl_min_queue_interval_medium = 350
+pstl_max_queue_interval_medium = 550
+pstl_min_queue_size_close = 2
+pstl_max_queue_size_close = 3
+pstl_min_queue_interval_close = 260
+pstl_max_queue_interval_close = 420
+shtg_min_queue_interval_far = 600
+shtg_max_queue_interval_far = 950
+shtg_max_queue_size_medium = 2
+shtg_min_queue_interval_medium = 400
+shtg_max_queue_interval_medium = 650
+shtg_max_queue_size_close = 2
+shtg_min_queue_interval_close = 300
+shtg_max_queue_interval_close = 500
+snp_min_queue_interval_far = 1200
+snp_max_queue_interval_far = 2000
+snp_min_queue_interval_medium = 900
+snp_max_queue_interval_medium = 1600
+snp_min_queue_interval_close = 550
+snp_max_queue_interval_close = 1000
+auto_min_queue_size_far = 3
+auto_max_queue_size_far = 6
+auto_min_queue_interval_far = 300
+auto_max_queue_interval_far = 520
+auto_min_queue_size_medium = 5
+auto_max_queue_size_medium = 9
+auto_min_queue_interval_medium = 240
+auto_max_queue_interval_medium = 420
+auto_min_queue_size_close = 7
+auto_max_queue_size_close = 12
+auto_min_queue_interval_close = 380
+auto_max_queue_interval_close = 650
+mchg_min_queue_size_far = 5
+mchg_max_queue_size_far = 9
+mchg_min_queue_interval_far = 260
+mchg_max_queue_interval_far = 460
+mchg_min_queue_size_medium = 7
+mchg_max_queue_size_medium = 12
+mchg_min_queue_interval_medium = 200
+mchg_max_queue_interval_medium = 360
+mchg_min_queue_size_close = 9
+mchg_max_queue_size_close = 15
+mchg_min_queue_interval_close = 400
+mchg_max_queue_interval_close = 680
+
+![ranks_properties]
+dispersion_novice_k = 1.2
+dispersion_experienced_k = 1.0
+rank_scale = 15000
+dispersion_low_rank_k = 1.35
+dispersion_high_rank_k = 0.85
+

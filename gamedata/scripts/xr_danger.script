@@ -136,7 +136,7 @@ local function get_cached_is_enemy(npc, target_object, tg)
   return value
 end
 
--- РљСЌС€РёСЂСѓРµРј СЂРµР·СѓР»СЊС‚Р°С‚С‹ РґР»СЏ СѓРјРµРЅСЊС€РµРЅРёСЏ РІС‹Р·РѕРІРѕРІ API
+-- Кэшируем результаты для уменьшения вызовов API
 local danger_object_cache = {}
 
 local function get_danger_object_and_id(danger)
@@ -154,7 +154,7 @@ local function get_danger_object_and_id(danger)
   local cached = danger_object_cache[danger_id]
   local current_time = time_global()
 
-  -- РСЃРїРѕР»СЊР·СѓРµРј РєСЌС€ РµСЃР»Рё РѕРЅ Р°РєС‚СѓР°Р»РµРЅ (РјРµРЅРµРµ 100ms)
+  -- Используем кэш если он актуален (менее 100ms)
   if cached and (current_time - cached.time) < 100 then
     return cached.resolved_object, cached.resolved_id, cached.dependent_object
   end
@@ -164,7 +164,7 @@ local function get_danger_object_and_id(danger)
   local resolved_object = danger_object or dependent_object
   local resolved_id = resolved_object and resolved_object:id() or 0
 
-  -- РћР±РЅРѕРІР»СЏРµРј РєСЌС€
+  -- Обновляем кэш
   danger_object_cache[danger_id] = {
     resolved_object = resolved_object,
     resolved_id = resolved_id,
@@ -256,7 +256,7 @@ end
 
 local function can_use_danger_snapshot(st, tg, bd_type, danger_time, danger_object_id)
   local snapshot = st.__danger_snapshot
-  -- danger_time РІ Р±РѕСЋ РјРѕР¶РµС‚ РѕР±РЅРѕРІР»СЏС‚СЊСЃСЏ/РїСЂС‹РіР°С‚СЊ, РїРѕСЌС‚РѕРјСѓ РЅРµ С‚СЂРµР±СѓРµРј СЃС‚СЂРѕРіРѕРіРѕ СЂР°РІРµРЅСЃС‚РІР°
+  -- danger_time в бою может обновляться/прыгать, поэтому не требуем строгого равенства
   return snapshot ~= nil and snapshot.type == bd_type and snapshot.object_id == danger_object_id and
     snapshot.eval_time ~= nil and
     (tg - snapshot.eval_time) < 150
@@ -657,7 +657,8 @@ local function npc_on_death_callback(npc, who)
   if (IsStalker(npc) and character_community(npc) ~= "zombied") then
     --utils.save_var(npc,"death_by_id",who:id())
     local st = db.storage[npc:id()]
-    if (st and who) then
+    -- the engine sends every death (anomaly, helicopter, self): only a stalker or a monster is a killer to look for
+    if (st and who and who:id() ~= npc:id() and (IsStalker(who) or IsMonster(who))) then
       st.killer_last_known_position = vector():set(who:position())
     end
   end
@@ -820,7 +821,7 @@ function danger_in_radius(npc, best_danger, bd_type, npc_pos, danger_pos, tg)
   end
 
   if is_cross_floor_unseen_danger(npc, bd_type, actor_pos, src_pos, danger_obj) then
-    -- РРіРЅРѕСЂРёСЂСѓРµРј РЅРµРІРёРґРёРјС‹Рµ С€Р°РіРё Рё С‚СЂСѓРїС‹ РЅР° РґСЂСѓРіРѕРј СЌС‚Р°Р¶Рµ (>= 2.5 Рј РїРѕ РІС‹СЃРѕС‚Рµ), РґР°Р¶Рµ РїСЂСЏРјРѕ РЅР°Рґ/РїРѕРґ РіРѕР»РѕРІРѕР№
+    -- Игнорируем невидимые шаги и трупы на другом этаже (>= 2.5 м по высоте), даже прямо над/под головой
     return false
   end
 
@@ -1062,7 +1063,7 @@ local function eval_danger(self)
   local id = npc:id()
   local tg = time_global()
   local npc_pos = npc:position()
-  -- РљСЌС€ character_community РЅР° 150 ms (РѕРґРЅР° Рё С‚Р° Р¶Рµ СЃРµРєС†РёСЏ СЂРµРґРєРѕ РјРµРЅСЏРµС‚СЃСЏ)
+  -- Кэш character_community на 150 ms (одна и та же секция редко меняется)
   local npc_comm = (self.a.__npc_comm_expire and tg < self.a.__npc_comm_expire) and self.a.__npc_comm or nil
   if not npc_comm then
     npc_comm = character_community(npc)
@@ -1083,7 +1084,7 @@ local function eval_danger(self)
   local talking_changed = (self._last_eval_talking ~= talking)
   self._last_eval_talking = talking
 
-  -- РџРѕРІС‚РѕСЂРЅРѕРµ РёСЃРїРѕР»СЊР·РѕРІР°РЅРёРµ СЂРµР·СѓР»СЊС‚Р°С‚Р° РїСЂРё С‚РѕР№ Р¶Рµ РѕРїР°СЃРЅРѕСЃС‚Рё (350 ms) вЂ” СЃРЅРёР¶Р°РµС‚ РїРёРєРё РїСЂРё РјР°СЃСЃРѕРІРѕРј С‡РёСЃР»Рµ NPC
+  -- Повторное использование результата при той же опасности (350 ms) — снижает пики при массовом числе NPC
   local DANGER_EVAL_REUSE_MS = 350
   if
     (not talking_changed and self.a.last_danger_type == bd_type and self.a.last_danger_object_id == danger_object_id and
@@ -1131,7 +1132,7 @@ local function eval_danger(self)
   return update_danger_snapshot(self.a, tg, bd_type, danger_time, danger_object_id, true, script_candidate)
 end
 
--- TTL РєСЌС€ СЂРµР·СѓР»СЊС‚Р°С‚Р° (РјСЃ): npc_perf_danger_eval_ttl_ms (user.ltx)
+-- TTL кэш результата (мс): npc_perf_danger_eval_ttl_ms (user.ltx)
 function evaluator_danger:evaluate()
   --alun_utils.debug_write("eva_danger")
   local npc = self.object
@@ -1664,8 +1665,8 @@ function action_danger:execute()
   local kind, now = scripted and "scripted" or bd_type, time_global()
   local fresh = self.a.action_type ~= kind
   if not fresh and self.a.action_source ~= source then
-    -- 2026-12-29: РїРѕРґ РїРµСЂРµРєСЂС‘СЃС‚РЅС‹Рј РѕРіРЅС‘Рј РёСЃС‚РѕС‡РЅРёРє РјРµРЅСЏРµС‚СЃСЏ СЃ РєР°Р¶РґРѕР№ РїСѓР»РµР№. Р‘РѕРµС† СЃРЅР°С‡Р°Р»Р° РґРѕР±РµРіР°РµС‚ РґРѕ СѓРєСЂС‹С‚РёСЏ,
-    -- Р° Рє РґСЂСѓРіРѕРјСѓ СЃС‚СЂРµР»РєСѓ РїРѕРІРѕСЂР°С‡РёРІР°РµС‚СЃСЏ РЅРµ С‡Р°С‰Рµ СЂР°Р·Р° РІ 3 СЃ. Р“СЂР°РЅР°С‚Р° Рё С‚РµР»Рѕ - РІСЃРµРіРґР° РЅРѕРІС‹Р№ РїР»Р°РЅ.
+    -- 2026-12-29: под перекрёстным огнём источник меняется с каждой пулей. Боец сначала добегает до укрытия,
+    -- а к другому стрелку поворачивается не чаще раза в 3 с. Граната и тело - всегда новый план.
     if kind == danger_object.grenade or kind == danger_object.entity_corpse or
         (self.a.stage ~= 2 and now >= (self.a.next_switch or 0)) then
       fresh, self.a.next_switch = true, now + 3000
@@ -1735,7 +1736,7 @@ end
 ----------------------------------------------------------------------------------------------------------------------
 -- false - engine danger, true - script danger
 ----------------------------------------------------------------------------------------------------------------------
--- TTL РєСЌС€ (РјСЃ) РґР»СЏ script_danger: npc_perf_script_danger_eval_ttl_ms (user.ltx)
+-- TTL кэш (мс) для script_danger: npc_perf_script_danger_eval_ttl_ms (user.ltx)
 local function eval_script_danger_inner(self)
   if (self.a.disable) then
     return false
@@ -1977,10 +1978,18 @@ function add_to_binder(npc, ini, scheme, section, storage, temp)
   --temp.action:add_effect( wp(stalker_ids.property_danger, false) )
 
   manager:add_action(actid, temp.action)
+  gw_mutant_cat_voice.bind(npc)
+  gw_mutant_controller_zombies.bind(npc)
 end
 
 function configure_actions(npc, ini, scheme, section, stype, temp)
+  gw_mutant_cat_voice.configure(npc)
+  gw_mutant_controller_zombies.configure(npc)
   local wp = world_property
+
+  -- Bind the actual optional action. A missing manager:action(id) lookup can
+  -- return the next sorted operator, including the manual command action.
+  gw_command.precondition(temp.action)
 
   temp.action:add_precondition(wp(stalker_ids.property_alive, true))
   temp.action:add_precondition(wp(xr_evaluators_id.sidor_wounded_base, false))
@@ -2009,4 +2018,9 @@ function configure_actions(npc, ini, scheme, section, stype, temp)
 end
 
 function reset_generic_scheme(npc, scheme, section, stype, st)
+end
+
+-- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
+-- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
+function update_danger(npc, st)
 end

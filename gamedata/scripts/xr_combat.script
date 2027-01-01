@@ -47,14 +47,16 @@ function evaluator_check_combat:evaluate()
     return ttl.result
   end
   local result = false
-  if st.enabled and self.object:best_enemy() then
+  -- 48-engine-lua-userdata: has_best_enemy() (here and in evaluator_enemy) - only the presence of the enemy
+  if st.enabled and self.object:has_best_enemy() then
     local actor = db.actor
     if actor then
       result = (st.script_combat_type ~= nil)
     end
   end
   local ttl_ms = 100
-  if get_console() then local v = get_console():get_integer("npc_perf_script_combat_ttl_ms"); if v and v > 0 then ttl_ms = v end end
+  -- the console is one object per process: the cached wrapper instead of a new get_console() userdata per read
+  if utils.get_console_cached() then local v = utils.get_console_cached():get_integer("npc_perf_script_combat_ttl_ms"); if v and v > 0 then ttl_ms = v end end
   st.__script_combat_eval_ttl = { result = result, expire = tg + ttl_ms }
   return result
 end
@@ -69,7 +71,7 @@ function evaluator_enemy:__init(name)
 end
 
 function evaluator_enemy:evaluate()
-  return self.object:best_enemy() ~= nil
+  return self.object:has_best_enemy()
 end
 
 ----------------------------------------------------------------------------------------------------------------------

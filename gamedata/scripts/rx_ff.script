@@ -14,9 +14,9 @@ local DONT_SHOOT_MAX_CHECK_DIST_SQR = 9025
 
 local math_random = math.random
 
--- validate: inline Р±РµР· РіР»РѕР±Р°Р»СЊРЅРѕРіРѕ РєРµС€Р° (СѓР±СЂР°РЅС‹ string-concat РєР»СЋС‡Рё Рё С‚Р°Р±Р»РёС†С‹)
--- Р’С‹Р·С‹РІР°РµС‚СЃСЏ СЂРµРґРєРѕ (С‚РѕР»СЊРєРѕ РєРѕРіРґР° РЅСѓР¶РЅРѕ РЅР°Р№С‚Рё РїРѕР·РёС†РёСЋ РґР»СЏ РѕС‚СЃС‚СѓРїР°),
--- РїРѕСЌС‚РѕРјСѓ РїСЂРѕСЃС‚Р°СЏ РїСЂРѕРІРµСЂРєР° Р±РµР· РєРµС€РёСЂРѕРІР°РЅРёСЏ РґРµС€РµРІР»Рµ, С‡РµРј РїРѕРґРґРµСЂР¶РєР° СЂР°СЃС‚СѓС‰РµРіРѕ СЃР»РѕРІР°СЂСЏ.
+-- validate: inline без глобального кеша (убраны string-concat ключи и таблицы)
+-- Вызывается редко (только когда нужно найти позицию для отступа),
+-- поэтому простая проверка без кеширования дешевле, чем поддержка растущего словаря.
 local function validate(npc, vid)
   if not (vid and vid < MAX_U32_TYPE_SIZE and npc:accessible(vid) and vid ~= npc:level_vertex_id()) then
     return false
@@ -214,7 +214,7 @@ local function update_cached_actor_los_result(st, enemy_id, tg, result)
   return st.__actor_los_result
 end
 
--- РџСЂРѕРІРµСЂСЏРµРј РіРµРѕРјРµС‚СЂРёСЋ Р·Р° С†РµР»СЊСЋ, С‡С‚РѕР±С‹ СЃРѕСЋР·РЅРёРє Р·Р° РіР»СѓС…РѕР№ СЃС‚РµРЅРѕР№ РЅРµ Р±Р»РѕРєРёСЂРѕРІР°Р» РѕРіРѕРЅСЊ
+-- Проверяем геометрию за целью, чтобы союзник за глухой стеной не блокировал огонь
 local function has_clear_backstop(be_pos, friend_pos)
   if not (level and type(vector) == "function") then
     return nil
@@ -307,7 +307,7 @@ function evaluator_dont_shoot:check_in_los(friend, be, be_pos, shooter_pos, be_d
   if (dy > 0.5 and fdy < -0.75) or (dy < -0.5 and fdy > 0.75) then
     return false
   end
-  -- РџСЂРѕРІРµСЂРєР° РІРїР»РѕС‚РЅСѓСЋ РїРѕ С†РµРЅС‚СЂР°Рј РєР°РїСЃСѓР» (npc:position -> friend:position): РєРёСЃС‚СЊ СЃ РѕСЂСѓР¶РёРµРј РјРѕР¶РµС‚ Р±С‹С‚СЊ РІС‹РЅРµСЃРµРЅР° РґР°Р»СЊС€Рµ СЃРїРёРЅС‹ РІРїРµСЂРµРґРё СЃС‚РѕСЏС‰РµРіРѕ СЃРѕСЋР·РЅРёРєР°
+  -- Проверка вплотную по центрам капсул (npc:position -> friend:position): кисть с оружием может быть вынесена дальше спины впереди стоящего союзника
   local npos = type(self.object.position) == "function" and self.object:position() or nil
   if npos and fpos and math.abs(fpos.y - npos.y) < 1.8 then
     local cox, coz = fpos.x - npos.x, fpos.z - npos.z
@@ -326,11 +326,11 @@ function evaluator_dont_shoot:check_in_los(friend, be, be_pos, shooter_pos, be_d
     end
   end
   local along = ox * ax + oy * ay + oz * az
-  -- РЎРѕСЋР·РЅРёРє РІРїР»РѕС‚РЅСѓСЋ РїРµСЂРµРєСЂС‹РІР°РµС‚ РєРѕСЂРїСѓСЃ/СЃС‚РІРѕР» РґР°Р¶Рµ С‡СѓС‚СЊ СЃР±РѕРєСѓ РёР»Рё РїРѕР·Р°РґРё РєРёСЃС‚Рё
+  -- Союзник вплотную перекрывает корпус/ствол даже чуть сбоку или позади кисти
   if (friend_dist < 0.75 and along > -0.45 and math.abs(fdy) < 1.8) then
     return true
   end
-  -- РџСЂРё РєСЂСѓС‚РѕРј РїСЂРёС†РµР»РёРІР°РЅРёРё РІРІРµСЂС… РёР»Рё РІРЅРёР· 3D-РґРёСЃС‚Р°РЅС†РёСЏ РјРµР¶РґСѓ РєРёСЃС‚СЊСЋ Рё СЃРїРёРЅРѕР№ СЂР°СЃС‚С‘С‚, РґР°Р¶Рµ РєРѕРіРґР° РєРѕСЂРїСѓСЃР° РІРїР»РѕС‚РЅСѓСЋ РІРїРµСЂРµРґРё
+  -- При крутом прицеливании вверх или вниз 3D-дистанция между кистью и спиной растёт, даже когда корпуса вплотную впереди
   local hdist_sqr = ox * ox + oz * oz
   if (hdist_sqr < 0.75 * 0.75 and math.abs(fdy) < 1.8) then
     local haim_sqr = dx * dx + dz * dz
@@ -340,7 +340,7 @@ function evaluator_dont_shoot:check_in_los(friend, be, be_pos, shooter_pos, be_d
     end
   end
   if (along <= 0.1) then
-    -- РЎРѕСЋР·РЅРёРє РЅР°С…РѕРґРёС‚СЃСЏ СЃР·Р°РґРё РёР»Рё СЃР±РѕРєСѓ РѕС‚ СЃС‚РІРѕР»Р°: Р»РёРЅРёСЋ РѕРіРЅСЏ РЅРµ РїРµСЂРµРєСЂС‹РІР°РµС‚
+    -- Союзник находится сзади или сбоку от ствола: линию огня не перекрывает
     return false
   end
 
@@ -354,7 +354,7 @@ function evaluator_dont_shoot:check_in_los(friend, be, be_pos, shooter_pos, be_d
       if perp_sqr <= 0.95 * 0.95 then
         return true
       end
-      -- РЈС‡РёС‚С‹РІР°РµРј Р»РµР¶Р°С‰РµРіРѕ СЂР°РЅРµРЅРѕРіРѕ СЃРѕСЋР·РЅРёРєР° РІРїР»РѕС‚РЅСѓСЋ РїРµСЂРµРґ СЃС‚РІРѕР»РѕРј: РїРѕ РІРµСЂС‚РёРєР°Р»Рё 3D-РїРµСЂРїРµРЅРґРёРєСѓР»СЏСЂ Р±РѕР»СЊС€Рµ 0.95 Рј, РЅРѕ РїРѕ РіРѕСЂРёР·РѕРЅС‚Р°Р»Рё РѕРЅ РїСЂСЏРјРѕ РЅР° Р»РёРЅРёРё РѕРіРЅСЏ
+      -- Учитываем лежащего раненого союзника вплотную перед стволом: по вертикали 3D-перпендикуляр больше 0.95 м, но по горизонтали он прямо на линии огня
       local haim_sqr = dx * dx + dz * dz
       if haim_sqr > 0.0001 then
         local along_2d = (ox * dx + oz * dz) / math.sqrt(haim_sqr)
@@ -396,7 +396,7 @@ function evaluator_dont_shoot:check_in_los(friend, be, be_pos, shooter_pos, be_d
     return true
   end
 
-  -- Р•СЃР»Рё Р±РѕРµС† РїРѕРґ Р°РєС‚РёРІРЅС‹Рј СѓРїСЂР°РІР»РµРЅРёРµРј gw_squad_combat (Р° РЅРµ РІ РґРІРёР¶РєРѕРІРѕРј Р±Р»РёР¶РЅРµРј Р±РѕСЋ), РїСЂРѕРІРµСЂРєСѓ СЃРµРєС‚РѕСЂР° Р·Р° С†РµР»СЊСЋ РІС‹РїРѕР»РЅСЏРµС‚ safe_lane РІРЅСѓС‚СЂРё СЃС…РµРјС‹
+  -- Если боец под активным управлением gw_squad_combat (а не в движковом ближнем бою), проверку сектора за целью выполняет safe_lane внутри схемы
   local sid = type(self.object.id) == "function" and self.object:id() or nil
   if sid and gw_squad_combat and type(gw_squad_combat.active_role) == "function" and gw_squad_combat.active_role(sid) then
     local sm_st = state_mgr and type(state_mgr.get_state) == "function" and state_mgr.get_state(self.object) or nil
@@ -405,9 +405,9 @@ function evaluator_dont_shoot:check_in_los(friend, be, be_pos, shooter_pos, be_d
     end
   end
 
-  -- РљРѕРЅСѓСЃ РїРµСЂРµРєСЂС‘СЃС‚РЅРѕРіРѕ РѕРіРЅСЏ Р·Р° С†РµР»СЊСЋ (РїСЂРѕСЃС‚СЂРµР» РЅР°СЃРєРІРѕР·СЊ РёР»Рё СЂР°Р·Р±СЂРѕСЃ)
-  -- 2026-12-28: РјСѓС‚Р°РЅС‚ РјРµС‡РµС‚СЃСЏ РјРµР¶РґСѓ СЃРІРѕРёРјРё, Рё С€РёСЂРѕРєРёР№ РєРѕРЅСѓСЃ Р·Р° РЅРёРј РґРµСЂР¶Р°Р» РѕС‚СЂСЏРґ Р±РµР· РѕРіРЅСЏ РґРѕ 40% Р±РѕСЏ. РџСЂРѕС‚РёРІ РјСѓС‚Р°РЅС‚Р°
-  -- РїСЂРѕРјР°С… Р·Р° С†РµР»СЊСЋ - СЌС‚Рѕ РµРіРѕ СЂС‹РІРѕРє РІР±РѕРє РЅР° РјРµС‚СЂ: РїРѕ РґР°Р»С‘РєРѕР№ С†РµР»Рё РїСѓР»Рё СѓС…РѕРґСЏС‚ РїРѕС‡С‚Рё РїРѕ Р»РёРЅРёРё, РїРѕ Р±Р»РёР·РєРѕР№ - С€РёСЂРѕРєРѕ.
+  -- Конус перекрёстного огня за целью (прострел насквозь или разброс)
+  -- 2026-12-28: мутант мечется между своими, и широкий конус за ним держал отряд без огня до 40% боя. Против мутанта
+  -- промах за целью - это его рывок вбок на метр: по далёкой цели пули уходят почти по линии, по близкой - широко.
   local vs_monster = be ~= nil and type(IsMonster) == "function" and IsMonster(be)
   local back_lim = vs_monster and aim_len + 20 or math.min(math.max(aim_len + 25, 45), 95)
   if along > back_lim or math.abs(friend_pos.y - be_pos.y) >= 2.5 then
@@ -423,7 +423,7 @@ function evaluator_dont_shoot:check_in_los(friend, be, be_pos, shooter_pos, be_d
   end
   local clear = has_clear_backstop(be_pos, friend_pos)
   if clear == false and vs_monster then
-    -- СЃРѕР±Р°РєР° РЅРёР¶Рµ Р±РѕСЂРґСЋСЂР° РёР»Рё СЃС‚СѓРїРµРЅРё, Р° РїСЂРѕРјР°С… РЅР°Рґ РЅРµР№ Р»РµС‚РёС‚ РІ С‚РѕРІР°СЂРёС‰Р°
+    -- собака ниже бордюра или ступени, а промах над ней летит в товарища
     clear = has_clear_backstop(shooter_pos, friend_pos)
   end
   if clear ~= nil then
@@ -479,7 +479,7 @@ function evaluator_dont_shoot:check_all_in_los(be, lpos, be_id)
   local max_back_dist = math.min(math.max((be_dist or 15) + 25, 45), 95)
   local max_back_sqr = max_back_dist * max_back_dist
 
-  -- РџСЂРѕРІРµСЂСЏРµРј РІСЃРµС… Р±Р»РёР·РєРёС… Р¶РёРІС‹С… СЃРѕСЋР·РЅРёРєРѕРІ Рё РЅРµР№С‚СЂР°Р»РѕРІ Р±РµР· РѕРіСЂР°РЅРёС‡РµРЅРёСЏ РІС‹Р±РѕСЂРєРё
+  -- Проверяем всех близких живых союзников и нейтралов без ограничения выборки
   for i = 1, size do
     local id = db.OnlineStalkers[i]
     local friend = id and id ~= sid and db.storage[id] and db.storage[id].object
@@ -502,7 +502,7 @@ function evaluator_dont_shoot:check_all_in_los(be, lpos, be_id)
   local gw_active = sid and gw_squad_combat and type(gw_squad_combat.active_role) == "function" and
     gw_squad_combat.active_role(sid) or false
   local sm_st = gw_active and state_mgr and type(state_mgr.get_state) == "function" and state_mgr.get_state(npc) or nil
-  -- РїСЂРѕС‚РёРІ РјСѓС‚Р°РЅС‚Р° Р»РёРЅРёСЋ С†РµР»РёРєРѕРј СЂРµС€Р°РµС‚ check_in_los: Сѓ safe_lane Р·Р° С†РµР»СЊСЋ С€РёСЂРѕРєРёР№ СЃРµРєС‚РѕСЂ РґР»СЏ РїРµСЂРµСЃС‚СЂРµР»РєРё РѕС‚СЂСЏРґРѕРІ
+  -- против мутанта линию целиком решает check_in_los: у safe_lane за целью широкий сектор для перестрелки отрядов
   local vs_monster = be ~= nil and type(IsMonster) == "function" and IsMonster(be)
   if (not gw_active or sm_st == "idle") and not vs_monster and gw_squad_tactics and type(gw_squad_tactics.safe_lane) == "function" and
       not gw_squad_tactics.safe_lane(npc, enemy_pos, tg) then
@@ -559,9 +559,9 @@ function evaluator_dont_shoot:evaluate()
   end
 
   if not lpos and not (npc:alive() and be:alive() and npc:see(be)) then
-    -- РџРѕРєР° СЃС‚РІРѕР» СЂРµР°Р»СЊРЅРѕ СЃС‚СЂРµР»СЏРµС‚ РїРѕ РїСЂРѕРїР°РІС€РµР№ СЃ РіР»Р°Р· С†РµР»Рё (fire_make_sense), РёР»Рё РґРІРёР¶РєРѕРІС‹Р№ action_combat_planner
-    -- РїСЂРѕРґРѕР»Р¶Р°РµС‚ РІРµСЃС‚Рё С‚РѕР»СЊРєРѕ С‡С‚Рѕ РІРёРґРµРЅРЅСѓСЋ С†РµР»СЊ (РєРѕС‚РѕСЂСѓСЋ РїРµСЂРµРєСЂС‹Р» СЃРѕСЋР·РЅРёРє РїРµСЂРµРґ СЃР°РјС‹Рј РІС‹СЃС‚СЂРµР»РѕРј),
-    -- РєРѕРЅС‚СЂРѕР»РёСЂСѓРµРј Р»РёРЅРёСЋ РѕРіРЅСЏ.
+    -- Пока ствол реально стреляет по пропавшей с глаз цели (fire_make_sense), или движковый action_combat_planner
+    -- продолжает вести только что виденную цель (которую перекрыл союзник перед самым выстрелом),
+    -- контролируем линию огня.
     local mgr = type(npc.motivation_action_manager) == "function" and npc:motivation_action_manager() or nil
     local native_blind_fire = mgr and type(mgr.initialized) == "function" and mgr:initialized() and
       stalker_ids and mgr:current_action_id() == stalker_ids.action_combat_planner and
@@ -578,8 +578,8 @@ function evaluator_dont_shoot:evaluate()
     return set_flag(npc, update_dont_shoot_cache(st, tg, be_id, false))
   end
 
-  -- РџРѕРґ Р°РєС‚РёРІРЅС‹Рј СѓРїСЂР°РІР»РµРЅРёРµРј gw_squad_combat РЅРµ РїРµСЂРµС…РІР°С‚С‹РІР°РµРј Р±РѕР№С†Р° РІ action_verso, РїРѕРєР° РѕРЅ РЅРµ СЃС‚СЂРµР»СЏРµС‚
-  -- (Р±РµР¶РёС‚ РІ СѓРєСЂС‹С‚РёРµ / С€С‚СѓСЂРј / РґРѕР±РёРІР°РЅРёРµ / РїСЂСЏС‡РµС‚СЃСЏ): safe_lane РЅРµ РґР°СЃС‚ РѕС‚РєСЂС‹С‚СЊ РѕРіРѕРЅСЊ, Р° РїСЂРё *_fire РїСЂРѕРІРµСЂРєР° СЃСЂР°Р±РѕС‚Р°РµС‚ СЃСЂР°Р·Сѓ.
+  -- Под активным управлением gw_squad_combat не перехватываем бойца в action_verso, пока он не стреляет
+  -- (бежит в укрытие / штурм / добивание / прячется): safe_lane не даст открыть огонь, а при *_fire проверка сработает сразу.
   if sid and gw_smart_cover and type(gw_smart_cover.owns) == "function" and gw_smart_cover.owns(sid) then
     st.__last_eval_result = nil
     st.__hold_until = nil
@@ -764,4 +764,9 @@ end
 
 function npc_add_precondition(action)
   action:add_precondition(world_property(evaid, false))
+end
+
+-- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
+-- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
+function update_dont_shoot(npc, st)
 end
