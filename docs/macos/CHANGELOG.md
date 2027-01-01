@@ -16,9 +16,11 @@ The format follows [Semantic Versioning](https://semver.org/).
 - **The normals fix of models without skinning (`shaders/gl/iostructs/v_model_*.h`)** is applied while the runtime is prepared, so a patch cannot undo it.
 - **Settings of the official addon `gw_eoc`:** its macOS library reads them from the former folder `configs/misc/gw_eoc`; the runtime gets a copy that follows the patches.
 - **The fonts of the new base are kept:** RobotoCondensed and Graffiti1CTT are replaced by Arial only on a base without a menu font.
+- **The launcher has a macOS title bar:** the native window buttons, the name and version in the centre, an RU/EN switch without flags.
 
 ### Fixed
 - **"Could not check for updates" for a game folder that is not a release of Global War** (e.g. with Zone Tactics built in): the launcher looked for a release with the name of the folder. Now it says that this is a separate build and that patches of Global War are not installed on it.
+- **The launcher restarted itself during a game:** it took a long delay of its background timer for a wake from sleep, so the game lost the focus and the session timer started anew. Now it stays while a game started from it is launching or running.
 
 ### Removed
 - Installing Zone Tactics from a `.zip` into `addons/zonetactics/` and its on/off switch: addons are installed by the addon manager.
