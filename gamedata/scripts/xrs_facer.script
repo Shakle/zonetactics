@@ -644,6 +644,7 @@ end
 
 function setup_generic_scheme(npc, ini, scheme, section, stype, temp)
   local st = xr_logic.assign_storage_and_bind(npc, ini, "facer", section, temp)
+  zone_tactics_extra_own.keep(db.storage[npc:id()], "facer")
 end
 
 function add_to_binder(npc, ini, scheme, section, storage, temp)
@@ -656,8 +657,8 @@ function add_to_binder(npc, ini, scheme, section, storage, temp)
     manager:add_evaluator(evid_facer, property_evaluator_const(false))
     manager:add_evaluator(evid_steal_up_facer, property_evaluator_const(false))
   else
-    manager:add_evaluator(evid_facer, evaluator_facer(npc, "eva_facer", storage))
-    manager:add_evaluator(evid_steal_up_facer, evaluator_steal_up(npc, "eva_steal_up_facer", storage))
+    manager:add_evaluator(evid_facer, evaluator_facer(npc, "ztx_facer", storage))
+    manager:add_evaluator(evid_steal_up_facer, evaluator_steal_up(npc, "ztx_steal_up_facer", storage))
   end
 
   temp.action = {}
@@ -719,4 +720,22 @@ end
 -- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
 -- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
 function update_facer(npc, st)
+end
+
+-- gw_npc asks for these functions by name (GW, stage D). Who may be punched is decided by evaluator_facer and
+-- evaluator_steal_up above: nothing else may start a punch.
+function native_target_id(npc)
+  return false
+end
+
+function native_target_in_reach(npc)
+  return false
+end
+
+function native_enemy_ok(npc)
+  return false
+end
+
+function native_steal_up_tail(npc)
+  return false
 end

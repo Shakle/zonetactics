@@ -2291,12 +2291,12 @@ function add_reach_task_action(npc)
 
   alife_action_planner:add_evaluator(
     stalker_ids.property_smart_terrain_task,
-    evaluator_reached_task_location("reached_task_location", st)
+    evaluator_reached_task_location("ztx_reached_task_location", st)
   )
 
   alife_action_planner:remove_action(stalker_ids.action_smart_terrain_task)
 
-  local new_action = action_reach_task_location("reach_task_location", st)
+  local new_action = action_reach_task_location("ztx_reach_task_location", st)
 
   new_action:add_precondition(world_property(stalker_ids.property_alife, true))
 
@@ -2305,4 +2305,15 @@ function add_reach_task_action(npc)
   new_action:add_effect(world_property(stalker_ids.property_smart_terrain_task, false))
 
   alife_action_planner:add_action(stalker_ids.action_smart_terrain_task, new_action)
+end
+
+-- gw_npc asks for these functions by name (GW, stage D). Its action gives the NPC back to Lua when this step fails:
+-- action_reach_task_location above leads the squads, by the rules of the squad combat.
+function native_am_i_reached(squad_id, target_id)
+  local squad, target = alife_object(squad_id), alife_object(target_id)
+  return not (squad and target) or not target:am_i_reached(squad)
+end
+
+function native_step(npc, phase, a, b)
+  error("zone_tactics_extra leads the way to the task in Lua")
 end

@@ -208,7 +208,7 @@ end
 native_usability_until = nil
 
 function native_usability_pulse(hold_ms)
-  native_usability_until = time_global() + (hold_ms or 1000)
+  -- not handed over: our step also gives the wounded the help dialog and closes the talks before a surge
 end
 
 function native_usability_stop()
@@ -253,12 +253,7 @@ function run_inputs(npc, mask)
   if mask == nil or mask > 0 then
     run_evaluator_inputs(npc, st, mask)
   end
-  if run_usability then
-    -- the usability step of the binder, on its own deadline (its own stage in motivator_binder:update)
-    local usability_profile = npc_update_profile_begin("motivator/usability")
-    xr_meet.process_npc_usability(npc)
-    npc_update_profile_end(usability_profile)
-  end
+  -- the usability step (run_usability) is not run here: motivator_binder:update does it, see native_usability_pulse
   npc_update_profile_end(profile)
 end
 

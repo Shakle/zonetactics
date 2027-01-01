@@ -4,6 +4,30 @@ All notable changes to **Global War — Тактика Зоны (Zone Tactics)**
 
 The format follows [Semantic Versioning](https://semver.org/).
 
+## [1.0.8] - 2027-01-01
+
+Released in [Global-War-Addons/zone_tactics_extra](https://github.com/Global-War-Addons/zone_tactics_extra/releases/tag/v1.0.8). Saves of 1.0.7 work. Checked in the game on macOS, not yet on Windows.
+
+For macOS there is also a [package of this repository](https://github.com/Shakle/zonetactics/releases/tag/v1.0.8): the launcher with the engine and the same addon. Its changes are in `docs/macos/CHANGELOG.md`.
+
+### Fixed
+- Talking to a wounded NPC crashed the game: the dialog `gw_help_wounded_dialog` was missing in 1.0.7. It is back, and you can give him a medkit again.
+- A wounded man waited for a helper who could not come. A guard on a post (`xr_camper`) no longer books him, and a booking that is not used for 8 seconds goes to others (`xr_help_wounded`).
+- A fighter who dies or goes offline on the way to a corpse no longer keeps it booked (`xr_corpse_detection`).
+
+### Changed
+- **Works together with `gw_npc`**, `conflicts = gw_npc` is gone. Our squad combat leads the fighters, the module does the rest of its work:
+  - 21 checks and actions whose logic differs from the base have names of their own (`ztx_...`), so the engine does not replace them with native ones.
+  - The scripts have every `native_*` function the module asks for.
+  - The tables `danger`, `meet`, `facer` and `post_combat_wait` have a metatable of their own, so the module does not write them (`zone_tactics_extra_own.script`).
+- `addon.ltx` names the game release the base scripts are merged with (`game_version`).
+
+### Added
+- Hints on the PDA map (`ztx/pda.script`). Points: squads against the limit, fighters, squads on the way, free places, services, wave timers. Squads: wounded, fighters near the commander, report and refill time.
+
+### Tests
+`tools/test_tree_108.py` replaces `tools/test_tree_107.py`, the same 12 of 130 old tests fail. New tests of this version are in `tests/addon/`.
+
 ## [1.0.7] - 2026-12-31
 
 For Global War 2026.12.31-Dev and newer. That version of the game breaks the saves of 0.5.5, a new campaign is needed. The addon now installs through the addon manager of the game as `zone_tactics_extra` and is released in [Global-War-Addons/zone_tactics_extra](https://github.com/Global-War-Addons/zone_tactics_extra/releases/tag/v1.0.7). The version for Global War 0.5.5 stays in the branch `release/1.0.6`. Checked in the game on macOS, not yet on Windows.

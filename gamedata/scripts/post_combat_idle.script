@@ -428,15 +428,15 @@ function add_post_combat_idle(npc)
   local combat_action_planner = cast_planner(combat_action)
 
   db.storage[npc:id()].post_combat_wait = {}
-  local storage = db.storage[npc:id()].post_combat_wait
+  local storage = zone_tactics_extra_own.keep(db.storage[npc:id()], "post_combat_wait")
 
   manager:remove_evaluator(stalker_ids.property_enemy)
-  manager:add_evaluator(stalker_ids.property_enemy, evaluator_combat_enemy(storage, "evaluator_combat_enemy"))
+  manager:add_evaluator(stalker_ids.property_enemy, evaluator_combat_enemy(storage, "ztx_combat_enemy"))
 
   combat_action_planner:remove_evaluator(stalker_ids.property_enemy)
   combat_action_planner:add_evaluator(
     stalker_ids.property_enemy,
-    evaluator_combat_enemy(storage, "evaluator_combat_enemy")
+    evaluator_combat_enemy(storage, "ztx_combat_enemy")
   )
 
   combat_action_planner:remove_action(stalker_ids.action_post_combat_wait)
@@ -452,4 +452,12 @@ end
 -- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
 -- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
 function update_combat_enemy(npc, st)
+end
+
+-- gw_npc asks for these functions by name (GW, stage D). True while the idle animation of the pause plays.
+function native_anim_marker(npc)
+  local st = db.storage[npc:id()]
+  local pcw = st and st.post_combat_wait
+  local animation = pcw and pcw.animation
+  return animation ~= nil and animation.states.anim_marker ~= nil
 end

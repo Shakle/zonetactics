@@ -783,14 +783,14 @@ function add_to_binder(npc, ini, scheme, section, st, temp)
   local wp = world_property
 
   manager:remove_evaluator(stalker_ids.property_items)
-  manager:add_evaluator(stalker_ids.property_items, evaluator_gather_items("gather_items", st, npc))
+  manager:add_evaluator(stalker_ids.property_items, evaluator_gather_items("ztx_gather_items", st, npc))
   --manager:add_evaluator(stalker_ids.property_items, property_evaluator_const(false))
 
   if (npc:character_community() == "zombied" or npc:section() == "actor_visual_stalker" or is_service_or_explorer(npc)) then
     --temp.needs_configured = false
     manager:add_evaluator(evaid, property_evaluator_const(false))
   else
-    manager:add_evaluator(evaid, eva_gather_itm("eva_gather_itm", st, npc))
+    manager:add_evaluator(evaid, eva_gather_itm("ztx_gather_itm", st, npc))
   end
 
   temp.action = act_gather_itm("act_gather_itm", st)
@@ -877,4 +877,36 @@ end
 -- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
 -- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
 function update_scan(npc, st)
+end
+
+-- gw_npc asks for these functions by name (GW, stage D). eva_gather_itm above chooses and books the item, so its
+-- scanner gets no scan to do and nothing to book.
+function native_selected_item_valid(npc)
+  local st = db.storage[npc:id()]
+  return st ~= nil and st.gather_items ~= nil and st.gather_items.selected_id ~= nil
+end
+
+function native_scan_selected(npc)
+  return native_selected_item_valid(npc)
+end
+
+function native_lootable(section)
+  local loot_table = UseCorpseLootTable ~= true and LootTable or xr_corpse_detection.lootable_table
+  if not (loot_table) then
+    return nil
+  end
+  return loot_table[section] ~= nil
+end
+
+-- nil: no scan
+function native_max_detect_dist()
+  return nil
+end
+
+function native_candidate(npc, item_id)
+  return false
+end
+
+function native_commit(npc, item_id, vid, x, y, z)
+  return false
 end

@@ -4,7 +4,9 @@ All notable changes to **Global War — Тактика Зоны (Zone Tactics) f
 
 The format follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.0.8] - 2027-01-01
+
+For Global War 2026.12.31-Dev. The package has `GWD Launcher Mac.app` with the engine and the addon `zone_tactics_extra` 1.0.8, its changes are in the main `CHANGELOG.md`. The addon was played on a Mac, the finished package was checked by its files only.
 
 ### Changed
 - **`GWD Launcher Mac.app` is rebuilt on the Global War launcher 1.0.3:** the new interface, the addon manager (catalog, sources, slots, load order, updates, file conflicts), news, patches and the workshop. The Mac parts are kept: the prepared runtime, the OpenGL renderer, the settings changed in the game read back into the launcher, `Global War.app` in the Dock.
@@ -21,6 +23,11 @@ The format follows [Semantic Versioning](https://semver.org/).
 ### Fixed
 - **"Could not check for updates" for a game folder that is not a release of Global War** (e.g. with Zone Tactics built in): the launcher looked for a release with the name of the folder. Now it says that this is a separate build and that patches of Global War are not installed on it.
 - **The launcher restarted itself during a game:** it took a long delay of its background timer for a wake from sleep, so the game lost the focus and the session timer started anew. Now it stays while a game started from it is launching or running.
+
+- **A game straight from Global War starts on a Mac without files made by hand:**
+  - `openal-soft` is installed together with the other Homebrew libraries.
+  - The Mac copy of `shaders/gl/shadow.h` has no `textureGatherOffset` with a changing offset, Apple GLSL refuses it.
+  - The water texture `textures/water/water_sbumpvolume.dds` in the game folder is unpacked once: OpenGL on macOS takes no compressed 3D textures. Only the known file is changed, the original is kept in `.native-backups` of the runtime.
 
 ### Removed
 - Installing Zone Tactics from a `.zip` into `addons/zonetactics/` and its on/off switch: addons are installed by the addon manager.

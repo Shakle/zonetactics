@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test tree for 1.0.7: the tests of this repository were written for the standalone 1.0.6 on Global War 0.5.5.
+"""Test tree for 1.0.8: the tests of this repository were written for the standalone 1.0.6 on Global War 0.5.5.
 
 This makes a folder with the scripts and configs of the new Global War, the files of 1.0.6 that the tests still load
 (sim_* and others), the addon on top, and small stand-ins for the globals that the old tests don't know.
@@ -8,11 +8,11 @@ This makes a folder with the scripts and configs of the new Global War, the file
   old      the unpacked version 1.0.6: git archive --prefix=old/ release/1.0.6 | tar xf - -C <folder>
   engine   sources of ChugunovRoman/xray-16, branch globalwar
 
-  python3 tools/test_tree_107.py --base DIR --old DIR --engine DIR --out NEW_DIR
+  python3 tools/test_tree_108.py --base DIR --old DIR --engine DIR --out NEW_DIR
   python3 NEW_DIR/macos-native/tests/run_all.py
 
 12 of 130 tests fail there, all expected: they check the offline war, options and combat engine parts of 1.0.6 that
-1.0.7 leaves to the game (list: CHANGELOG.md, 1.0.7).
+1.0.7 and later leave to the game (list: CHANGELOG.md, 1.0.7).
 """
 import argparse, os, pathlib, re, shutil
 
@@ -34,7 +34,7 @@ def flat(m):
     s=s.replace('utils.debug(','dbg_(').replace('sim_offline_control.get_squads_on_level(level)','(sim_offline_control and sim_offline_control.get_squads_on_level or function() return {} end)(level)')
     s='local dbg_=function(...) if utils and utils.debug then return utils.debug(...) end if printf then return printf(...) end end\n'+('local set_order=set_order or function(s,id) sim_squad.set_target(s,id) return s.assigned_target_id==id end\nlocal protected_order=protected_order or function() return false end\n' if 'set_order' in s or 'protected_order' in s else '')+s+('\non_game_start=start\n' if re.search(r'^function start\(',s,re.M) else '')
     return s.replace('\n','\r\n').encode('cp1251')
-STUB={'gw_command':'{active=function() return false end,manual=function() return false end,precondition=function() end,configure=function() end}',
+STUB={'zone_tactics_extra_own':'{keep=function(st,k) return st[k] end}','gw_command':'{active=function() return false end,manual=function() return false end,precondition=function() end,configure=function() end}',
  'gw_knockout':'{manages=function() return false end}','state_mgr_native':'{is_native=function() return false end,recreate=function() return false end}',
  'gw_mutant_cat_voice':'{bind=function() end,configure=function() end}','gw_mutant_controller_zombies':'{bind=function() end,configure=function() end}','gw_game_modes':'{combat_enemy_allowed=function() return true end}'}
 def stubs(f,s):
@@ -51,6 +51,7 @@ def stubs(f,s):
     for a in ('xrs_facer.update_combat_enemy','xrs_facer.update_facer','xr_meet.update_contact','xr_wounded.update_wound_state','xr_danger.update_danger','xr_combat_ignore.update_combat_enemy','post_combat_idle.update_combat_enemy','rx_ff.update_dont_shoot','xrs_kill_wounded.update_scan','xr_help_wounded.update_scan','axr_turn_on_campfire.update_scan','xr_corpse_detection.update_scan','xr_gather_items.update_scan'):
         m,k=a.split('.')
         if f=='xr_motivator.script': s=s.replace(a+'(','opt_(%s,"%s")('%(m,k))
+    if f!='xr_danger.script': s=s.replace('ztx_danger_flag','danger_flag') # the tests set the flag of the base
     s=s.replace('not ini:line_exist(','not (ini.line_exist or function() end)(ini, ')
     for a,b in (('utils.get_console_cached()','console_()'),('self.st.animpoint:update_reach()','if self.st.animpoint.update_reach then self.st.animpoint:update_reach() end')): s=s.replace(a,b)
     if 'console_()' in s: h+='local function console_() if utils and utils.get_console_cached then return utils.get_console_cached() end return get_console and get_console() or {get_integer=function() end} end\r\n'

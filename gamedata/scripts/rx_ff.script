@@ -708,7 +708,7 @@ function add_to_binder(npc, ini, scheme, section, st, temp)
     --temp.needs_configured = false
     manager:add_evaluator(evaid, property_evaluator_const(false))
   else
-    manager:add_evaluator(evaid, evaluator_dont_shoot(npc, "eva_dont_shoot", st))
+    manager:add_evaluator(evaid, evaluator_dont_shoot(npc, "ztx_dont_shoot", st))
   end
 
   temp.action = action_verso(npc, "act_dont_shoot", st)

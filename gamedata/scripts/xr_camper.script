@@ -697,10 +697,10 @@ end
 ----------------------------------------------------------------------------------------------------------------------
 function add_to_binder(object, ini, scheme, section, storage)
   local manager = object:motivation_action_manager()
-  manager:add_evaluator(xr_evaluators_id.stohe_camper_base + 1, this.evaluator_end("camper_end", storage))
+  manager:add_evaluator(xr_evaluators_id.stohe_camper_base + 1, this.evaluator_end("ztx_camper_end", storage))
   manager:add_evaluator(
     xr_evaluators_id.stohe_camper_base + 2,
-    this.evaluator_close_combat("camper_close_combat", storage)
+    this.evaluator_close_combat("ztx_camper_close_combat", storage)
   )
 
   local action = this.action_patrol(object, "action_camper_patrol", storage)
@@ -834,4 +834,32 @@ function set_scheme(npc, ini, scheme, section, gulag_name)
   st.scandelta = 30
   st.timedelta = 4000
   st.time_scan_delta = st.timedelta / st.scandelta
+end
+
+-- gw_npc asks for these functions by name (GW, stage D). Its own action runs only for an NPC of the native state
+-- manager, and the squad combat gives every NPC the Lua one (state_mgr.bind_manager): action_patrol above keeps the post.
+function native_lock(npc)
+  local st = db.storage[npc:id()]
+  if st and st.camper then
+    st.camper.locked = true
+  end
+  return true
+end
+
+function native_reset(npc)
+end
+
+function native_walk(npc, was_walking)
+end
+
+function native_continue_update(npc)
+end
+
+function native_update(npc)
+end
+
+function native_finalize(npc, danger, stand, keep_body_state_until, scantime)
+end
+
+function native_pull(npc)
 end
