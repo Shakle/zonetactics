@@ -163,7 +163,7 @@ function evaluator_fight_from_cover:evaluate()
 
   local bd = npc:best_danger()
   if (bd) then
-    if (bd:type() == danger_object.grenade and st.danger_flag == true) then
+    if (bd:type() == danger_object.grenade and st.ztx_danger_flag == true) then
       return false
     end
   end

@@ -800,6 +800,7 @@ function Cwound_manager:eat_medkit(from_helper)
     self:update()
     utils.save_var(self.npc, "wounded_state", "nil")
     utils.save_var(self.npc, "wounded_fight", "true")
+    self.a.wound_state, self.a.wound_fight = "nil", "true"
     if type(self.npc.wounded) == "function" then
       self.npc:wounded(false)
     end
@@ -901,8 +902,8 @@ end
 
 function add_to_binder(npc, ini, scheme, section, st, temp)
   local manager = npc:motivation_action_manager()
-  manager:add_evaluator(xr_evaluators_id.sidor_wounded_base, evaluator_wound("wounded", st))
-  manager:add_evaluator(xr_evaluators_id.sidor_wounded_base + 1, evaluator_can_fight("can_fight", st))
+  manager:add_evaluator(xr_evaluators_id.sidor_wounded_base, evaluator_wound("ztx_wounded", st))
+  manager:add_evaluator(xr_evaluators_id.sidor_wounded_base + 1, evaluator_can_fight("ztx_can_fight", st))
 
   temp.action = action_wounded("wounded_action", st)
 
@@ -1108,4 +1109,29 @@ end
 -- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
 -- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
 function update_wound_state(npc, st)
+end
+
+-- gw_npc asks for these functions by name (GW, stage D). It reads the answer of evaluator_can_fight, and the health
+-- (0..100) under which a wound is possible: above it there is nothing to ask the wound manager for. The manager keeps an
+-- NPC down a little above the threshold of its tables, see Cwound_manager:update.
+function native_can_fight(npc)
+  return utils.load_var(npc, "wounded_fight") ~= "false"
+end
+
+function native_gate(npc, which)
+  local w = db.storage[npc:id()] and db.storage[npc:id()].wounded
+  if not (w and type(w.hp_state) == "table" and type(w.psy_state) == "table") then
+    return nil
+  end
+  local gate
+  for _, t in ipairs(which == "psy" and {w.psy_state} or {w.hp_state, w.hp_fight or {}, w.hp_victim or {}}) do
+    local dist = t[1] and t[1].dist
+    if dist and (gate == nil or dist > gate) then
+      gate = dist
+    end
+  end
+  if gate and which ~= "psy" then
+    gate = gate + 6
+  end
+  return gate or false
 end

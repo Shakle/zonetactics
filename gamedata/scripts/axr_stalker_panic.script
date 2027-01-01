@@ -279,7 +279,7 @@ function evaluator_stalker_panic:evaluate()
   end
 
   local bd = npc:best_danger()
-  if (bd and bd:type() == danger_object.grenade and db.storage[npc:id()].danger_flag) then
+  if (bd and bd:type() == danger_object.grenade and db.storage[npc:id()].ztx_danger_flag) then
     return false
   end
 

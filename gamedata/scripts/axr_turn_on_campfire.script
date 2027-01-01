@@ -429,7 +429,7 @@ function add_to_binder(npc, char_ini, scheme, section, st, temp)
     --temp.needs_configured = false
     manager:add_evaluator(evaid, property_evaluator_const(false))
   elseif manager then
-    manager:add_evaluator(evaid, eva_turn_on_campfire(npc, "eval_turn_on_campfire", st))
+    manager:add_evaluator(evaid, eva_turn_on_campfire(npc, "ztx_turn_on_campfire", st))
   end
 
   local wp = world_property
@@ -510,4 +510,11 @@ end
 -- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
 -- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
 function update_scan(npc, st)
+end
+
+-- gw_npc asks for these functions by name (GW, stage D). eva_turn_on_campfire above drops a campfire that does
+-- not fit any more, so a selected one is a valid one.
+function native_selected_campfire_valid(npc)
+  local st = db.storage[npc:id()]
+  return st ~= nil and st.turn_on_campfire ~= nil and st.turn_on_campfire.selected_id ~= nil
 end

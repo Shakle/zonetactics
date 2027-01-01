@@ -688,7 +688,7 @@ function add_to_binder(npc, ini, scheme, section, st, temp)
     --temp.needs_configured = false
     manager:add_evaluator(evaid, property_evaluator_const(false))
   else
-    manager:add_evaluator(evaid, eva_kill_wounded("eva_kill_wounded", st))
+    manager:add_evaluator(evaid, eva_kill_wounded("ztx_kill_wounded", st))
   end
 
   temp.action = act_kill_wounded("act_kill_wounded", st)
@@ -754,4 +754,34 @@ end
 -- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
 -- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
 function update_scan(npc, st)
+end
+
+-- gw_npc asks for these functions by name (GW, stage D). eva_kill_wounded above chooses the victim together with
+-- the squad combat, so its scanner is off for every NPC.
+function native_scan_enabled(npc)
+  return false
+end
+
+function native_wounded_checks(npc)
+  local st = db.storage[npc:id()]
+  return st ~= nil and st.kill_wounded ~= nil and st.kill_wounded.selected_id ~= nil
+end
+
+function native_has_hostages()
+  return next(hostage_list) ~= nil
+end
+
+function native_is_hostage(id)
+  return hostage_list[id] ~= nil
+end
+
+function native_get_hostage(npc)
+  return get_hostage(npc)
+end
+
+function native_commit(npc, victim_id)
+  return false
+end
+
+function native_scan_fallback(npc)
 end

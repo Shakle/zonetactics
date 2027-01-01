@@ -395,7 +395,7 @@ function add_to_binder(npc, ini, scheme, section, storage, temp)
     --temp.needs_configured = false
     manager:add_evaluator(evaid, property_evaluator_const(false))
   else
-    manager:add_evaluator(evaid, evaluator_npc_vs_box(npc, "eva_npc_vs_box", storage))
+    manager:add_evaluator(evaid, evaluator_npc_vs_box(npc, "ztx_npc_vs_box", storage))
   end
 
   temp.action = action_npc_vs_box(npc, "act_npc_vs_box", storage)

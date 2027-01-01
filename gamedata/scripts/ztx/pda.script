@@ -1,0 +1,110 @@
+-- GW asks for a hint on hover. Read only the selected board, never the global squad list.
+local NL = "\\n"
+local function field(key, value)
+  return GetString("st_ztx_map_"..key)..": "..value
+end
+
+-- Replace one complete native line, preserving the rest (relations, timers, other addons).
+local function insert(text, prefix, block)
+  local start = text:find(NL..prefix, 1, true)
+  if start then
+    local finish = text:find(NL, start + #NL, true)
+    return text:sub(1, start + #NL - 1)..block..(finish and text:sub(finish) or NL)
+  end
+  local title = text:find(NL, 1, true)
+  if not title then return text..NL..block..NL end
+  return text:sub(1, title + #NL - 1)..block..text:sub(title)
+end
+
+-- GW exposes the time, but no reason why a due wave has not spawned.
+local function timers(text)
+  for _, kind in ipairs({"attack", "def", "mutant"}) do
+    local prefix = NL..GetString("st_sim_smart_"..kind.."_squad_timer").." "
+    local start, last = text:find(prefix, 1, true)
+    if start then
+      local finish = text:find(NL, last + 1, true)
+      local minutes = finish and tonumber(text:sub(last + 1, finish - 1))
+      if minutes then
+        local value = minutes > 0 and math.ceil(minutes).." "..GetString("st_ztx_map_minutes")
+          or GetString("st_ztx_map_wait")
+        text = text:sub(1, start + #NL - 1)..field(kind, value)..text:sub(finish)
+      end
+    end
+  end
+  return text
+end
+
+return function(ctx, flags)
+  local roster = ctx.gw_squad_roster
+  local function smart_hint(text, id)
+    if not text or text == "" then return end
+    local smart = alife_object(id)
+    local board = SIMBOARD and SIMBOARD.smarts and SIMBOARD.smarts[id]
+    if not IsSmart(smart) or not smart.props or not board or not board.squads then return end
+    local here, people, moving, incoming_people, own, service = 0, 0, 0, 0, 0, 0
+    for sid in pairs(board.squads) do
+      -- A released server object may still be in the board. Resolve by ID before touching it.
+      local s = alife_object(sid)
+      if IsSquad(s) and (s.board_smart_id or s.smart_id) == id and not roster.departing(s, smart) then
+        local n = roster.count(s)
+        if n > 0 then
+          if IsUniqSquad(s) then
+            service = service + 1
+          elseif s.registered_in_simultaion then
+            -- Loading resets current_action to 0 even for a squad already at its post.
+            local arrived = s.current_action == 1 or smart:am_i_reached(s)
+            if s.current_action == 0 and s.assigned_target_id == id and not arrived then
+              moving, incoming_people = moving + 1, incoming_people + n
+              if s:get_squad_community() == sim_brain.actor_faction then own = own + 1 end
+            elseif arrived then
+              here, people = here + 1, people + n
+            end
+          end
+        end
+      end
+    end
+    for _, entry in ipairs(sim_garrison_pack.get_meta_entries(id)) do
+      local n = tonumber(entry.npc_count) or 0
+      if n > 0 then
+        if sim_garrison_pack.is_combat_meta_entry(entry) then
+          here, people = here + 1, people + n
+        else
+          service = service + 1
+        end
+      end
+    end
+    local limit = math.floor(sim_smart.spawn_limit_of(utils.get_smart_type_name(smart)))
+    local free = limit - here - moving
+    local block = field("squads", here.."/"..limit).."   "..field("fighters", people)..NL
+    if moving > 0 then
+      block = block.."%c[255,236,191,112]"..field("moving", moving).."   "..field("fighters", incoming_people).."%c[default]"..NL
+      if own > 0 then block = block..field("own", own)..NL end
+    end
+    block = block..(free < 0 and "%c[255,255,115,95]"..field("over", -free).."%c[default]" or field("free", free))
+      .."   "..field("service", service)
+    return insert(timers(text), GetString("st_sim_smart_squad_count").." ", block)
+  end
+
+  local function squad_hint(text, id)
+    if not text or text == "" or text == GetString("st_sim_squad_no_data") then return end
+    local s = alife_object(id)
+    if not IsSquad(s) or s.__gw_released then return end
+    local commander = s.online and s:commander_id()
+    local n, wounded, near = roster.count(s, commander ~= nil and s.online)
+    if n == 0 then return end
+    local size = s:npc_count()
+    if size > 1 then
+      text = insert(text, "- "..GetString("st_sim_squad_in")..": ", "- "..field("fighters", n))
+    end
+    if wounded > 0 then text = text..field("wounded", wounded)..NL end
+    if commander and near < n and alife_object(commander) then
+      text = text..field("near", near.."/"..n)..NL
+    end
+    local report = flags.reports and ctx.gw_squad_reports.status(s)
+    local refill = flags.refill and ctx.gw_squad_refill.status(s, n)
+    if report then text = text..GetString("st_gw_report_status")..": "..report..NL end
+    if refill then text = text..refill..NL end
+    return text
+  end
+  return smart_hint, squad_hint
+end

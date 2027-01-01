@@ -57,9 +57,6 @@
   <string id="st_ztx_menu_name">
     <text>Тактика Зоны</text>
   </string>
-  <string id="st_ztx_gw_npc_conflict">
-    <text>Включён аддон gw_npc. Вместе с «Тактикой Зоны» он не работает: бойцы могут застывать и ошибаться. Закройте игру и выключите gw_npc в лаунчере.</text>
-  </string>
   <string id="ui_mm_zone_tactics_extra">
     <text>Тактика Зоны — Extra</text>
   </string>
@@ -69,4 +66,18 @@
   <string id="ui_mm_ztx_full_combat_hint">
     <text>Отряды воюют по правилам Zone Tactics: роли, штурм и оборона точек, укрытия, зачистка зданий. Встроенная тактика Global War при этом выключена. Если снять галочку, вернётся встроенная тактика. Действует после загрузки сохранения или новой игры.</text>
   </string>
+  <string id="st_ztx_map_squads"><text>Отряды</text></string>
+  <string id="st_ztx_map_fighters"><text>Бойцы</text></string>
+  <string id="st_ztx_map_moving"><text>В пути</text></string>
+  <string id="st_ztx_map_own"><text>Наши в пути</text></string>
+  <string id="st_ztx_map_free"><text>Свободно</text></string>
+  <string id="st_ztx_map_service"><text>Службы</text></string>
+  <string id="st_ztx_map_over"><text>Сверх лимита</text></string>
+  <string id="st_ztx_map_wounded"><text>Раненые</text></string>
+  <string id="st_ztx_map_near"><text>Рядом с командиром</text></string>
+  <string id="st_ztx_map_attack"><text>Атакующий отряд</text></string>
+  <string id="st_ztx_map_def"><text>Защитный отряд</text></string>
+  <string id="st_ztx_map_mutant"><text>Мутанты</text></string>
+  <string id="st_ztx_map_minutes"><text>мин</text></string>
+  <string id="st_ztx_map_wait"><text>ожидание</text></string>
 </string_table>

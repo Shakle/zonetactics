@@ -898,3 +898,36 @@ end
 function recreate(npc, mgr)
   return true
 end
+
+-- gw_npc asks for these functions by name (GW, stage D). Its move manager leads only an NPC of the native state
+-- manager, and the squad combat gives every NPC the Lua one (state_mgr.bind_manager): the class above leads them all.
+function native_encode(info)
+  return nil
+end
+
+function native_state_ref(npc, condlist_text)
+  return ""
+end
+
+function native_pick(npc, handle)
+  return nil
+end
+
+-- false: the scheme did not take the movement over
+function native_move_cb(npc, mode, number, index)
+  return false
+end
+
+function native_set_signal(npc, sig)
+  local st = db.storage[npc:id()]
+  local scheme = st and st.active_scheme and st[st.active_scheme]
+  if scheme and scheme.signals then
+    scheme.signals[sig] = true
+  end
+end
+
+function native_arrived(npc, arrived)
+end
+
+function native_wake(npc)
+end

@@ -579,6 +579,15 @@ end
 ----------------------------------------------------------------------------------------------------------------------
 -- EVALUATORS
 ----------------------------------------------------------------------------------------------------------------------
+-- The wounded is booked for one helper. Another action can keep the helper away (a corpse, a talk), and the others
+-- would wait for him, so a booking that is not used for this long is given up.
+local BOOKING_IDLE_MS = 8000
+local GIVE_UP_MS = 12000
+
+local function booking_idle(st)
+  return st.booking_used_at ~= nil and time_global() - st.booking_used_at > BOOKING_IDLE_MS
+end
+
 class "evaluator_wounded_exist"(property_evaluator)
 function evaluator_wounded_exist:__init(name, storage, npc)
   super(nil, name)
@@ -609,7 +618,7 @@ local function consider_wounded_candidate(self, npc, id)
     local hst = type(hid) == "number" and db.storage[hid] or nil
     local ho = hst and hst.object or nil
     local valid_helper = ho and type(ho.alive) == "function" and ho:alive() and
-      hst.help_wounded and hst.help_wounded.selected_id == id
+      hst.help_wounded and hst.help_wounded.selected_id == id and not booking_idle(hst.help_wounded)
     if valid_helper then
       return
     end
@@ -718,6 +727,7 @@ local function commit_nearest_candidate(self, npc)
     self.a.nearest_id = nil
 
     db.storage[self.a.selected_id].wounded_already_selected = npc:id()
+    self.a.booking_used_at = type(time_global) == "function" and time_global() or nil
     return true
   end
 
@@ -741,6 +751,12 @@ function evaluator_wounded_exist:find_valid_target()
         (not patient_st.wounded_already_selected or patient_st.wounded_already_selected == self.object:id()) then
       if unsafe_help(self.object, vo) then
         cancel_help(self.object, self.a, true)
+        return false
+      end
+      if booking_idle(self.a) then
+        self.a.unreachable_until = self.a.unreachable_until or {}
+        self.a.unreachable_until[self.a.selected_id] = time_global() + GIVE_UP_MS
+        cancel_help(self.object, self.a, false)
         return false
       end
       refresh_patient_vertex(self.a, vo)
@@ -799,6 +815,12 @@ function evaluator_wounded_exist:evaluate()
     return false
   end
   if type(npc.is_talking) == "function" and npc:is_talking() then
+    if self.a.selected_id then cancel_help(npc, self.a, false) end
+    return false
+  end
+  -- a guard does not leave the post of xr_camper (its actions run before the help), so the wounded is for the others
+  local own = db.storage[npc:id()]
+  if own and own.active_scheme == "camper" then
     if self.a.selected_id then cancel_help(npc, self.a, false) end
     return false
   end
@@ -901,6 +923,7 @@ function action_help_wounded:execute()
   local dy = npos and ppos and math.abs((npos.y or 0) - (ppos.y or 0)) or 1e9
   local near_heal = d2 <= 10.24 and dy <= 1.4
   local tg = type(time_global) == "function" and time_global() or 0
+  st.booking_used_at = tg
   local state = state_mgr.get_state(npc)
   local actively_healing = st.healing_id ~= nil and st.healing_id == st.selected_id and
     is_help_state(state) and near_heal
@@ -1084,7 +1107,7 @@ function add_to_binder(npc, char_ini, scheme, section, st, temp)
     --temp.needs_configured = false
     manager:add_evaluator(xr_evaluators_id.wounded_exist, property_evaluator_const(false))
   else
-    manager:add_evaluator(xr_evaluators_id.wounded_exist, evaluator_wounded_exist("wounded_exist", st))
+    manager:add_evaluator(xr_evaluators_id.wounded_exist, evaluator_wounded_exist("ztx_wounded_exist", st))
   end
 
   local wp = world_property
@@ -1162,4 +1185,26 @@ end
 -- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
 -- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
 function update_scan(npc, st)
+end
+
+-- gw_npc asks for these functions by name (GW, stage D). evaluator_wounded_exist above chooses and books the
+-- wounded, so its scanner is off for every NPC.
+function native_scan_enabled(npc)
+  return false
+end
+
+function native_help_allowed(id)
+  local st = db.storage[id]
+  return st ~= nil and st.wounded ~= nil and st.wounded.not_for_help ~= true
+end
+
+function native_release(npc)
+  return false
+end
+
+function native_commit(npc, wounded_id, vertex_id, x, y, z)
+  return false
+end
+
+function native_lua_scan(npc)
 end

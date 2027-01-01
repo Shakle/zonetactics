@@ -919,7 +919,7 @@ function add_to_binder(npc, ini, scheme, section, storage)
   )
   manager:add_evaluator(
     xr_evaluators_id.animpoint_property + 2,
-    this.evaluator_reach_animpoint(storage, "animpoint_reach")
+    this.evaluator_reach_animpoint(storage, "ztx_animpoint_reach")
   )
 
   storage.animpoint = animpoint(npc, storage)

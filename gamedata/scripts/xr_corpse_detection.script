@@ -77,7 +77,17 @@ local function on_death_callback(npc, who)
   -- block above commented since it's almost always certain stalker will have loot on death. TODO: Consider only non-storied npcs to be lootable
   HasValuableLoot[npc:id()] = true
 
+  -- the dead NPC will never come to the corpse it booked: free it for the others (see release_corpse_booking)
+  release_corpse_booking(npc:id(), "died")
+
   --utils.save_var(npc,"death_by_id",who:id())
+end
+
+-- The NPC goes offline (or is released): db.storage of it is still there, its booking would outlive it
+local function on_net_destroy(npc)
+  if npc then
+    release_corpse_booking(npc:id(), "went offline")
+  end
 end
 
 local function monster_on_death_callback(obj, who)
@@ -130,6 +140,7 @@ function on_game_start()
   RegisterScriptCallback("npc_on_item_take", on_item_take)
   RegisterScriptCallback("npc_on_item_drop", on_item_drop)
   RegisterScriptCallback("npc_on_death_callback", on_death_callback)
+  RegisterScriptCallback("npc_on_net_destroy", on_net_destroy)
   RegisterScriptCallback("monster_on_death_callback", monster_on_death_callback)
   RegisterScriptCallback("on_pstor_load_all", on_pstor_load_all)
 end
@@ -346,6 +357,30 @@ function cancel_for_combat(npc, st)
   st.index = 1
   if st.memory then empty_table(st.memory) end
   corpse_detection_clear_evaluator_caches(st)
+end
+
+-- Drops the corpse npc_id has selected and its booking (db.storage[corpse].corpse_already_selected = npc_id). Only the
+-- booker itself frees a booking otherwise, so one that died or went offline kept the corpse for good, and nobody looted
+-- it any more. Other addons call this too (gwd_companion_extended). reason - for the debug line.
+function release_corpse_booking(npc_id, reason)
+  local st = npc_id and db.storage[npc_id]
+  local a = st and st.corpse_detection
+  local corpse_id = a and a.selected_corpse_id
+  if not (corpse_id) then
+    return
+  end
+  local cst = db.storage[corpse_id]
+  if (cst and cst.corpse_already_selected == npc_id) then
+    cst.corpse_already_selected = nil
+  end
+  a.selected_corpse_id = nil
+  a.vertex_id = nil
+  a.vertex_position = nil
+  a.state = nil
+  a.__stimer = nil
+  a.mutant_analysed = nil
+  utils.debug("xr_corpse_detection: %s %s, the corpse %s it booked is free", st.object and st.object:name() or npc_id,
+    reason or "", corpse_id)
 end
 
 function get_all_from_corpse(npc)
@@ -684,6 +719,7 @@ function evaluator_corpse:evaluate()
     self.a.__cond_eval_time = tg_eval
   end
   if (self.a.analse_mode == "false" and self.a.enabled == "false") then
+    release_corpse_booking(npc:id(), "has corpse detection off")
     return false
   end
 
@@ -853,7 +889,7 @@ function add_to_binder(npc, char_ini, scheme, section, st, temp)
     --temp.needs_configured = false
     manager:add_evaluator(xr_evaluators_id.corpse_exist, property_evaluator_const(false))
   else
-    manager:add_evaluator(xr_evaluators_id.corpse_exist, evaluator_corpse("corpse_exist", st))
+    manager:add_evaluator(xr_evaluators_id.corpse_exist, evaluator_corpse("ztx_corpse_exist", st))
   end
 
   temp.action = action_search_corpse(npc:name(), "action_search_corpse", st)
@@ -949,4 +985,14 @@ end
 -- GW computes this input in the NPC binder (xr_motivator, run_evaluator_inputs) and its evaluators only read it.
 -- The evaluators of this file compute it themselves when the planner asks, so the binder has nothing to do here.
 function update_scan(npc, st)
+end
+
+-- gw_npc asks for these functions by name (GW, stage D). evaluator_corpse above chooses and books the corpse, so
+-- its scanner gets no scan to do and nothing to book.
+function native_prepare(npc)
+  return 0
+end
+
+function native_commit(npc, corpse_id, vertex_id, x, y, z, state)
+  return false
 end

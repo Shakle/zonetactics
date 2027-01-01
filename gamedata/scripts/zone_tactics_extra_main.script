@@ -124,17 +124,6 @@ local function campfires()
 end
 
 local stop_campaign
-local function hint(value, id)
-  if not ctx or not value then return end
-  local s = alife_object(id)
-  if not s or not IsSquad(s) then return end
-  local report = flags.reports and ctx.gw_squad_reports.status(s)
-  local refill = flags.refill and ctx.gw_squad_refill.status(s,ctx.gw_squad_roster.count(s))
-  if report then value = value .. "\n" .. report end
-  if refill then value = value .. "\n" .. refill end
-  return value
-end
-
 -- The base saves this option under one name and reads it under another when a game loads, so it worked only until then.
 -- The values of Zone Tactics are milder than the almost instant turn of the base.
 local function quick_aim(enabled)
@@ -228,9 +217,11 @@ function on_load()
   create()
   if full then take_combat() else combat = light end
   ctx.gw_squad_combat = combat
+  local smart_hint, squad_hint = require("scripts.ztx.pda")(ctx, flags)
   hooks = {
     addons.hook("sr_light.check_light", timed("sr_light.check_light",zombie_light)),
-    addons.hook_after("sim_squad.squad_spot_hint", timed("sim_squad.squad_spot_hint",hint)),
+    addons.hook_after("sim_smart.smart_spot_hint", timed("sim_smart.smart_spot_hint",smart_hint)),
+    addons.hook_after("sim_squad.squad_spot_hint", timed("sim_squad.squad_spot_hint",squad_hint)),
     addons.hook_after("sim_squad.set_target", timed("reports/order",function(_, s, id)
       if ctx then note_order(s, id) end
       if ctx and flags.reports and s and id and s.assigned_target_id == id then
@@ -343,13 +334,6 @@ function on_game_start()
   end
   source = "campaign"
   stop_campaign = require("scripts.ztx.campaign")(ctx,flags,ini,listen,hook)
-  -- The engine loads both addons, and the launcher looks at "conflicts" only when it installs one.
-  local native = addons.get("gw_npc")
-  if native and native.state == "active" then
-    utils.warn("[ztx] gw_npc is on together with zone_tactics_extra: turn gw_npc off in the launcher")
-    source = "conflict"
-    listen("actor_on_first_update", function() news_manager.send_tip(db.actor, "st_ztx_gw_npc_conflict", 5, nil, 20000) end)
-  end
   utils.debug("[ztx] ready, %s squad combat",full and "full" or "light")
 end
 

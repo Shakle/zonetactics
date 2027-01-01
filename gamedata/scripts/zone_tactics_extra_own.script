@@ -1,0 +1,15 @@
+-- The engine shows the tables of the NPC schemes in db.storage to the native modules (npc_storage_bridge), and gw_npc writes
+-- the answers of its own rules there. A table with a metatable of its own is neither shown nor written (addon_storage.cpp,
+-- WriteLua), so the schemes whose rules are ours keep theirs to the scripts. For the scripts nothing changes.
+function keep(st, scheme)
+  local a = st and st[scheme]
+  local mt = a and getmetatable(a)
+  if a and (mt == nil or mt.npc_storage_id) then
+    local data = mt and mt.backing
+    setmetatable(a, data and {__index = data, __newindex = data} or {})
+    -- the second assignment clears what the engine has copied already
+    st[scheme] = nil
+    st[scheme] = a
+  end
+  return a
+end

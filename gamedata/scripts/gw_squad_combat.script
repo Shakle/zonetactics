@@ -578,7 +578,7 @@ function active_role(id)
   local sc = st and st.squad_combat
   local tg = time_global()
   if sc and sc.cqb_until and tg < sc.cqb_until then return false end
-  if st and st.danger_flag == true then return false end
+  if st and st.ztx_danger_flag == true then return false end
   if r.grenade_until and tg < r.grenade_until then return false end
   local npc = st and st.object
   if npc and type(npc.alive) == "function" and npc:alive() then
@@ -18195,7 +18195,7 @@ function evaluator_squad_combat:evaluate()
     end
   end
   local bd = npc:best_danger()
-  if bd and bd:type() == danger_object.grenade and st and st.danger_flag == true then
+  if bd and bd:type() == danger_object.grenade and st and st.ztx_danger_flag == true then
     return abort_eval(true) -- от гранаты уходит движок (но с лестницы сначала сойти!)
   end
   if FIGHT.monster_threat(npc, time_global()) then
