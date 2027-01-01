@@ -42,11 +42,7 @@
         "dragDropEnabled": false,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
-        "theme": "Dark",
-        "trafficLightPosition": {
-          "x": 16,
-          "y": 30
-        }
+        "theme": "Dark"
       }
     ]
   }

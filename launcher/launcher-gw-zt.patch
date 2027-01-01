@@ -1416,7 +1416,7 @@ index 05d18ee..a704bd1 100644
              <span class="line ui-dim">{$_("ui.home.dock.status.checking")}</span>
            {:else if check?.state === "error"}
 diff --git a/src/Components/Shell/Titlebar.svelte b/src/Components/Shell/Titlebar.svelte
-index c7b74bf..68a029d 100644
+index c7b74bf..e63cfba 100644
 --- a/src/Components/Shell/Titlebar.svelte
 +++ b/src/Components/Shell/Titlebar.svelte
 @@ -5,17 +5,19 @@
@@ -1514,9 +1514,9 @@ index c7b74bf..68a029d 100644
 +  /* Keep the toolbar in native points even when WebKit zooms the game UI. */
 +  .mac {
 +    zoom: calc(1 / var(--scale));
-+    /* The native window controls on this Mac are centered 17 pt from the top. */
-+    flex: 0 0 34px;
-+    height: 34px;
++    /* The native window controls on this Mac are centered 16 pt from the top. */
++    flex: 0 0 32px;
++    height: 32px;
 +    border-bottom: 0;
 +    box-shadow: inset 0 -1px var(--c-line);
 +    font-family: -apple-system, system-ui, sans-serif;
