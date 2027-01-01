@@ -41,9 +41,10 @@
 | `engine/` | Небольшой патч движка для macOS поверх `ChugunovRoman/xray-16` (`b4f30e6`) |
 | `macos-native/` | Запуск игры на macOS и подготовка её файлов |
 | `macos-overlays/` | Шейдеры и шрифты для macOS |
+| `launcher/` | `GWD Launcher Mac`: изменения для macOS поверх лаунчера Global War 1.0.3. Что в нём своё и как обновлять, написано в [docs/macos/LAUNCHER.md](docs/macos/LAUNCHER.md) |
 | `tools/build_mac_engine.sh`, `tools/test_tree_107.py` | Сборка движка для Mac и запуск тестов для 1.0.7 |
 
-Эти части пока описывают и собирают версию 1.0.6: `docs/`, `launcher/`, остальные файлы в `tools/`, `templates/`, `AUDIT-SUMMARY.md`, `audit-report.json`. Пользуйтесь ими из ветки `release/1.0.6`.
+Эти части пока описывают и собирают версию 1.0.6: `docs/` (кроме `docs/macos/LAUNCHER.md`), остальные файлы в `tools/` (кроме `tools/workspace_sync.py`), `templates/`, `AUDIT-SUMMARY.md`, `audit-report.json`. Пользуйтесь ими из ветки `release/1.0.6`.
 
 > **Не хранятся в git:** сама Global War, собранные программы, бэкапы, логи и кеши.
 
